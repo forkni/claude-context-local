@@ -269,6 +269,43 @@ def test_default_runner_with_a_timer_returns_the_exit_code(
     assert "done" in log.read_text(encoding="utf-8")
 
 
+def _record_bar_frames(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, estimate: float | None
+) -> list[str]:
+    """Run a 1.5 s child under the timer bar; return each drawn bar segment."""
+    import io
+
+    from rich.console import Console
+
+    import utils.console
+
+    buf = io.StringIO()
+    console = Console(
+        file=buf, force_terminal=True, width=100, color_system="truecolor"
+    )
+    monkeypatch.setattr(utils.console, "get_progress_console", lambda: console)
+    code = scip_index._default_runner(
+        [sys.executable, "-c", "import time; time.sleep(1.5)"],
+        dict(os.environ),
+        log_path=tmp_path / scip_index.LOG_NAME,
+        estimate_secs=estimate,
+    )
+    assert code == 0
+    frames = [f for f in buf.getvalue().split("\r") if "scip..." in f]
+    return [f.split("scip...")[1].split("(")[0] for f in frames]
+
+
+def test_default_runner_without_an_estimate_animates_the_bar(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A first run (no estimate) pulses: the bar must change while it runs."""
+    bars = _record_bar_frames(monkeypatch, tmp_path, None)
+    running = bars[:-1]
+    assert len(set(running)) >= 2, "bar is static while rust-analyzer runs"
+    # The finished frame is a full bar in rich's default bar.finished green.
+    assert "\x1b[38;2;114;156;31m" in bars[-1]
+
+
 @pytest.mark.parametrize(
     ("elapsed", "estimate", "left"),
     [

@@ -95,13 +95,14 @@ def _default_runner(
     so the console gets a summary (:func:`summarize_rust_analyzer_log`) instead.
     While it runs, a terminal shows a timer bar: rust-analyzer reports no
     progress, so the bar fills against ``estimate_secs`` (the last run's time);
-    with no estimate the bar stays empty and only the elapsed time moves.
+    with no estimate (a first run) the bar shows rich's pulse animation.
 
     The columns and colors match the chunking and embedding bars
     (``search/parallel_chunker.py``, ``embeddings/embedder.py``): spinner,
-    description, bar, percentage, then plain text in parentheses. The bar
-    never pulses, stops at 99% while rust-analyzer still runs past the
-    estimate, and turns green at 100% when it exits with code 0.
+    description, bar, percentage, then plain text in parentheses. With an
+    estimate the bar stops at 99% while rust-analyzer still runs past it. In
+    both modes the bar turns green at 100% when rust-analyzer exits with
+    code 0, and stays empty after a failure.
     """
     if log_path is None:
         return subprocess.run(cmd, env=env, check=False).returncode
@@ -118,10 +119,9 @@ def _default_runner(
     if estimate_secs is not None:
         columns.append(TaskProgressColumn())
     columns.append(TextColumn("({task.fields[timing]})"))
-    # A total keeps the bar out of rich's pulse animation, which has its own
-    # colors. With no estimate, 1 "unit" that is never reached = an empty bar.
-    total = estimate_secs if estimate_secs is not None else 1.0
-    ceiling = total * 0.99
+    # No estimate: total=None makes rich pulse until rust-analyzer exits.
+    total = estimate_secs
+    ceiling = total * 0.99 if total is not None else None
     with log_path.open("wb") as log:
         proc = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -141,16 +141,25 @@ def _default_runner(
                     elapsed = time.perf_counter() - started
                     progress.update(
                         task,
-                        completed=min(elapsed, ceiling) if estimate_secs else 0.0,
+                        completed=min(elapsed, ceiling) if ceiling else None,
                         timing=_timing(elapsed, estimate_secs),
                     )
                     time.sleep(POLL_SECS)
                 elapsed = time.perf_counter() - started
-                progress.update(
-                    task,
-                    completed=total if proc.returncode == 0 else None,
-                    timing=_format_duration(elapsed),
-                )
+                if total is None:
+                    # End the pulse: a full green bar on success, empty on failure.
+                    progress.update(
+                        task,
+                        total=1.0,
+                        completed=1.0 if proc.returncode == 0 else 0.0,
+                        timing=_format_duration(elapsed),
+                    )
+                else:
+                    progress.update(
+                        task,
+                        completed=total if proc.returncode == 0 else None,
+                        timing=_format_duration(elapsed),
+                    )
         except BaseException:
             proc.kill()
             proc.wait()
