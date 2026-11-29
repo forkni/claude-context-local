@@ -739,11 +739,17 @@ class CodeEmbedder:
                 # the other checkouts of this git repository, for everything
                 # the own cache missed. One call, so a lender file is read at
                 # most once and nothing it holds goes to the GPU.
-                borrowed = cache.borrow([cache_keys[idx] for idx in pending_indices])
+                missed_keys = [
+                    key
+                    for key in (cache_keys[idx] for idx in pending_indices)
+                    if key is not None
+                ]
+                borrowed = cache.borrow(missed_keys)
                 if borrowed:
                     still_pending = []
                     for idx in pending_indices:
-                        vector = borrowed.get(cache_keys[idx])
+                        key = cache_keys[idx]
+                        vector = borrowed.get(key) if key is not None else None
                         if vector is None:
                             still_pending.append(idx)
                             continue
