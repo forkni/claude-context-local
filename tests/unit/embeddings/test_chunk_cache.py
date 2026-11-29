@@ -3,6 +3,7 @@
 import logging
 
 import numpy as np
+import pytest
 
 from embeddings import chunk_cache as chunk_cache_module
 from embeddings.chunk_cache import ChunkEmbeddingCache, PassKind
@@ -445,3 +446,186 @@ class TestGetStats:
             cache_path, model_name="BAAI/bge-m3", dimension=4, provenance=_PROV
         )
         assert cache.get_stats()["max_entries"] == "auto"
+
+
+def _key(i: int) -> str:
+    return f"{i:032x}"
+
+
+def _write_lender(path, entries, *, model="BAAI/bge-m3", dimension=4, provenance=_PROV):
+    """A cache file as another project's index run leaves it."""
+    lender = ChunkEmbeddingCache(
+        path, model_name=model, dimension=dimension, provenance=provenance
+    )
+    for key, vector in entries.items():
+        lender.put(key, vector)
+    lender.save(set(entries), pass_kind=PassKind.FULL)
+    return path
+
+
+class TestLenders:
+    """Vectors copied from a cache lender (ADR-0094): read-only, bit-identical."""
+
+    def _own(self, tmp_path, lenders, **kwargs):
+        return ChunkEmbeddingCache(
+            tmp_path / "own" / "chunk_embeddings.bin",
+            model_name="BAAI/bge-m3",
+            dimension=4,
+            provenance=_PROV,
+            lender_paths=lenders,
+            **kwargs,
+        )
+
+    def test_borrowed_vector_is_identical_and_is_kept(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(chunk_cache_module, "_LENDER_MIN_MISSES", 2)
+        vector = np.array([0.1, -0.2, 0.3, -0.4], dtype=np.float32)
+        lender = _write_lender(
+            tmp_path / "lender.bin", {_key(1): vector, _key(2): _vec(4, 2.0)}
+        )
+        own = self._own(tmp_path, [lender])
+        assert own.get(_key(1)) is None
+        assert own.get(_key(2)) is None
+
+        found = own.borrow([_key(1), _key(2), _key(3)])
+
+        assert sorted(found) == [_key(1), _key(2)]
+        assert np.array_equal(found[_key(1)], vector)
+        stats = own.get_stats()
+        assert stats["borrowed"] == 2
+        assert stats["hits"] == 2
+        assert stats["misses"] == 0
+        assert stats["lenders_opened"] == 1
+
+        own.save({_key(1), _key(2)}, pass_kind=PassKind.FULL)
+        alone = self._own(tmp_path, [])
+        assert np.array_equal(alone.get(_key(1)), vector)
+
+    def test_lender_file_is_not_changed(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(chunk_cache_module, "_LENDER_MIN_MISSES", 1)
+        lender = _write_lender(tmp_path / "lender.bin", {_key(1): _vec(4, 1.0)})
+        before = (lender.read_bytes(), lender.stat().st_mtime_ns)
+        own = self._own(tmp_path, [lender])
+
+        own.borrow([_key(1)])
+        own.save({_key(1)}, pass_kind=PassKind.FULL)
+
+        assert (lender.read_bytes(), lender.stat().st_mtime_ns) == before
+
+    def test_below_the_threshold_no_lender_is_opened(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(chunk_cache_module, "_LENDER_MIN_MISSES", 3)
+        lender = _write_lender(tmp_path / "lender.bin", {_key(1): _vec(4, 1.0)})
+        own = self._own(tmp_path, [lender])
+
+        assert own.borrow([_key(1), _key(2)]) == {}
+        assert own.get_stats()["lenders_opened"] == 0
+
+    def test_second_lender_opens_only_for_what_the_first_lacks(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(chunk_cache_module, "_LENDER_MIN_MISSES", 1)
+        first = _write_lender(tmp_path / "first.bin", {_key(1): _vec(4, 1.0)})
+        second = _write_lender(
+            tmp_path / "second.bin", {_key(1): _vec(4, 9.0), _key(2): _vec(4, 2.0)}
+        )
+
+        own = self._own(tmp_path, [first, second])
+        assert sorted(own.borrow([_key(1)])) == [_key(1)]
+        assert own.get_stats()["lenders_opened"] == 1
+
+        own = self._own(tmp_path, [first, second])
+        found = own.borrow([_key(1), _key(2)])
+        assert own.get_stats()["lenders_opened"] == 2
+        # The first lender that has a key supplies it.
+        assert np.array_equal(found[_key(1)], _vec(4, 1.0))
+        assert np.array_equal(found[_key(2)], _vec(4, 2.0))
+
+    def test_unusable_lenders_are_skipped(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(chunk_cache_module, "_LENDER_MIN_MISSES", 1)
+        entries = {_key(1): _vec(4, 1.0)}
+        other_model = _write_lender(tmp_path / "m.bin", entries, model="other/model")
+        other_prov = _write_lender(
+            tmp_path / "p.bin", entries, provenance="v1|device=cpu|dtype=fp16"
+        )
+        other_dim = _write_lender(
+            tmp_path / "d.bin", {_key(1): _vec(8, 1.0)}, dimension=8
+        )
+        truncated = _write_lender(tmp_path / "t.bin", entries)
+        truncated.write_bytes(truncated.read_bytes()[:-3])
+        missing = tmp_path / "missing.bin"
+        good = _write_lender(tmp_path / "good.bin", entries)
+
+        own = self._own(
+            tmp_path, [other_model, other_prov, other_dim, truncated, missing, good]
+        )
+
+        assert sorted(own.borrow([_key(1)])) == [_key(1)]
+        assert own.get_stats()["lenders_opened"] == 1
+
+    def test_block_marker_stops_borrowing_until_a_full_save(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(chunk_cache_module, "_LENDER_MIN_MISSES", 1)
+        lender = _write_lender(tmp_path / "lender.bin", {_key(1): _vec(4, 1.0)})
+        marker = tmp_path / "own" / "chunk_cache_no_borrow.marker"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("index clear\n", encoding="utf-8")
+
+        own = self._own(tmp_path, [lender], borrow_block=marker)
+        assert own.borrow([_key(1)]) == {}
+        assert own.get_stats()["lenders_opened"] == 0
+
+        own.save(set(), pass_kind=PassKind.INCREMENTAL)
+        assert marker.exists()
+        own.save(set(), pass_kind=PassKind.FULL)
+        assert not marker.exists()
+
+        again = self._own(tmp_path, [lender], borrow_block=marker)
+        assert sorted(again.borrow([_key(1)])) == [_key(1)]
+
+    @pytest.mark.parametrize(
+        ("borrow", "expected"),
+        [(True, ["lender.bin"]), (False, [])],
+        ids=["borrow-on", "borrow-off"],
+    )
+    def test_resolver_passes_lenders_only_when_the_setting_is_on(
+        self, tmp_path, monkeypatch, borrow, expected
+    ):
+        from unittest.mock import Mock
+
+        from search.config import EmbeddingConfig
+
+        cfg = Mock()
+        cfg.embedding = EmbeddingConfig(chunk_cache_borrow=borrow)
+        monkeypatch.setattr("search.config.get_search_config", lambda: cfg)
+        asked: list[object] = []
+
+        def fake_find(index_dir):
+            asked.append(index_dir)
+            return [tmp_path / "lender.bin"]
+
+        monkeypatch.setattr("search.cache_lenders.find_cache_lenders", fake_find)
+        embedder = Mock()
+        embedder.get_embedding_provenance.return_value = _PROV
+
+        cache = chunk_cache_module.resolve_chunk_cache(tmp_path, embedder)
+
+        assert [p.name for p in cache._lender_paths] == expected
+        assert asked == ([tmp_path] if borrow else [])
+        assert cache._borrow_block == tmp_path / "chunk_cache_no_borrow.marker"
+
+    def test_a_failed_full_save_keeps_the_block_marker(self, tmp_path, monkeypatch):
+        marker = tmp_path / "chunk_cache_no_borrow.marker"
+        marker.write_text("index clear\n", encoding="utf-8")
+        blocker = tmp_path / "not_a_dir"
+        blocker.write_text("x", encoding="utf-8")
+        own = ChunkEmbeddingCache(
+            blocker / "chunk_embeddings.bin",
+            model_name="BAAI/bge-m3",
+            dimension=4,
+            provenance=_PROV,
+            borrow_block=marker,
+        )
+
+        own.save(set(), pass_kind=PassKind.FULL)
+
+        assert marker.exists()

@@ -272,6 +272,30 @@ def _build_index_response(
     return response
 
 
+def _block_next_borrow(index_dir: Path) -> None:
+    """Leave the marker that stops the next full index pass from borrowing vectors.
+
+    An index clear deletes the project's chunk-embedding cache so suspect
+    vectors are computed again. Without this marker the next pass would copy
+    them straight back from a cache lender, the cache of another checkout of
+    the same git repository (ADR-0094). ``ChunkEmbeddingCache.save`` removes
+    the marker after that pass. Best-effort: a failure is logged, and the
+    clear itself still counts.
+    """
+    from embeddings.chunk_cache import BORROW_BLOCK_NAME
+
+    if not index_dir.is_dir():
+        return
+    try:
+        (index_dir / BORROW_BLOCK_NAME).write_text(
+            "An index clear ran here. The next full index computes every "
+            "embedding vector instead of copying it from another checkout.\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        logger.warning(f"Could not write {BORROW_BLOCK_NAME} in {index_dir}: {exc}")
+
+
 def _purge_index_dir(
     index_dir: Path, *, keep_chunk_cache: bool
 ) -> tuple[list[str], dict[str, str]]:
@@ -462,6 +486,7 @@ async def handle_clear_index(arguments: dict[str, Any]) -> dict:
                 _idx_dir = _model_dir / "index"
                 _deleted, _failed = _purge_index_dir(_idx_dir, keep_chunk_cache=False)
                 logger.info(f"Deleted from {_idx_dir}: {_deleted}")
+                _block_next_borrow(_idx_dir)
                 if _failed:
                     logger.warning(f"Failed to delete from {_idx_dir}: {_failed}")
                     _failed_by_dir[_model_dir.name] = _failed

@@ -170,7 +170,7 @@ def spec(
 
 @dataclass
 class EmbeddingConfig:
-    """Embedding model configuration (13 fields)."""
+    """Embedding model configuration (14 fields)."""
 
     model_name: str = field(
         default="BAAI/bge-m3",
@@ -276,6 +276,14 @@ class EmbeddingConfig:
     )
     chunk_cache_max_entries: int = field(
         default=0,  # 0 = auto (max(2 * live_keys, 2_000), 32MB clamp)
+        metadata=spec(reader="embeddings/chunk_cache.py"),
+    )
+    chunk_cache_borrow: bool = field(
+        # Copy vectors from the caches of the other checkouts of the same git
+        # repository (main checkout and worktrees) instead of embedding the
+        # same text again. Read-only on their files; vectors are bit-identical
+        # (ADR-0094).
+        default=True,
         metadata=spec(reader="embeddings/chunk_cache.py"),
     )
     instructed_similar: bool = field(

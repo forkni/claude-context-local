@@ -790,7 +790,8 @@ under 1s.
 ```json
 {
   "enable_chunk_cache": true,
-  "chunk_cache_max_entries": 0
+  "chunk_cache_max_entries": 0,
+  "chunk_cache_borrow": true
 }
 ```
 
@@ -798,6 +799,18 @@ under 1s.
 |---------|---------|---------|
 | `enable_chunk_cache` | `true` | Enable/disable the persistent chunk cache entirely |
 | `chunk_cache_max_entries` | `0` (auto) | Hard cap on cached entries. `0` uses an auto cap: `max(2× live chunks, 2,000)`, clamped so the cache never exceeds ~32MB on disk |
+| `chunk_cache_borrow` | `true` | Copy vectors from the caches of the other checkouts of the same git repository instead of embedding the same text again |
+
+**Borrowing between checkouts** (ADR-0094): a git worktree of an indexed repository is a
+project of its own, but almost all of its chunks produce the same embedding text as the main
+checkout (99% on a 85,000-chunk Rust workspace). When an index run misses 512 or more chunks in
+its own cache, it reads the cache files of the main checkout and of the other worktrees
+(same model and dimension only), copies the matching vectors, and embeds only the rest. The
+other projects' files are read, never written, and the copied vectors are bit-identical, so
+search results do not change. `clear_index` deletes the project's cache and leaves
+`chunk_cache_no_borrow.marker` in the index directory: the next full index then computes every
+vector instead of copying it back, and removes the marker. Deleting a whole project leaves no
+marker.
 
 **Cache invalidation**: The cache header records the embedding model name, vector dimension, and a
 provenance string (effective device/dtype/backend, e.g. `v1|device=cuda|dtype=fp16|backend=pytorch`).

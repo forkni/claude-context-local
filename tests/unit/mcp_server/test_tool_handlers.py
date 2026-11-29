@@ -878,6 +878,9 @@ async def test_handle_clear_index():
                 # An explicit clear_index must also drop the chunk cache —
                 # it's the escape hatch for suspect vectors.
                 assert not (index_dir / "chunk_embeddings.bin").exists()
+                # ...and the next full index must not copy them back from
+                # another checkout of the same repository (ADR-0094).
+                assert (index_dir / "chunk_cache_no_borrow.marker").is_file()
 
 
 @pytest.mark.asyncio
