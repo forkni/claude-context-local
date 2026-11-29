@@ -296,6 +296,23 @@ def _block_next_borrow(index_dir: Path) -> None:
         logger.warning(f"Could not write {BORROW_BLOCK_NAME} in {index_dir}: {exc}")
 
 
+def _unlink_index_file(path: Path) -> None:
+    """Delete one index file; wait for a borrower that reads the chunk cache.
+
+    Another checkout's index run can have ``chunk_embeddings.bin`` open for
+    about 0.3 s (ADR-0094). Every other file is deleted at once.
+
+    Raises:
+        OSError: the file could not be deleted.
+    """
+    if path.name == "chunk_embeddings.bin":
+        from embeddings.chunk_cache import unlink_when_free
+
+        unlink_when_free(path)
+    else:
+        path.unlink()
+
+
 def _purge_index_dir(
     index_dir: Path, *, keep_chunk_cache: bool
 ) -> tuple[list[str], dict[str, str]]:
@@ -342,8 +359,6 @@ def _purge_index_dir(
     import glob
     import shutil
 
-    from embeddings.chunk_cache import unlink_when_free
-
     storage_root = get_storage_dir().resolve()
     if not index_dir.resolve().is_relative_to(storage_root):
         raise ValueError(
@@ -379,11 +394,7 @@ def _purge_index_dir(
         fp = index_dir / fname
         if fp.exists():
             try:
-                if fname == "chunk_embeddings.bin":
-                    # Another checkout's index run can have it open (ADR-0094).
-                    unlink_when_free(fp)
-                else:
-                    fp.unlink()
+                _unlink_index_file(fp)
                 deleted.append(fname)
             except OSError as e:
                 logger.warning(f"Could not delete {fp}: {e}")
