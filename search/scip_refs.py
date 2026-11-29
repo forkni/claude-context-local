@@ -46,14 +46,36 @@ _DEFINITION_ROLE = 0x1
 _NAME_TAIL = re.compile(r"[A-Za-z0-9_$+\-]+\Z")
 
 
+def _is_linked_worktree(git_file: Path) -> bool:
+    """True when ``git_file`` is the ``.git`` file of a ``git worktree add`` checkout.
+
+    Its ``gitdir:`` points into ``<repo>/.git/worktrees/<name>``; a submodule's
+    points into ``.git/modules`` and stays in the walk.
+    """
+    try:
+        text = git_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return text.startswith("gitdir:") and "/worktrees/" in text.replace("\\", "/")
+
+
 def hash_rust_files(root: Path) -> dict[str, str]:
     """``{relative posix path: sha256 hex}`` for every ``.rs`` file under ``root``.
 
     Skips build output and VCS directories (``target``, ``.git`` and similar)
-    at any depth.
+    at any depth, and a linked git worktree below ``root``: it is a second copy
+    of every source file, and neither rust-analyzer nor the search index reads it
+    from this project (hyprzero: 21,818 of 27,257 files, 44 of 55 s a pass).
     """
     hashes: dict[str, str] = {}
     for dirpath, dirnames, filenames in os.walk(root):
+        if (
+            ".git" in filenames
+            and Path(dirpath) != root
+            and _is_linked_worktree(Path(dirpath) / ".git")
+        ):
+            dirnames[:] = []
+            continue
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         for name in sorted(filenames):
             if not name.endswith(".rs"):
