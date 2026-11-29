@@ -12,6 +12,7 @@
     "body_truncation": "fill_budget",
     "enable_chunk_cache": true,
     "chunk_cache_max_entries": 0,
+    "chunk_cache_borrow": true,
     "instructed_similar": false
   },
   "search_mode": {

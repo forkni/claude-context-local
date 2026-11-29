@@ -11,6 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A git worktree borrows embedding vectors from the other checkouts of its repository**
+  (ADR-0094, `embedding.chunk_cache_borrow`, default on) — the first index of a worktree copied
+  no vectors and embedded every chunk again. With 512 or more cache misses, an index run now
+  reads the chunk-embedding caches of the main checkout and the other worktrees (same model and
+  dimension), read-only, and copies matching vectors into its own cache. On hyprzero 99.1% of a
+  worktree's 79,147 vectors come from the main checkout in 0.48 s instead of about 3.5 min of
+  GPU. Vectors are bit-identical, so rankings do not move. `clear_index` leaves
+  `chunk_cache_no_borrow.marker`, so the next full index computes every vector again.
+
 - **TouchDesigner Python DAT mirrors (`*__td.txt`) are indexed as Python** — `extension_key()`
   resolved them to `.txt`, so they were skipped. `__td.txt` is now a compound extension
   (`EXT_TO_LANGUAGE`, `COMPOUND_EXTENSIONS`, `TreeSitterChunker.LANGUAGE_MAP`), always on (not

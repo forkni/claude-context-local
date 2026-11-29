@@ -73,6 +73,15 @@ _GATED_MLP_MODEL_TYPES = frozenset(
 # message-shape strings belong here. Kept as a tuple for future extensibility.
 _PYTORCH_OOM_STRINGS = ("cuda out of memory",)
 
+# The batch ``SentenceTransformer.encode`` runs on the device. ``encode`` splits
+# its input by this value, so the outer batch of ``embed_chunks`` only reaches
+# the device as one batch when it is no larger. 32 is the library default, stated
+# here so the vectors do not move if that default does. Measured 2026-11-28 on
+# hyprzero chunks (F2LLM-v2-0.6B, bf16, RTX 4090): 24-48 run at the same speed,
+# 64 is 25% slower, 256 is half the speed at 5x the memory. Any other value
+# changes the padding of a batch, and with it the vectors (cosine 0.9987).
+ENCODE_BATCH_SIZE = 32
+
 
 def estimate_activation_gb_from_config(
     config: Any,
@@ -709,6 +718,7 @@ class CodeEmbedder:
                 "collapse the cache"
             )
         cache_enabled = cache is not None
+        borrowed_any = False
         if cache_enabled:
             try:
                 pending_indices = []
@@ -725,6 +735,26 @@ class CodeEmbedder:
                         chunk_id=self._build_chunk_id(chunk),
                         metadata=self._build_chunk_metadata(chunk),
                     )
+                # Second pass (ADR-0094): ask the cache lenders, the caches of
+                # the other checkouts of this git repository, for everything
+                # the own cache missed. One call, so a lender file is read at
+                # most once and nothing it holds goes to the GPU.
+                borrowed = cache.borrow([cache_keys[idx] for idx in pending_indices])
+                if borrowed:
+                    still_pending = []
+                    for idx in pending_indices:
+                        vector = borrowed.get(cache_keys[idx])
+                        if vector is None:
+                            still_pending.append(idx)
+                            continue
+                        chunk = chunks[idx]
+                        ordered_results[idx] = EmbeddingResult(
+                            embedding=vector.copy(),
+                            chunk_id=self._build_chunk_id(chunk),
+                            metadata=self._build_chunk_metadata(chunk),
+                        )
+                    pending_indices = still_pending
+                    borrowed_any = True
             except Exception as exc:  # noqa: BLE001 - fail-soft: a cache read failure must never fail the index
                 self._logger.warning(
                     "embed_chunks: chunk embedding cache read failed (%s) — "
@@ -738,6 +768,14 @@ class CodeEmbedder:
                 pending_indices = list(range(len(chunks)))
 
             if cache_enabled and not pending_indices:
+                if borrowed_any:
+                    # Borrowed vectors are in memory only until a save: without
+                    # one, every later run reads the lender files again.
+                    assert pass_kind is not None
+                    cache.save(
+                        {key for key in cache_keys if key is not None},
+                        pass_kind=pass_kind,
+                    )
                 self._log_chunk_cache_stats(cache, "100% hit, model load skipped")
                 return cast(list[EmbeddingResult], ordered_results)
 
@@ -929,6 +967,7 @@ class CodeEmbedder:
                             # pyrefly: ignore [missing-attribute]
                             batch_embeddings = self.model.encode(
                                 batch_contents,
+                                batch_size=ENCODE_BATCH_SIZE,
                                 show_progress_bar=False,
                                 convert_to_tensor=use_tensor,
                                 device=self.device if use_tensor else None,
@@ -956,7 +995,12 @@ class CodeEmbedder:
                         )
                         is_oom = is_torch_oom or is_ort_oom or is_legacy_torch_oom
                         if is_oom and current_batch_size > 1:
-                            new_size = max(1, current_batch_size // 2)
+                            # Halve what the device ran, not the outer batch: an
+                            # outer batch above ENCODE_BATCH_SIZE halved to one
+                            # still above it retries the same device batch.
+                            new_size = max(
+                                1, min(current_batch_size, ENCODE_BATCH_SIZE) // 2
+                            )
                             self._logger.warning(
                                 f"[OOM_RECOVERY] OOM at batch_size={current_batch_size} "
                                 f"({type(e).__name__}) — halving to {new_size}. "
@@ -1102,6 +1146,13 @@ class CodeEmbedder:
                 stats["cache_size"],
                 stats["max_entries"],
             )
+            if stats.get("borrowed"):
+                self._logger.info(
+                    "[CHUNK_CACHE] %s of those hits are vectors copied from "
+                    "other checkouts of this repository: %s",
+                    stats["borrowed"],
+                    ", ".join(getattr(cache, "lenders_opened", [])),
+                )
         except Exception:  # noqa: BLE001 - fail-soft: stats are diagnostic only
             self._logger.debug("[CHUNK_CACHE] stats unavailable", exc_info=True)
 

@@ -46,6 +46,7 @@ import os
 import struct
 import traceback
 from collections import OrderedDict
+from collections.abc import Sequence
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -62,6 +63,69 @@ _KEY_BYTES = 16  # 128-bit truncated SHA-256 -> 32 hex chars
 _HEADER_FIXED_STRUCT = "<IIIII"
 _AUTO_MIN_ENTRIES = 2_000
 _AUTO_MAX_BYTES = 32 * 1024 * 1024
+# A run opens a cache lender only when it has at least this many misses. Below
+# it the GPU is faster than the read: a lender of an 85k-chunk project is a
+# 320 MB file, and the embedder does about 430 chunks/s (hyprzero, 2026-11-28).
+_LENDER_MIN_MISSES = 512
+# In a project's index directory after an index clear: the next full pass
+# borrows nothing (see ``ChunkEmbeddingCache.borrow``).
+BORROW_BLOCK_NAME = "chunk_cache_no_borrow.marker"
+
+
+def _read_cache_file(
+    path: Path, model_name: str, dimension: int, provenance: str
+) -> tuple[bytes, int, int]:
+    """Read and validate a cache file; return ``(data, entries_offset, entry_count)``.
+
+    Raises:
+        OSError: the file could not be read.
+        ValueError: wrong magic, version, dimension, model name, provenance or
+            size. The message says which.
+        UnicodeDecodeError, struct.error: a corrupt header.
+    """
+    data = path.read_bytes()
+    if len(data) < 4:
+        raise ValueError("file too short for magic bytes")
+    if data[:4] != _MAGIC:
+        raise ValueError(f"bad magic bytes {data[:4]!r}")
+    # Version is field 0 at a fixed offset (4) in every format
+    # version — check it before the wide unpack so a v1 file (which
+    # used a narrower header) fails with a readable "unsupported
+    # format version 1" instead of a struct-size error. This INFO
+    # line is the only signal a user gets when a cache is discarded.
+    (version,) = struct.unpack_from("<I", data, 4)
+    if version != _VERSION:
+        raise ValueError(f"unsupported format version {version}")
+    offset = 4
+    version, file_dimension, entry_count, name_len, prov_len = struct.unpack_from(
+        _HEADER_FIXED_STRUCT, data, offset
+    )
+    offset += struct.calcsize(_HEADER_FIXED_STRUCT)
+    if file_dimension != dimension:
+        raise ValueError(
+            f"dimension mismatch: file has {file_dimension}, expected {dimension}"
+        )
+    file_model = data[offset : offset + name_len].decode("utf-8")
+    offset += name_len
+    if file_model != model_name:
+        raise ValueError(
+            f"model mismatch: file has {file_model!r}, expected {model_name!r}"
+        )
+    file_provenance = data[offset : offset + prov_len].decode("utf-8")
+    offset += prov_len
+    if file_provenance != provenance:
+        raise ValueError(
+            f"provenance mismatch: file has {file_provenance!r}, "
+            f"expected {provenance!r}"
+        )
+    record_size = _KEY_BYTES + dimension * 4
+    expected_size = offset + entry_count * record_size
+    if expected_size != len(data):
+        raise ValueError(
+            f"size mismatch: header claims {entry_count} entries "
+            f"({expected_size} bytes total) but file is {len(data)} bytes"
+        )
+    return data, offset, entry_count
 
 
 class PassKind(Enum):
@@ -84,6 +148,11 @@ class ChunkEmbeddingCache:
     ``embed_chunks`` is the sole writer, called from a single indexing
     thread; multi-project concurrency is handled by each project getting
     its own instance/file, not by locking within one.
+
+    Cache lenders (ADR-0094): the caches of the other checkouts of the same
+    git repository are read, never written. :meth:`borrow` copies their
+    vectors into this cache. A lender's writer replaces its file atomically,
+    so a read gets the old file or the new one, and no lock is needed.
     """
 
     def __init__(
@@ -94,6 +163,8 @@ class ChunkEmbeddingCache:
         provenance: str,
         max_entries: int = 0,
         project_entry_count: int = 0,
+        lender_paths: Sequence[Path] = (),
+        borrow_block: Path | None = None,
     ) -> None:
         """Initialize and immediately (best-effort) load the on-disk cache.
 
@@ -116,6 +187,11 @@ class ChunkEmbeddingCache:
                 partial-pass byte cap in :meth:`_evict` -- see
                 :attr:`_loaded_count` for why a floor is needed, and why
                 this is the more current source when available.
+            lender_paths: Cache files of the other checkouts of the same git
+                repository, in the order to try them. Read-only.
+            borrow_block: Marker file an index clear leaves. While it exists
+                :meth:`borrow` returns nothing; a full-pass :meth:`save`
+                removes it.
         """
         self._path = Path(cache_path)
         self._model_name = model_name
@@ -130,6 +206,11 @@ class ChunkEmbeddingCache:
         self._entries: OrderedDict[str, np.ndarray] = OrderedDict()
         self.hits = 0
         self.misses = 0
+        self._lender_paths = tuple(Path(p) for p in lender_paths)
+        self._borrow_block = Path(borrow_block) if borrow_block is not None else None
+        self.borrowed = 0
+        # Model-directory names of the lenders a borrow read, for the log line.
+        self.lenders_opened: list[str] = []
         # Size of the cache as successfully loaded from disk (0 if missing
         # or corrupt) -- fallback for the partial-pass byte cap in `_evict`
         # when the caller couldn't supply `_project_entry_count` (e.g. no
@@ -169,6 +250,70 @@ class ChunkEmbeddingCache:
         self._entries[key] = vector
         self._entries.move_to_end(key)
 
+    def borrow(self, keys: Sequence[str]) -> dict[str, np.ndarray]:
+        """Copy the vectors for *keys* out of the cache lenders, where they have them.
+
+        Call it once, with every key :meth:`get` missed in this run. Each
+        vector found is put into this cache (so the next :meth:`save` keeps
+        it) and its miss becomes a hit. Lenders are read in order, one file
+        in memory at a time, until no key is left.
+
+        Returns nothing when there are fewer than ``_LENDER_MIN_MISSES`` keys
+        (the read costs more than the GPU work it saves), when there is no
+        lender, or while the borrow-block marker of an index clear exists: a
+        clear is the way to discard suspect vectors, so the next full pass
+        must compute them, not copy them back. Never raises for a lender
+        that cannot be read: that lender is skipped.
+
+        Returns:
+            ``{key: vector}`` for the keys found; each vector is a copy.
+        """
+        found: dict[str, np.ndarray] = {}
+        if not self._lender_paths or len(keys) < _LENDER_MIN_MISSES:
+            return found
+        if self._borrow_block is not None and self._borrow_block.exists():
+            logger.info(
+                "[CHUNK_CACHE] Not borrowing: %s exists (index clear)",
+                self._borrow_block.name,
+            )
+            return found
+        wanted = {bytes.fromhex(key): key for key in keys if key not in self._entries}
+        for lender in self._lender_paths:
+            if not wanted:
+                break
+            rows = self._open_lender(lender)
+            if rows is None:
+                continue
+            self.lenders_opened.append(lender.parent.parent.name or lender.name)
+            raw_keys = rows["key"].tobytes()
+            row_of = {
+                raw_keys[start : start + _KEY_BYTES]: start // _KEY_BYTES
+                for start in range(0, len(raw_keys), _KEY_BYTES)
+            }
+            for raw in [raw for raw in wanted if raw in row_of]:
+                key = wanted.pop(raw)
+                vector = rows["vector"][row_of[raw]].astype(np.float32)
+                self.put(key, vector)
+                found[key] = vector.copy()
+        self.borrowed += len(found)
+        self.hits += len(found)
+        self.misses = max(0, self.misses - len(found))
+        return found
+
+    def _open_lender(self, path: Path) -> np.ndarray | None:
+        """The records of one lender file as a read-only array, or None if unusable."""
+        try:
+            data, offset, entry_count = _read_cache_file(
+                path, self._model_name, self._dimension, self._provenance
+            )
+            record = np.dtype(
+                [("key", f"V{_KEY_BYTES}"), ("vector", "<f4", (self._dimension,))]
+            )
+            return np.frombuffer(data, dtype=record, count=entry_count, offset=offset)
+        except Exception as exc:  # noqa: BLE001 - fail-soft: an unusable lender is skipped
+            logger.info("[CHUNK_CACHE] Cache lender %s skipped (%s)", path, exc)
+            return None
+
     # -- persistence -----------------------------------------------------
 
     def load(self) -> None:
@@ -184,49 +329,10 @@ class ChunkEmbeddingCache:
         if not self._path.exists():
             return
         try:
-            data = self._path.read_bytes()
-            if len(data) < 4:
-                raise ValueError("file too short for magic bytes")
-            if data[:4] != _MAGIC:
-                raise ValueError(f"bad magic bytes {data[:4]!r}")
-            # Version is field 0 at a fixed offset (4) in every format
-            # version — check it before the wide unpack so a v1 file (which
-            # used a narrower header) fails with a readable "unsupported
-            # format version 1" instead of a struct-size error. This INFO
-            # line is the only signal a user gets when a cache is discarded.
-            (version,) = struct.unpack_from("<I", data, 4)
-            if version != _VERSION:
-                raise ValueError(f"unsupported format version {version}")
-            offset = 4
-            header_size = struct.calcsize(_HEADER_FIXED_STRUCT)
-            version, dimension, entry_count, name_len, prov_len = struct.unpack_from(
-                _HEADER_FIXED_STRUCT, data, offset
+            data, offset, entry_count = _read_cache_file(
+                self._path, self._model_name, self._dimension, self._provenance
             )
-            offset += header_size
-            if dimension != self._dimension:
-                raise ValueError(
-                    f"dimension mismatch: file has {dimension}, expected {self._dimension}"
-                )
-            model_name = data[offset : offset + name_len].decode("utf-8")
-            offset += name_len
-            if model_name != self._model_name:
-                raise ValueError(
-                    f"model mismatch: file has {model_name!r}, expected {self._model_name!r}"
-                )
-            provenance = data[offset : offset + prov_len].decode("utf-8")
-            offset += prov_len
-            if provenance != self._provenance:
-                raise ValueError(
-                    f"provenance mismatch: file has {provenance!r}, "
-                    f"expected {self._provenance!r}"
-                )
-            record_size = _KEY_BYTES + dimension * 4
-            expected_size = offset + entry_count * record_size
-            if expected_size != len(data):
-                raise ValueError(
-                    f"size mismatch: header claims {entry_count} entries "
-                    f"({expected_size} bytes total) but file is {len(data)} bytes"
-                )
+            record_size = _KEY_BYTES + self._dimension * 4
             for i in range(entry_count):
                 start = offset + i * record_size
                 key = data[start : start + _KEY_BYTES].hex()
@@ -286,6 +392,9 @@ class ChunkEmbeddingCache:
                     f.write(bytes.fromhex(key))
                     f.write(vector.astype(np.float32).tobytes())
             os.replace(tmp, self._path)
+            if pass_kind is PassKind.FULL and self._borrow_block is not None:
+                # The cleared project has its own vectors again: borrow as usual.
+                self._borrow_block.unlink(missing_ok=True)
         except Exception as exc:  # noqa: BLE001 - fail-soft: cache write failures must never fail an index
             logger.warning(
                 "Failed to save chunk embedding cache to %s: %s", self._path, exc
@@ -352,6 +461,8 @@ class ChunkEmbeddingCache:
             "hit_rate": f"{hit_rate:.1f}%",
             "cache_size": len(self._entries),
             "max_entries": self._max_entries if self._max_entries > 0 else "auto",
+            "borrowed": self.borrowed,
+            "lenders_opened": len(self.lenders_opened),
         }
 
 
@@ -432,6 +543,12 @@ def resolve_chunk_cache(
             project_entry_count = 0
 
         cache_path = Path(storage_dir) / "chunk_embeddings.bin"
+        lender_paths: list[Path] = []
+        if getattr(embedding_cfg, "chunk_cache_borrow", True) is True:
+            # Lazy import: search.cache_lenders is only needed on an index run.
+            from search.cache_lenders import find_cache_lenders
+
+            lender_paths = find_cache_lenders(Path(storage_dir))
         return ChunkEmbeddingCache(
             cache_path=cache_path,
             model_name=embedding_cfg.model_name,
@@ -439,6 +556,8 @@ def resolve_chunk_cache(
             provenance=resolve_embedding_provenance(embedder),
             max_entries=embedding_cfg.chunk_cache_max_entries,
             project_entry_count=project_entry_count,
+            lender_paths=lender_paths,
+            borrow_block=Path(storage_dir) / BORROW_BLOCK_NAME,
         )
     except Exception:  # noqa: BLE001 - fail-soft: a cache problem must never fail an index
         logger.warning(

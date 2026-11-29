@@ -99,6 +99,7 @@ for avoiding re-litigating settled questions.
 | [0091](0091-rust-use-path-resolution.md) | Resolve Rust call paths through use imports and the module tree | accepted | 2026-11-24 |
 | [0092](0092-rust-scip-call-edge-tier.md) | Resolve Rust calls from a rust-analyzer SCIP table (opt-in) | accepted | 2026-11-24 |
 | [0093](0093-wgsl-whole-file-chunks.md) | Index WGSL shaders as whole-file chunks | accepted | 2026-11-24 |
+| [0094](0094-borrow-chunk-embeddings-from-sibling-checkouts.md) | Borrow chunk embeddings from the other checkouts of the same git repository | accepted | 2026-11-29 |
 
 ## Adding a new ADR
 

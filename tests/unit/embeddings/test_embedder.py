@@ -2537,3 +2537,200 @@ class TestGetEmbeddingProvenance:
 
         with pytest.raises(RuntimeError, match="cleaned up"):
             embedder.get_embedding_provenance()
+
+
+class TestEncodeBatchIsExplicit:
+    """``embed_chunks`` states the batch ``encode`` runs, and OOM recovery cuts it.
+
+    ``SentenceTransformer.encode`` splits its input into batches of its own
+    ``batch_size`` (default 32). An outer batch above that never reached the
+    device as one batch, so halving an outer batch of 256 changed nothing until
+    it fell under 32.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _no_vram_cap(self):
+        with patch("embeddings.vram_budget.set_vram_limit") as mock_set_limit:
+            yield mock_set_limit
+
+    @staticmethod
+    def _embedder(mock_get_cfg, mock_torch, outer_batch: int, encode):
+        mock_torch.cuda.is_available.return_value = False
+        mock_torch.is_tensor = MagicMock(return_value=False)
+        cfg = MagicMock()
+        cfg.performance.enable_dynamic_batch_size = False
+        cfg.performance.allow_ram_fallback = True
+        cfg.embedding.batch_size = outer_batch
+        cfg.embedding.dimension = 8
+        mock_get_cfg.return_value = cfg
+
+        embedder = CodeEmbedder.__new__(CodeEmbedder)
+        embedder._logger = MagicMock()
+        embedder.model_name = "test/model"
+        embedder.device = "cpu"
+        embedder._query_cache = MagicMock()
+        embedder._model_vram_usage = {}
+        embedder._model_warmed_up = True
+        embedder._check_vram_status = MagicMock(return_value=(0.5, False, False))
+        embedder._log_vram_usage = MagicMock()
+        embedder._is_gpu_device = MagicMock(return_value=False)
+        embedder._get_model_config = MagicMock(return_value={"passage_prefix": ""})
+        embedder.create_embedding_content = MagicMock(side_effect=lambda c: c.content)
+        fake_model = MagicMock()
+        fake_model.encode = encode
+        embedder._model = fake_model
+        return embedder
+
+    @staticmethod
+    def _chunks(n: int):
+        chunks = []
+        for i in range(n):
+            c = MagicMock()
+            c.relative_path = Path(f"f{i}.py")
+            c.file_path = f"f{i}.py"
+            c.content = f"def fn{i}(): pass"
+            chunks.append(c)
+        return chunks
+
+    @patch("embeddings.embedder.torch")
+    @patch("embeddings.embedder.get_search_config")
+    def test_encode_gets_an_explicit_batch_size(self, mock_get_cfg, mock_torch):
+        from embeddings.embedder import ENCODE_BATCH_SIZE
+
+        seen: list[object] = []
+
+        def encode(texts, **kwargs):
+            seen.append(kwargs.get("batch_size"))
+            return np.zeros((len(texts), 8), dtype=np.float32)
+
+        embedder = self._embedder(mock_get_cfg, mock_torch, 256, encode)
+        results = embedder.embed_chunks(self._chunks(300))
+
+        assert len(results) == 300
+        assert seen == [ENCODE_BATCH_SIZE, ENCODE_BATCH_SIZE]
+
+    @patch("embeddings.embedder.torch")
+    @patch("embeddings.embedder.get_search_config")
+    def test_first_oom_retry_runs_a_smaller_device_batch(
+        self, mock_get_cfg, mock_torch
+    ):
+        device_batches: list[int] = []
+
+        def encode(texts, **kwargs):
+            # What the device runs: encode() splits texts by its own batch_size.
+            device_batch = min(len(texts), kwargs.get("batch_size", 32))
+            device_batches.append(device_batch)
+            if device_batch > 16:
+                raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+            return np.zeros((len(texts), 8), dtype=np.float32)
+
+        embedder = self._embedder(mock_get_cfg, mock_torch, 256, encode)
+        results = embedder.embed_chunks(self._chunks(256))
+
+        assert len(results) == 256
+        ooms = [b for b in device_batches if b > 16]
+        assert len(ooms) == 1, f"retries that did not cut the device batch: {ooms}"
+
+
+class TestBorrowFromCacheLenders:
+    """``embed_chunks`` copies vectors from cache lenders before it embeds (ADR-0094)."""
+
+    _PROV = "v1|device=cpu|dtype=fp32|backend=pytorch"
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, monkeypatch):
+        from embeddings import chunk_cache
+
+        monkeypatch.setattr(chunk_cache, "_LENDER_MIN_MISSES", 1)
+        with patch("embeddings.vram_budget.set_vram_limit"):
+            yield
+
+    def _cache(self, tmp_path, lender_vectors: dict[str, np.ndarray]):
+        from embeddings.chunk_cache import ChunkEmbeddingCache
+
+        def make(path, **kwargs):
+            return ChunkEmbeddingCache(
+                path, model_name="test/model", dimension=8, provenance=self._PROV,
+                **kwargs,
+            )  # fmt: skip
+
+        lender = make(tmp_path / "lender" / "chunk_embeddings.bin")
+        keys = set()
+        for content, vector in lender_vectors.items():
+            key = ChunkEmbeddingCache.key_for(content)
+            lender.put(key, vector)
+            keys.add(key)
+        lender.save(keys, pass_kind=PassKind.FULL)
+        own_path = tmp_path / "own" / "chunk_embeddings.bin"
+        return make(own_path, lender_paths=[lender._path]), own_path
+
+    @staticmethod
+    def _vector(value: float) -> np.ndarray:
+        return np.full(8, value, dtype=np.float32)
+
+    @patch("embeddings.embedder.torch")
+    @patch("embeddings.embedder.get_search_config")
+    def test_all_borrowed_never_encodes_and_saves(
+        self, mock_get_cfg, mock_torch, tmp_path
+    ):
+        chunks = TestEncodeBatchIsExplicit._chunks(4)
+        vectors = {c.content: self._vector(float(i)) for i, c in enumerate(chunks)}
+        cache, own_path = self._cache(tmp_path, vectors)
+        encode = MagicMock(side_effect=AssertionError("encode must not run"))
+        embedder = TestEncodeBatchIsExplicit._embedder(
+            mock_get_cfg, mock_torch, 64, encode
+        )
+
+        results = embedder.embed_chunks(chunks, cache=cache, pass_kind=PassKind.FULL)
+
+        for i, result in enumerate(results):
+            assert np.array_equal(result.embedding, self._vector(float(i)))
+        encode.assert_not_called()
+        assert own_path.is_file(), "borrowed vectors must reach the own cache file"
+        assert cache.get_stats()["borrowed"] == 4
+
+    @patch("embeddings.embedder.torch")
+    @patch("embeddings.embedder.get_search_config")
+    def test_only_the_rest_is_encoded_and_order_is_kept(
+        self, mock_get_cfg, mock_torch, tmp_path
+    ):
+        chunks = TestEncodeBatchIsExplicit._chunks(4)
+        vectors = {chunks[i].content: self._vector(10.0 + i) for i in (0, 2)}
+        cache, _ = self._cache(tmp_path, vectors)
+        encoded: list[list[str]] = []
+
+        def encode(texts, **kwargs):
+            encoded.append(list(texts))
+            return np.full((len(texts), 8), -1.0, dtype=np.float32)
+
+        embedder = TestEncodeBatchIsExplicit._embedder(
+            mock_get_cfg, mock_torch, 64, encode
+        )
+
+        results = embedder.embed_chunks(chunks, cache=cache, pass_kind=PassKind.FULL)
+
+        assert sorted(sum(encoded, [])) == sorted(
+            [chunks[1].content, chunks[3].content]
+        )
+        assert [float(r.embedding[0]) for r in results] == [10.0, -1.0, 12.0, -1.0]
+
+    @patch("embeddings.embedder.torch")
+    @patch("embeddings.embedder.get_search_config")
+    def test_a_failing_borrow_embeds_everything(
+        self, mock_get_cfg, mock_torch, tmp_path
+    ):
+        chunks = TestEncodeBatchIsExplicit._chunks(3)
+        cache, _ = self._cache(tmp_path, {})
+        cache.borrow = MagicMock(side_effect=OSError("lender unreadable"))
+
+        def encode(texts, **kwargs):
+            return np.zeros((len(texts), 8), dtype=np.float32)
+
+        embedder = TestEncodeBatchIsExplicit._embedder(
+            mock_get_cfg, mock_torch, 64, encode
+        )
+
+        results = embedder.embed_chunks(chunks, cache=cache, pass_kind=PassKind.FULL)
+
+        assert len(results) == 3
+        assert all(r is not None for r in results)
