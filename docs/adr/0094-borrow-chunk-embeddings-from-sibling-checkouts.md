@@ -21,6 +21,9 @@ with the same model and dimension, is a **cache lender**.
   faster than reading a lender, so a small incremental update reads nothing.
 - **Read-only.** A lender file is read whole and never written. Its writer
   replaces it with `os.replace`, so a reader gets the old file or the new one.
+  On Windows that replace fails with `PermissionError` while a reader has the
+  file open (about 0.3 s for 320 MB), so `save` tries again for up to one
+  second before it gives up and logs a warning.
   A lender with another model, dimension or provenance, or a damaged one, is
   skipped.
 - **Copied.** A borrowed vector goes into the project's own cache and is saved

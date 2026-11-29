@@ -629,3 +629,69 @@ class TestLenders:
         own.save(set(), pass_kind=PassKind.FULL)
 
         assert marker.exists()
+
+
+class TestSaveWhileABorrowerReads:
+    """On Windows ``os.replace`` fails while a borrower has the cache file open."""
+
+    @staticmethod
+    def _replace_that_fails(monkeypatch, failures):
+        real_replace = chunk_cache_module.os.replace
+        calls = []
+
+        def replace(src, dst):
+            calls.append(dst)
+            if len(calls) <= failures:
+                raise PermissionError(13, "The file is open in another process")
+            real_replace(src, dst)
+
+        monkeypatch.setattr(chunk_cache_module.os, "replace", replace)
+        monkeypatch.setattr(chunk_cache_module.time, "sleep", lambda _secs: None)
+        return calls
+
+    def _cache(self, tmp_path):
+        return ChunkEmbeddingCache(
+            tmp_path / "chunk_embeddings.bin",
+            model_name="BAAI/bge-m3",
+            dimension=4,
+            provenance=_PROV,
+        )
+
+    def test_save_waits_for_the_reader(self, tmp_path, monkeypatch):
+        calls = self._replace_that_fails(monkeypatch, failures=3)
+        cache = self._cache(tmp_path)
+        cache.put(_key(1), _vec(4, 1.0))
+
+        cache.save({_key(1)}, pass_kind=PassKind.FULL)
+
+        assert len(calls) == 4
+        assert np.array_equal(self._cache(tmp_path).get(_key(1)), _vec(4, 1.0))
+
+    def test_save_gives_up_and_leaves_no_temporary_file(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        calls = self._replace_that_fails(monkeypatch, failures=1_000)
+        cache = self._cache(tmp_path)
+        cache.put(_key(1), _vec(4, 1.0))
+
+        with caplog.at_level(logging.WARNING, logger=chunk_cache_module.__name__):
+            cache.save({_key(1)}, pass_kind=PassKind.FULL)
+
+        assert len(calls) == chunk_cache_module._REPLACE_TRIES
+        assert list(tmp_path.iterdir()) == []
+        assert "Failed to save chunk embedding cache" in caplog.text
+
+    def test_another_error_is_not_tried_again(self, tmp_path, monkeypatch):
+        calls = []
+
+        def replace(src, dst):
+            calls.append(dst)
+            raise FileNotFoundError(2, "gone")
+
+        monkeypatch.setattr(chunk_cache_module.os, "replace", replace)
+        cache = self._cache(tmp_path)
+        cache.put(_key(1), _vec(4, 1.0))
+
+        cache.save({_key(1)}, pass_kind=PassKind.FULL)
+
+        assert len(calls) == 1

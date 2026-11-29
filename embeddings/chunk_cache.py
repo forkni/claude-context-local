@@ -44,6 +44,7 @@ import hashlib
 import logging
 import os
 import struct
+import time
 import traceback
 from collections import OrderedDict
 from collections.abc import Sequence
@@ -70,6 +71,28 @@ _LENDER_MIN_MISSES = 512
 # In a project's index directory after an index clear: the next full pass
 # borrows nothing (see ``ChunkEmbeddingCache.borrow``).
 BORROW_BLOCK_NAME = "chunk_cache_no_borrow.marker"
+# A borrower (the index run of another checkout) holds this file open while it
+# reads it: about 0.3 s for 320 MB. On Windows ``os.replace`` onto an open file
+# raises PermissionError, so ``save`` waits for the reader, up to one second.
+_REPLACE_TRIES = 10
+_REPLACE_WAIT_SECS = 0.1
+
+
+def _replace_when_free(tmp: Path, target: Path) -> None:
+    """``os.replace(tmp, target)``, tried again while a reader holds *target* open.
+
+    Raises:
+        PermissionError: *target* was still open after the last try.
+        OSError: any other failure, at once.
+    """
+    for attempt in range(_REPLACE_TRIES):
+        try:
+            os.replace(tmp, target)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_TRIES - 1:
+                raise
+            time.sleep(_REPLACE_WAIT_SECS)
 
 
 def _read_cache_file(
@@ -152,7 +175,9 @@ class ChunkEmbeddingCache:
     Cache lenders (ADR-0094): the caches of the other checkouts of the same
     git repository are read, never written. :meth:`borrow` copies their
     vectors into this cache. A lender's writer replaces its file atomically,
-    so a read gets the old file or the new one, and no lock is needed.
+    so a read gets the old file or the new one, and the reader needs no lock.
+    On Windows the writer cannot replace the file during that read:
+    :meth:`save` tries again until the reader has closed it.
     """
 
     def __init__(
@@ -391,7 +416,7 @@ class ChunkEmbeddingCache:
                 for key, vector in self._entries.items():
                     f.write(bytes.fromhex(key))
                     f.write(vector.astype(np.float32).tobytes())
-            os.replace(tmp, self._path)
+            _replace_when_free(tmp, self._path)
             if pass_kind is PassKind.FULL and self._borrow_block is not None:
                 # The cleared project has its own vectors again: borrow as usual.
                 self._borrow_block.unlink(missing_ok=True)
