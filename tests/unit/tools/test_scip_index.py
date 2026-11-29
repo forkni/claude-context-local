@@ -44,6 +44,34 @@ def test_hash_skips_build_output(workspace: Path) -> None:
     assert sorted(hash_rust_files(workspace)) == ["src/b.rs", "src/lib.rs"]
 
 
+def test_hash_skips_linked_git_worktrees(workspace: Path) -> None:
+    """A worktree under the project is a second copy of every source file."""
+    copy = workspace / ".claude" / "worktrees" / "fix-a"
+    (copy / "src").mkdir(parents=True)
+    (copy / ".git").write_text(
+        f"gitdir: {workspace.as_posix()}/.git/worktrees/fix-a\n", encoding="utf-8"
+    )
+    (copy / "src" / "lib.rs").write_text("pub fn a() {}\n", encoding="utf-8")
+    assert sorted(hash_rust_files(workspace)) == ["src/b.rs", "src/lib.rs"]
+
+
+def test_hash_keeps_submodules_and_a_worktree_root(workspace: Path) -> None:
+    """Only a linked worktree below the root is a copy: a submodule holds its own files."""
+    sub = workspace / "vendor" / "dep"
+    sub.mkdir(parents=True)
+    (sub / ".git").write_text("gitdir: ../../.git/modules/dep\n", encoding="utf-8")
+    (sub / "dep.rs").write_text("pub fn d() {}\n", encoding="utf-8")
+    # The project itself can be a linked worktree: its own files still count.
+    (workspace / ".git").write_text(
+        "gitdir: /repo/.git/worktrees/ws\n", encoding="utf-8"
+    )
+    assert sorted(hash_rust_files(workspace)) == [
+        "src/b.rs",
+        "src/lib.rs",
+        "vendor/dep/dep.rs",
+    ]
+
+
 def test_writes_index_and_manifest(workspace: Path, tmp_path: Path) -> None:
     out = tmp_path / "scip"
     manifest = make_scip_index(
