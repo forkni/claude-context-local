@@ -500,6 +500,22 @@ class TestLenders:
         alone = self._own(tmp_path, [])
         assert np.array_equal(alone.get(_key(1)), vector)
 
+    def test_chunks_that_share_a_key_each_count_as_a_hit(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(chunk_cache_module, "_LENDER_MIN_MISSES", 1)
+        lender = _write_lender(
+            tmp_path / "lender.bin", {_key(1): _vec(4, 1.0), _key(2): _vec(4, 2.0)}
+        )
+        own = self._own(tmp_path, [lender])
+        missed = [_key(1), _key(1), _key(2), _key(3)]
+        for key in missed:
+            assert own.get(key) is None
+
+        found = own.borrow(missed)
+
+        assert sorted(found) == [_key(1), _key(2)]
+        stats = own.get_stats()
+        assert (stats["hits"], stats["misses"], stats["borrowed"]) == (3, 1, 3)
+
     def test_lender_file_is_not_changed(self, tmp_path, monkeypatch):
         monkeypatch.setattr(chunk_cache_module, "_LENDER_MIN_MISSES", 1)
         lender = _write_lender(tmp_path / "lender.bin", {_key(1): _vec(4, 1.0)})
@@ -680,6 +696,34 @@ class TestSaveWhileABorrowerReads:
         assert len(calls) == chunk_cache_module._REPLACE_TRIES
         assert list(tmp_path.iterdir()) == []
         assert "Failed to save chunk embedding cache" in caplog.text
+
+    def test_clear_waits_for_the_reader_then_gives_up(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(chunk_cache_module.time, "sleep", lambda _secs: None)
+        target = tmp_path / "chunk_embeddings.bin"
+        target.write_bytes(b"x")
+        real_unlink = type(target).unlink
+        calls = []
+
+        def unlink(self, *args, **kwargs):
+            calls.append(self)
+            if len(calls) <= failures:
+                raise PermissionError(13, "The file is open in another process")
+            real_unlink(self, *args, **kwargs)
+
+        monkeypatch.setattr(type(target), "unlink", unlink)
+
+        failures = 3
+        chunk_cache_module.unlink_when_free(target)
+        assert len(calls) == 4
+        assert not target.exists()
+
+        target.write_bytes(b"x")
+        calls.clear()
+        failures = 1_000
+        with pytest.raises(PermissionError):
+            chunk_cache_module.unlink_when_free(target)
+        assert len(calls) == chunk_cache_module._REPLACE_TRIES
+        assert target.exists()
 
     def test_another_error_is_not_tried_again(self, tmp_path, monkeypatch):
         calls = []

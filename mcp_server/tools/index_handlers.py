@@ -342,6 +342,8 @@ def _purge_index_dir(
     import glob
     import shutil
 
+    from embeddings.chunk_cache import unlink_when_free
+
     storage_root = get_storage_dir().resolve()
     if not index_dir.resolve().is_relative_to(storage_root):
         raise ValueError(
@@ -377,7 +379,11 @@ def _purge_index_dir(
         fp = index_dir / fname
         if fp.exists():
             try:
-                fp.unlink()
+                if fname == "chunk_embeddings.bin":
+                    # Another checkout's index run can have it open (ADR-0094).
+                    unlink_when_free(fp)
+                else:
+                    fp.unlink()
                 deleted.append(fname)
             except OSError as e:
                 logger.warning(f"Could not delete {fp}: {e}")

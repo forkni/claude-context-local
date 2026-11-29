@@ -72,11 +72,19 @@ def test_hash_keeps_submodules_and_a_worktree_root(workspace: Path) -> None:
         "gitdir: /repo/.git/worktrees/ws/modules/vendor/inner\n", encoding="utf-8"
     )
     (inner / "inner.rs").write_text("pub fn i() {}\n", encoding="utf-8")
+    # A submodule whose own path ends in worktrees/<name> is still a submodule.
+    named = workspace / "vendor" / "worktrees" / "wt"
+    named.mkdir(parents=True)
+    (named / ".git").write_text(
+        "gitdir: ../../../.git/modules/vendor/worktrees/wt\n", encoding="utf-8"
+    )
+    (named / "named.rs").write_text("pub fn n() {}\n", encoding="utf-8")
     assert sorted(hash_rust_files(workspace)) == [
         "src/b.rs",
         "src/lib.rs",
         "vendor/dep/dep.rs",
         "vendor/inner/inner.rs",
+        "vendor/worktrees/wt/named.rs",
     ]
 
 

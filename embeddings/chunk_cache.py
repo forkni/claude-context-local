@@ -95,6 +95,26 @@ def _replace_when_free(tmp: Path, target: Path) -> None:
             time.sleep(_REPLACE_WAIT_SECS)
 
 
+def unlink_when_free(path: Path) -> None:
+    """``path.unlink()``, tried again while a borrower holds the cache file open.
+
+    For the index clear: a cache file that stays on disk serves the vectors
+    the clear was meant to discard.
+
+    Raises:
+        PermissionError: *path* was still open after the last try.
+        OSError: any other failure, at once.
+    """
+    for attempt in range(_REPLACE_TRIES):
+        try:
+            path.unlink()
+            return
+        except PermissionError:
+            if attempt == _REPLACE_TRIES - 1:
+                raise
+            time.sleep(_REPLACE_WAIT_SECS)
+
+
 def _read_cache_file(
     path: Path, model_name: str, dimension: int, provenance: str
 ) -> tuple[bytes, int, int]:
@@ -320,9 +340,12 @@ class ChunkEmbeddingCache:
                 vector = rows["vector"][row_of[raw]].astype(np.float32)
                 self.put(key, vector)
                 found[key] = vector.copy()
-        self.borrowed += len(found)
-        self.hits += len(found)
-        self.misses = max(0, self.misses - len(found))
+        # Count chunks, not vectors: ``get`` counted one miss for each chunk, and
+        # several chunks of a pass can share one key.
+        resolved = sum(1 for key in keys if key in found)
+        self.borrowed += resolved
+        self.hits += resolved
+        self.misses = max(0, self.misses - resolved)
         return found
 
     def _open_lender(self, path: Path) -> np.ndarray | None:
