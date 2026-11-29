@@ -61,14 +61,22 @@ def test_hash_keeps_submodules_and_a_worktree_root(workspace: Path) -> None:
     sub.mkdir(parents=True)
     (sub / ".git").write_text("gitdir: ../../.git/modules/dep\n", encoding="utf-8")
     (sub / "dep.rs").write_text("pub fn d() {}\n", encoding="utf-8")
-    # The project itself can be a linked worktree: its own files still count.
+    # The project itself can be a linked worktree: its own files still count,
+    # and git keeps its submodules below that worktree's record.
     (workspace / ".git").write_text(
         "gitdir: /repo/.git/worktrees/ws\n", encoding="utf-8"
     )
+    inner = workspace / "vendor" / "inner"
+    inner.mkdir(parents=True)
+    (inner / ".git").write_text(
+        "gitdir: /repo/.git/worktrees/ws/modules/vendor/inner\n", encoding="utf-8"
+    )
+    (inner / "inner.rs").write_text("pub fn i() {}\n", encoding="utf-8")
     assert sorted(hash_rust_files(workspace)) == [
         "src/b.rs",
         "src/lib.rs",
         "vendor/dep/dep.rs",
+        "vendor/inner/inner.rs",
     ]
 
 

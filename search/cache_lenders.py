@@ -103,12 +103,21 @@ def checkout_family(checkout: Path) -> list[Path]:
 
 
 def _read_gitdir_record(record: Path) -> Path | None:
-    """The ``<worktree>/.git`` path stored in ``worktrees/<name>/gitdir``."""
+    """The ``<worktree>/.git`` path stored in ``worktrees/<name>/gitdir``.
+
+    With git's ``worktree.useRelativePaths`` the stored path is relative to the
+    record's directory.
+    """
     try:
         text = record.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
         return None
-    return Path(text) if text else None
+    if not text:
+        return None
+    target = Path(text)
+    if not target.is_absolute():
+        target = Path(os.path.normpath(record.parent / target))
+    return target
 
 
 def _model_suffix(model_dir_name: str) -> str | None:

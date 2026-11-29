@@ -25,7 +25,13 @@ def _worktree(main: Path, name: str, *, relative: bool = False) -> Path:
     tree.mkdir(parents=True)
     record = main / ".git" / "worktrees" / name
     record.mkdir(parents=True)
-    (record / "gitdir").write_text(f"{(tree / '.git').as_posix()}\n", encoding="utf-8")
+    # worktree.useRelativePaths makes both links relative, each to its own folder.
+    back = (
+        f"../../../.claude/worktrees/{name}/.git"
+        if relative
+        else (tree / ".git").as_posix()
+    )
+    (record / "gitdir").write_text(f"{back}\n", encoding="utf-8")
     (record / "commondir").write_text("../..\n", encoding="utf-8")
     target = "../../../.git/worktrees/" + name if relative else record.as_posix()
     (tree / ".git").write_text(f"gitdir: {target}\n", encoding="utf-8")
