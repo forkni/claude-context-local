@@ -45,7 +45,8 @@ SKIP_DIRS = frozenset({"target", ".git", "node_modules", ".venv"})
 _DEFINITION_ROLE = 0x1
 _NAME_TAIL = re.compile(r"[A-Za-z0-9_$+\-]+\Z")
 # The whole text of a linked worktree's ``.git`` file, with ``/`` separators.
-_WORKTREE_GITDIR = re.compile(r"gitdir:.*/worktrees/[^/]+/?\Z")
+# A path through ``/modules/`` is a submodule, also one stored at ``worktrees/x``.
+_WORKTREE_GITDIR = re.compile(r"gitdir:(?!.*/modules/).*/worktrees/[^/]+/?\Z")
 
 
 def _is_linked_worktree(git_file: Path) -> bool:
