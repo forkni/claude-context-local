@@ -436,6 +436,40 @@ class TestPurgeIndexDirFailureReporting:
         assert failed == {}
         assert "code.index" in deleted
 
+    def test_held_chunk_cache_is_retried_until_free(self):
+        """A borrower holding chunk_embeddings.bin open (ADR-0094) delays the
+        clear instead of failing it; other files are not retried."""
+        from mcp_server.storage_manager import get_storage_dir
+        from mcp_server.tools.index_handlers import _purge_index_dir
+
+        index_dir = get_storage_dir() / "projects" / "proj_cacheheld" / "index"
+        shutil.rmtree(index_dir, ignore_errors=True)
+        index_dir.mkdir(parents=True)
+        (index_dir / "chunk_embeddings.bin").write_text("data")
+        (index_dir / "code.index").write_text("data")
+
+        original_unlink = Path.unlink
+        calls: dict[str, int] = {}
+
+        def _busy_unlink(self, *args, **kwargs):
+            calls[self.name] = calls.get(self.name, 0) + 1
+            if self.name == "chunk_embeddings.bin" and calls[self.name] < 3:
+                raise PermissionError("held by a borrower")
+            if self.name == "code.index":
+                raise PermissionError("held")
+            return original_unlink(self, *args, **kwargs)
+
+        with (
+            patch.object(Path, "unlink", _busy_unlink),
+            patch("embeddings.chunk_cache.time.sleep"),
+        ):
+            deleted, failed = _purge_index_dir(index_dir, keep_chunk_cache=False)
+
+        assert "chunk_embeddings.bin" in deleted
+        assert calls["chunk_embeddings.bin"] == 3
+        assert "code.index" in failed
+        assert calls["code.index"] == 1
+
 
 class TestReleaseGpuMemory:
     """Direct tests for _release_gpu_memory module-level helper."""

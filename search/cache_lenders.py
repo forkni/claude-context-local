@@ -26,10 +26,11 @@ import logging
 import os
 from pathlib import Path
 
+from embeddings.chunk_cache import CACHE_FILE_NAME
+
 
 logger = logging.getLogger(__name__)
 
-CACHE_FILE_NAME = "chunk_embeddings.bin"
 _GITDIR_PREFIX = "gitdir:"
 
 

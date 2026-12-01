@@ -68,6 +68,9 @@ _AUTO_MAX_BYTES = 32 * 1024 * 1024
 # it the GPU is faster than the read: a lender of an 85k-chunk project is a
 # 320 MB file, and the embedder does about 430 chunks/s (hyprzero, 2026-11-28).
 _LENDER_MIN_MISSES = 512
+# The cache file in a project's index directory; the one name the cache, the
+# lender search and the index purge all use.
+CACHE_FILE_NAME = "chunk_embeddings.bin"
 # In a project's index directory after an index clear: the next full pass
 # borrows nothing (see ``ChunkEmbeddingCache.borrow``).
 BORROW_BLOCK_NAME = "chunk_cache_no_borrow.marker"
@@ -590,7 +593,7 @@ def resolve_chunk_cache(
         except (TypeError, ValueError):
             project_entry_count = 0
 
-        cache_path = Path(storage_dir) / "chunk_embeddings.bin"
+        cache_path = Path(storage_dir) / CACHE_FILE_NAME
         lender_paths: list[Path] = []
         if getattr(embedding_cfg, "chunk_cache_borrow", True) is True:
             # Lazy import: search.cache_lenders is only needed on an index run.

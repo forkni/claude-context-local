@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from embeddings.chunk_cache import CACHE_FILE_NAME
 from mcp_server.config_schema import arg
 from mcp_server.model_pool_manager import get_embedder
 from mcp_server.search_factory import (
@@ -305,7 +306,7 @@ def _unlink_index_file(path: Path) -> None:
     Raises:
         OSError: the file could not be deleted.
     """
-    if path.name == "chunk_embeddings.bin":
+    if path.name == CACHE_FILE_NAME:
         from embeddings.chunk_cache import unlink_when_free
 
         unlink_when_free(path)
@@ -388,7 +389,7 @@ def _purge_index_dir(
         "stats.json",
     ]
     if not keep_chunk_cache:
-        filenames.append("chunk_embeddings.bin")
+        filenames.append(CACHE_FILE_NAME)
 
     for fname in filenames:
         fp = index_dir / fname
