@@ -842,6 +842,18 @@ scripts\batch\repair_installation.bat
 - Automatically deletes stale snapshots (v0.5.1+)
 - Useful after git operations or file system changes
 
+#### Several projects in one run
+
+In Project Management, options 2 (incremental re-index), 3 (force re-index), 8 (Make SCIP
+Index) and 9 (Make SCIP Index + Full Index Pass) accept several project numbers, separated by
+commas and/or spaces (`1,3,5` or `1 3 5`). The projects run one after another, in the order you
+type them, each in its own Python process. A failed project does not stop the others. A summary
+after the last project shows the counts of ok, failed and skipped projects, and the names of the
+failed projects. SCIP options skip projects without a `Cargo.toml`. Option 9 makes the SCIP
+index and then runs a full index pass, so the call graph reads the new SCIP table at once. An
+incremental pass does not rebuild the call graph when no files changed. For a project with
+`call_graph.rust_scip` off, option 9 makes the SCIP index only.
+
 #### Advanced Cleanup Utilities
 
 For manual cleanup of orphaned snapshots and indices:

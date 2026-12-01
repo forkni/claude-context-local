@@ -11,6 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Launcher: chain re-index and SCIP runs over several projects** — Project Management
+  options 2 (incremental), 3 (force) and 8 (Make SCIP Index) take several project numbers
+  (`1,3,5` or `1 3 5`) and run them one after another, each in its own process, with a summary
+  at the end. A failure does not stop the chain, and SCIP options skip projects that have no
+  `Cargo.toml`. New option 9, Make SCIP Index + Full Index Pass, runs a full pass after each SCIP
+  run, so the call graph reads the new table. An incremental pass with no changed files does not
+  rebuild the graph. Option 9 skips the full pass when `call_graph.rust_scip` is off. The
+  selection is parsed by `scripts/resolve_project_selection.py`.
+
 - **A git worktree borrows embedding vectors from the other checkouts of its repository**
   (ADR-0094, `embedding.chunk_cache_borrow`, default on) — the first index of a worktree copied
   no vectors and embedded every chunk again. With 512 or more cache misses, an index run now

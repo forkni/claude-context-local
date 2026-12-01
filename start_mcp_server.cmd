@@ -891,10 +891,13 @@ echo   5. Switch to Project
 echo   6. Clear Project Indexes
 echo   7. View Storage Statistics
 echo   8. Make SCIP Index ^(Rust, rust-analyzer^)
+echo   9. Make SCIP Index + Full Index Pass ^(Rust^)
 echo   0. Back to Main Menu
 echo.
+echo   Options 2, 3, 8 and 9 accept several project numbers ^(1,3,5 or 1 3 5^).
+echo.
 set "pm_choice="
-set /p pm_choice="Select option (0-8): "
+set /p pm_choice="Select option (0-9): "
 
 REM Handle empty input gracefully
 if not defined pm_choice (
@@ -914,9 +917,10 @@ if "!pm_choice!"=="5" goto switch_to_project
 if "!pm_choice!"=="6" goto clear_project_indexes
 if "!pm_choice!"=="7" goto storage_stats
 if "!pm_choice!"=="8" goto make_scip_index
+if "!pm_choice!"=="9" goto make_scip_index_full
 if "!pm_choice!"=="0" goto menu_restart
 
-echo [ERROR] Invalid choice. Please select 0-8.
+echo [ERROR] Invalid choice. Please select 0-9.
 pause
 cls
 goto project_management_menu
@@ -1117,35 +1121,14 @@ echo This uses Merkle tree change detection and batch removal optimization.
 echo Only changed files will be processed (fast).
 echo.
 
-REM Get project selection
-call :select_indexed_project "re-index incrementally" index
+REM Get project selection (one or more)
+call :select_indexed_project "re-index incrementally" "index multi"
 if errorlevel 1 goto project_management_menu
 
 echo.
-echo [INFO] Re-indexing: %SELECTED_PROJECT_NAME%
-echo [INFO] Path: %SELECTED_PROJECT_PATH%
 echo [INFO] Mode: Incremental (detects changes only, uses batch removal)
-echo.
-
-REM Release resources from running MCP server (if any) BEFORE indexing
-netstat -an 2>nul | findstr ":8765" | findstr "LISTENING" >nul 2>&1
-if not errorlevel 1 (
-    echo [INFO] MCP Server detected on port 8765 - releasing resources first...
-    powershell -Command "try { $r = Invoke-WebRequest -Uri 'http://localhost:8765/cleanup' -Method POST -TimeoutSec 10 -UseBasicParsing; Write-Host '[OK] Server resources released' } catch { Write-Host '[WARNING] Could not release server resources:' $_.Exception.Message }"
-    echo.
-)
-
-echo [INFO] Loading Python modules...
-
-".\.venv\Scripts\python.exe" tools\batch_index.py --path "%SELECTED_PROJECT_PATH%" --mode incremental
-if errorlevel 1 (
-    echo.
-    echo [ERROR] Re-indexing failed with exit code: %ERRORLEVEL%
-) else (
-    echo.
-    echo [OK] Re-indexing completed successfully.
-)
-echo.
+echo [INFO] Projects: !SELECTED_COUNT!
+call :run_project_chain incremental
 goto menu_restart
 
 :force_reindex_project
@@ -1156,35 +1139,14 @@ echo This will bypass Merkle snapshot and re-index everything.
 echo Use this if you see "No changes detected" but files should be indexed.
 echo.
 
-REM Get project selection
-call :select_indexed_project "force reindex (full)" index
+REM Get project selection (one or more)
+call :select_indexed_project "force reindex (full)" "index multi"
 if errorlevel 1 goto project_management_menu
 
 echo.
-echo [INFO] Force reindexing: %SELECTED_PROJECT_NAME%
-echo [INFO] Path: %SELECTED_PROJECT_PATH%
 echo [INFO] Mode: Full (bypasses snapshot, indexes everything)
-echo.
-
-REM Release resources from running MCP server (if any) BEFORE indexing
-netstat -an 2>nul | findstr ":8765" | findstr "LISTENING" >nul 2>&1
-if not errorlevel 1 (
-    echo [INFO] MCP Server detected on port 8765 - releasing resources first...
-    powershell -Command "try { $r = Invoke-WebRequest -Uri 'http://localhost:8765/cleanup' -Method POST -TimeoutSec 10 -UseBasicParsing; Write-Host '[OK] Server resources released' } catch { Write-Host '[WARNING] Could not release server resources:' $_.Exception.Message }"
-    echo.
-)
-
-echo [INFO] Loading Python modules...
-
-".\.venv\Scripts\python.exe" tools\batch_index.py --path "%SELECTED_PROJECT_PATH%" --mode force
-if errorlevel 1 (
-    echo.
-    echo [ERROR] Force re-indexing failed with exit code: %ERRORLEVEL%
-) else (
-    echo.
-    echo [OK] Force re-indexing completed successfully.
-)
-echo.
+echo [INFO] Projects: !SELECTED_COUNT!
+call :run_project_chain force
 goto menu_restart
 
 :make_scip_index
@@ -1195,42 +1157,52 @@ echo Runs rust-analyzer scip on an indexed Cargo workspace and stores the result
 echo with a hash of every .rs file in the project's storage folder.
 echo Large workspaces take about 10 minutes and up to 16 GB of RAM ^(hyprzero^).
 echo Close memory-heavy apps first. Set call_graph.rust_scip to true, then reindex, to use it.
+echo Projects without a Cargo.toml are skipped.
 echo.
 
-REM Get project selection
-call :select_indexed_project "make a SCIP index for" scip
+REM Get project selection (one or more)
+call :select_indexed_project "make a SCIP index for" "scip multi"
 if errorlevel 1 goto project_management_menu
 
-if not exist "%SELECTED_PROJECT_PATH%\Cargo.toml" goto scip_no_cargo
-
 set "scip_confirm="
-set /p scip_confirm="Start rust-analyzer now? (y/N): "
+set /p scip_confirm="Start rust-analyzer for !SELECTED_COUNT! project(s) now? (y/N): "
 if /i not "!scip_confirm!"=="y" goto project_management_menu
 
-REM Release resources from running MCP server (if any) to free RAM first
-netstat -an 2>nul | findstr ":8765" | findstr "LISTENING" >nul 2>&1
-if not errorlevel 1 (
-    echo [INFO] MCP Server detected on port 8765 - releasing resources first...
-    powershell -Command "try { $r = Invoke-WebRequest -Uri 'http://localhost:8765/cleanup' -Method POST -TimeoutSec 10 -UseBasicParsing; Write-Host '[OK] Server resources released' } catch { Write-Host '[WARNING] Could not release server resources:' $_.Exception.Message }"
-    echo.
-)
-
-".\.venv\Scripts\python.exe" tools\scip_index.py --path "%SELECTED_PROJECT_PATH%"
-if errorlevel 1 (
-    echo.
-    echo [ERROR] SCIP index failed with exit code: !ERRORLEVEL!
-)
-echo.
-pause
+call :run_project_chain scip
 goto menu_restart
 
-:scip_no_cargo
+:make_scip_index_full
 echo.
-echo [ERROR] No Cargo.toml in the selected project - SCIP needs a Cargo workspace root.
-echo         Path: "%SELECTED_PROJECT_PATH%"
+echo === Make SCIP Index + Full Index Pass (Rust) ===
 echo.
-pause
-goto project_management_menu
+echo For each project: rust-analyzer scip, then a full index pass, so the call
+echo graph reads the new SCIP table at once. An incremental pass would not: with
+echo no changed files it does not rebuild the call graph.
+echo Each SCIP run on a large workspace takes about 10 minutes and up to 16 GB of
+echo RAM ^(hyprzero^). Close memory-heavy apps first.
+echo Projects without a Cargo.toml are skipped. Projects with call_graph.rust_scip
+echo off get the SCIP index only.
+echo.
+
+REM Get project selection (one or more), with each project's rust_scip setting
+call :select_indexed_project "make a SCIP index and a full index pass for" "rustscip multi"
+if errorlevel 1 goto project_management_menu
+
+set "SCIP_OFF_COUNT=0"
+for /f "usebackq tokens=1-4 delims=|" %%a in ("%SELECTED_LIST%") do (
+    if /i not "%%d"=="on" (
+        if "!SCIP_OFF_COUNT!"=="0" echo [WARN] call_graph.rust_scip is off for these projects - SCIP index only, no full index pass:
+        set /a SCIP_OFF_COUNT+=1
+        echo          %%a
+    )
+)
+
+set "scip_confirm="
+set /p scip_confirm="Start for !SELECTED_COUNT! project(s) now? (y/N): "
+if /i not "!scip_confirm!"=="y" goto project_management_menu
+
+call :run_project_chain scip_full
+goto menu_restart
 
 :list_projects_menu
 echo.
@@ -3087,15 +3059,25 @@ REM ============================================================================
 
 :select_indexed_project
 REM Reusable project selection logic with grouped display
-REM Usage: call :select_indexed_project "action description" [scip ^| index ^| "scip index"]
-REM   scip  = show each project's SCIP table state (up to date / stale / none)
-REM   index = show each project's search-index state (slower: loads the index check)
-REM Sets: SELECTED_PROJECT_PATH, SELECTED_PROJECT_NAME, SELECTED_PROJECT_MODELS
-REM Returns: errorlevel 0 on success, 1 on cancel
+REM Usage: call :select_indexed_project "action description" ["<option words>"]
+REM   scip     = show each project's SCIP table state (up to date / stale / none)
+REM   index    = show each project's search-index state (slower: loads the index check)
+REM   multi    = accept several numbers, comma- or space-separated (else exactly one)
+REM   rustscip = also show SCIP state, and add call_graph.rust_scip (on/off) per project
+REM Sets: SELECTED_PROJECT_PATH, SELECTED_PROJECT_NAME, SELECTED_PROJECT_MODELS (first
+REM       project), SELECTED_COUNT, and SELECTED_LIST = a file with one
+REM       name^|path^|models[^|on/off] line per project, in typed order
+REM Returns: errorlevel 0 on success, 1 on cancel or invalid input
 
 set "ACTION_DESC=%~1"
 REM Underscores keep the variable defined when no 2nd argument is given.
 set "SELECT_OPTS=_%~2_"
+set "SELECT_MULTI="
+if /i not "%SELECT_OPTS%"=="%SELECT_OPTS:multi=%" set "SELECT_MULTI=1"
+set "RESOLVE_ARGS=--single"
+if defined SELECT_MULTI set "RESOLVE_ARGS="
+if /i not "%SELECT_OPTS%"=="%SELECT_OPTS:rustscip=%" set "RESOLVE_ARGS=%RESOLVE_ARGS% --rust-scip"
+set "SELECTED_LIST=%TEMP%\mcp_selected_projects.txt"
 set "SELECT_ARGS="
 if /i not "%SELECT_OPTS%"=="%SELECT_OPTS:scip=%" set "SELECT_ARGS=%SELECT_ARGS% --scip"
 if /i not "%SELECT_OPTS%"=="%SELECT_OPTS:index=%" set "SELECT_ARGS=%SELECT_ARGS% --freshness"
@@ -3135,41 +3117,131 @@ for /f "tokens=1-6 delims=|" %%a in (%TEMP_PROJECTS%) do (
 echo   0. Cancel
 echo.
 set "project_choice="
-set /p project_choice="Select project number (0 to cancel): "
-
-REM Handle cancel
-if not defined project_choice (
-    del "%TEMP_PROJECTS%" 2>nul
-    exit /b 1
-)
-if "!project_choice!"=="" (
-    del "%TEMP_PROJECTS%" 2>nul
-    exit /b 1
-)
-if "!project_choice!"=="0" (
-    del "%TEMP_PROJECTS%" 2>nul
-    exit /b 1
+if defined SELECT_MULTI (
+    echo Several projects run one after another, in the order you type them.
+    set /p project_choice="Select project number(s), comma- or space-separated (0 to cancel): "
+) else (
+    set /p project_choice="Select project number (0 to cancel): "
 )
 
-REM Find selected project
-set "SELECTED_PROJECT_NAME="
-set "SELECTED_PROJECT_PATH="
-set "SELECTED_PROJECT_MODELS="
-for /f "tokens=1,2,3,4 delims=|" %%a in (%TEMP_PROJECTS%) do (
-    if "%%a"=="!project_choice!" (
-        set "SELECTED_PROJECT_NAME=%%b"
-        set "SELECTED_PROJECT_PATH=%%c"
-        set "SELECTED_PROJECT_MODELS=%%d"
-    )
-)
-
+REM Resolve the answer against the same list the user saw.
+REM Exit 0 = rows written, 1 = invalid ([ERROR] on screen), 2 = cancel.
+call ".\.venv\Scripts\python.exe" scripts\resolve_project_selection.py --list "%TEMP_PROJECTS%" --choice "!project_choice!" %RESOLVE_ARGS% > "%SELECTED_LIST%"
+set "resolve_rc=!ERRORLEVEL!"
 del "%TEMP_PROJECTS%" 2>nul
-
-REM Validate selection
-if not defined SELECTED_PROJECT_PATH (
-    echo [ERROR] Invalid selection
+if "!resolve_rc!"=="2" (
+    del "%SELECTED_LIST%" 2>nul
+    exit /b 1
+)
+if not "!resolve_rc!"=="0" (
+    del "%SELECTED_LIST%" 2>nul
     pause
     exit /b 1
 )
 
+REM First project into SELECTED_PROJECT_*, count all of them
+set "SELECTED_PROJECT_NAME="
+set "SELECTED_PROJECT_PATH="
+set "SELECTED_PROJECT_MODELS="
+set "SELECTED_COUNT=0"
+for /f "usebackq tokens=1-3 delims=|" %%a in ("%SELECTED_LIST%") do (
+    set /a SELECTED_COUNT+=1
+    if "!SELECTED_COUNT!"=="1" (
+        set "SELECTED_PROJECT_NAME=%%a"
+        set "SELECTED_PROJECT_PATH=%%b"
+        set "SELECTED_PROJECT_MODELS=%%c"
+    )
+)
+
+REM Validate selection
+if not defined SELECTED_PROJECT_PATH (
+    echo [ERROR] Invalid selection
+    del "%SELECTED_LIST%" 2>nul
+    pause
+    exit /b 1
+)
+
+exit /b 0
+
+:run_project_chain
+REM Runs one action on every project in %SELECTED_LIST%, one after another.
+REM Usage: call :run_project_chain incremental ^| force ^| scip ^| scip_full
+REM   scip_full = SCIP index, then a full index pass (only when rust_scip is on).
+REM A failed project does not stop the chain; a summary follows the last one.
+set "CHAIN_KIND=%~1"
+set "CHAIN_I=0"
+set "CHAIN_OK=0"
+set "CHAIN_FAILED=0"
+set "CHAIN_SKIPPED=0"
+set "CHAIN_FAILED_NAMES="
+set "CHAIN_SCIP_ONLY_NAMES="
+for /f "usebackq tokens=1-4 delims=|" %%a in ("%SELECTED_LIST%") do (
+    call :run_chain_step "%%a" "%%b" "%%d"
+)
+del "%SELECTED_LIST%" 2>nul
+echo.
+echo ======================================================================
+echo [SUMMARY] !CHAIN_OK! ok, !CHAIN_FAILED! failed, !CHAIN_SKIPPED! skipped ^(of !SELECTED_COUNT!^)
+if defined CHAIN_FAILED_NAMES echo [SUMMARY] Failed:!CHAIN_FAILED_NAMES!
+if defined CHAIN_SCIP_ONLY_NAMES echo [SUMMARY] SCIP ok, full pass skipped ^(rust_scip off^):!CHAIN_SCIP_ONLY_NAMES!
+echo ======================================================================
+exit /b 0
+
+:run_chain_step
+REM One project of :run_project_chain. Args: "name" "path" "rust_scip on/off"
+set "STEP_NAME=%~1"
+set "STEP_PATH=%~2"
+set "STEP_RUST_SCIP=%~3"
+set /a CHAIN_I+=1
+echo.
+echo ======================================================================
+echo [!CHAIN_I!/!SELECTED_COUNT!] !STEP_NAME! - !STEP_PATH!
+echo ======================================================================
+if /i "%CHAIN_KIND%"=="scip" goto chain_step_scip
+if /i "%CHAIN_KIND%"=="scip_full" goto chain_step_scip
+call :release_server_resources
+echo [INFO] Loading Python modules...
+".\.venv\Scripts\python.exe" tools\batch_index.py --path "!STEP_PATH!" --mode %CHAIN_KIND%
+if errorlevel 1 goto chain_step_failed
+goto chain_step_ok
+
+:chain_step_scip
+if not exist "!STEP_PATH!\Cargo.toml" (
+    echo [WARN] No Cargo.toml in this project - SCIP needs a Cargo workspace root. Skipped.
+    set /a CHAIN_SKIPPED+=1
+    exit /b 0
+)
+call :release_server_resources
+".\.venv\Scripts\python.exe" tools\scip_index.py --path "!STEP_PATH!"
+if errorlevel 1 goto chain_step_failed
+if /i not "%CHAIN_KIND%"=="scip_full" goto chain_step_ok
+if /i not "!STEP_RUST_SCIP!"=="on" (
+    echo [WARN] call_graph.rust_scip is off for this project: SCIP index made, full index pass skipped.
+    set "CHAIN_SCIP_ONLY_NAMES=!CHAIN_SCIP_ONLY_NAMES! !STEP_NAME!"
+    goto chain_step_ok
+)
+echo.
+echo [INFO] Full index pass, so the call graph reads the new SCIP table...
+call :release_server_resources
+".\.venv\Scripts\python.exe" tools\batch_index.py --path "!STEP_PATH!" --mode force
+if errorlevel 1 goto chain_step_failed
+goto chain_step_ok
+
+:chain_step_ok
+set /a CHAIN_OK+=1
+exit /b 0
+
+:chain_step_failed
+echo [ERROR] !STEP_NAME! failed with exit code !ERRORLEVEL!.
+set /a CHAIN_FAILED+=1
+set "CHAIN_FAILED_NAMES=!CHAIN_FAILED_NAMES! !STEP_NAME!"
+exit /b 0
+
+:release_server_resources
+REM Ask a running MCP server (port 8765) to release GPU memory and caches.
+netstat -an 2>nul | findstr ":8765" | findstr "LISTENING" >nul 2>&1
+if errorlevel 1 exit /b 0
+echo [INFO] MCP Server detected on port 8765 - releasing resources first...
+powershell -Command "try { $r = Invoke-WebRequest -Uri 'http://localhost:8765/cleanup' -Method POST -TimeoutSec 10 -UseBasicParsing; Write-Host '[OK] Server resources released' } catch { Write-Host '[WARNING] Could not release server resources:' $_.Exception.Message }"
+echo.
 exit /b 0

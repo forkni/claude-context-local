@@ -208,3 +208,22 @@ def test_status_script_registry_mirrors_model_registry() -> None:
                 f"  {name}: dim {mirrored['dim']} != registry {entry['dimension']}"
             )
     assert not problems, "get_system_status_fast.py drifted:\n" + "\n".join(problems)
+
+
+def test_chained_actions_accept_several_projects() -> None:
+    """Re-index, force re-index and both SCIP entries take several project
+    numbers and run through :run_project_chain; Switch to Project takes one."""
+    text = CMD_PATH.read_text(encoding="utf-8")
+    picks = dict(
+        re.findall(r'call :select_indexed_project "([^"]+)"(?: "([^"]*)")?', text)
+    )
+    for action in (
+        "re-index incrementally",
+        "force reindex (full)",
+        "make a SCIP index for",
+        "make a SCIP index and a full index pass for",
+    ):
+        assert "multi" in picks.get(action, "").split(), action
+    assert "multi" not in picks["switch to"].split()
+    chains = set(re.findall(r"call :run_project_chain (\w+)", text))
+    assert chains == {"incremental", "force", "scip", "scip_full"}
