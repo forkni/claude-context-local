@@ -214,17 +214,20 @@ def gather_py_files(project_root: Path) -> list[str]:
     Returns:
         Sorted list of absolute path strings.
     """
-    excluded_segments = {".venv", "tests", "test", "__pycache__"}
     files: list[str] = []
     for p in project_root.rglob("*.py"):
-        skip = False
-        for part in p.relative_to(project_root).parts[:-1]:  # skip file name itself
-            if part in excluded_segments or part.startswith("."):
-                skip = True
-                break  # pragma: no mutate — continue would also work (skip already set); equivalent
-        if not skip:
+        if not _in_noise_dir(p.relative_to(project_root)):
             files.append(str(p))
     return sorted(files)
+
+
+def _in_noise_dir(relpath: Path) -> bool:
+    """Return True if a directory of *relpath* is excluded from resolver scope."""
+    excluded_segments = {".venv", "tests", "test", "__pycache__"}
+    return any(
+        part in excluded_segments or part.startswith(".")
+        for part in relpath.parts[:-1]  # skip file name itself
+    )
 
 
 def scope_to_indexed_files(
@@ -331,9 +334,13 @@ def prepare_scoped_files(
             py_files, set(raw_line_map.keys()), project_root
         )
     if not py_files:
-        logger.warning(
-            "[%s] No .py files found under %s — skipping", source_name, project_root
+        # Quiet for a project with no Python. An indexed .py file that is in
+        # scope yet matched nothing on disk is a fault, so that one warns.
+        lost = any(
+            rel.endswith(".py") and not _in_noise_dir(Path(rel)) for rel in raw_line_map
         )
+        log = logger.warning if lost else logger.info
+        log("[%s] No indexed .py files under %s — skipping", source_name, project_root)
         return None
     py_files = validate_py_files(py_files, logger, source_name=source_name)
     if not py_files:
@@ -391,6 +398,9 @@ def run_resolvers(
     project_root: Path,
     raw_line_map: dict[str, list[tuple[int, int, str]]],
     logger: logging.Logger,
+    *,
+    # Annotation only: PEP 563 postpones it, so it is never evaluated.
+    ran: list[str] | None = None,  # pragma: no mutate
 ) -> dict[tuple[str, str], ResolvedEdge]:
     """Run each available resolver and merge edges by maximum confidence.
 
@@ -411,6 +421,7 @@ def run_resolvers(
     The shared ``gather → scope → validate`` file-list preamble
     (:func:`prepare_scoped_files`) is computed **once here** instead of once
     per resolver, and passed to each resolver's ``resolve(..., py_files=...)``.
+    When it comes back empty, no resolver is dispatched.
 
     Args:
         resolvers: Resolver instances in any order; sorted internally by
@@ -418,6 +429,9 @@ def run_resolvers(
         project_root: Passed through to each resolver's ``resolve()`` call.
         raw_line_map: Passed through to each resolver's ``resolve()`` call.
         logger: Logger for per-resolver progress messages.
+        ran: When given, receives the name of each resolver that was dispatched
+            and returned, in merge order.  Unavailable, skipped and failed
+            resolvers are left out.
 
     Returns:
         Dict keyed by ``(caller_id, callee_id)`` → highest-confidence
@@ -458,13 +472,16 @@ def run_resolvers(
         return merged
 
     # Hoisted once for all resolvers (was previously recomputed identically by
-    # each of pyan/libcst/lsp). A resolver still falls back to computing its
-    # own scope if this comes back None (e.g. no files at all under the root).
+    # each of pyan/libcst/lsp). None must end the call here: a resolver given
+    # py_files=None recomputes its own scope, and pyan/libcst would first pay
+    # for a child process. prepare_scoped_files has already logged why.
     py_files = prepare_scoped_files(project_root, raw_line_map, logger, "RESOLVERS")
+    if py_files is None:
+        return merged
     logger.info(
         "[RESOLVERS] Dispatching %d resolver(s) over %d file(s)...",
         len(available_resolvers),
-        len(py_files) if py_files is not None else 0,
+        len(py_files),
     )
 
     process_resolvers = [
@@ -527,6 +544,9 @@ def run_resolvers(
                     traceback.format_exc(),
                 )
                 continue
+
+            if ran is not None:
+                ran.append(resolver.name)
 
             added = upgraded = dropped_equal = dropped_lower = (
                 0  # pragma: no mutate — logging counters only; value doesn't affect logic

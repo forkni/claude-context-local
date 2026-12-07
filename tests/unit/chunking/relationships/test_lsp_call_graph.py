@@ -622,6 +622,14 @@ class TestReadFrameHeaderParsing:
 
 
 class TestLSPInRunResolvers:
+    @pytest.fixture(autouse=True)
+    def _one_indexed_py_file(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """These tests cover dispatch and merge, not file discovery."""
+        monkeypatch.setattr(
+            "chunking.relationships.call_edge_resolver.prepare_scoped_files",
+            lambda *args, **kwargs: ["/fake/root/a.py"],
+        )
+
     def test_lsp_upgrades_libcst_edge(self) -> None:
         """lsp (0.98) must overwrite libcst (0.90) for same (caller, callee)."""
         e_libcst = ResolvedEdge("a", "b", 1, False, "libcst", 0.90)

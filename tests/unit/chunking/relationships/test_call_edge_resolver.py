@@ -280,10 +280,94 @@ def _make_resolver(
     return stub  # type: ignore[return-value]
 
 
+class TestRunResolversWithoutPython:
+    """A project with no indexed .py files must not dispatch any resolver."""
+
+    _logger = logging.getLogger("test_run_resolvers_no_python")
+
+    def test_no_python_files_skips_dispatch_without_warning(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        (tmp_path / "app.ts").write_text("export const a = 1;\n", encoding="utf-8")
+        calls: list[object] = []
+        stub = _make_resolver("stub", 0.98, [])
+        stub.resolve = lambda *args, **kwargs: calls.append(args) or []  # type: ignore[method-assign]
+
+        with caplog.at_level(logging.INFO, logger="test_run_resolvers_no_python"):
+            result = run_resolvers([stub], tmp_path, {}, self._logger)
+
+        assert result == {}
+        assert calls == []
+        assert [r.levelno for r in caplog.records] == [logging.INFO]
+        assert "No indexed .py files" in caplog.records[0].getMessage()
+
+    @pytest.mark.parametrize(
+        ("relpath", "level"),
+        [("pkg/gone.py", logging.WARNING), ("tests/test_a.py", logging.INFO)],
+        ids=["in_scope_file_lost", "only_excluded_dirs"],
+    )
+    def test_log_level_when_indexed_py_files_match_nothing(
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        relpath: str,
+        level: int,
+    ) -> None:
+        with caplog.at_level(logging.INFO, logger="test_run_resolvers_no_python"):
+            prepare_scoped_files(
+                tmp_path, {relpath: [(1, 2, "id")]}, self._logger, "RESOLVERS"
+            )
+
+        assert [r.levelno for r in caplog.records] == [level]
+
+    def test_no_python_files_does_not_start_process_pool(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from concurrent.futures import ProcessPoolExecutor
+
+        from chunking.relationships.external_call_graph import PyanResolver
+
+        pyan = PyanResolver()
+        monkeypatch.setattr(pyan, "available", lambda: True)
+        submitted: list[object] = []
+
+        def _record_submit(self, *args, **kwargs):  # noqa: ARG001
+            submitted.append(args)
+            raise RuntimeError("must not be reached")
+
+        monkeypatch.setattr(ProcessPoolExecutor, "submit", _record_submit)
+
+        assert run_resolvers([pyan], tmp_path, {}, self._logger) == {}
+        assert submitted == []
+
+
 class TestRunResolvers:
     _logger = logging.getLogger("test_run_resolvers")
     _root = Path("/fake/root")
     _rlm: dict = {}
+
+    @pytest.fixture(autouse=True)
+    def _one_indexed_py_file(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """These tests cover dispatch and merge, not file discovery."""
+        monkeypatch.setattr(
+            "chunking.relationships.call_edge_resolver.prepare_scoped_files",
+            lambda *args, **kwargs: ["/fake/root/a.py"],
+        )
+
+    def test_ran_lists_only_resolvers_that_returned(self) -> None:
+        ran: list[str] = []
+        run_resolvers(
+            [
+                _make_resolver("ok", 0.75, []),
+                _make_resolver("missing", 0.90, [], available=False),
+                _make_resolver("broken", 0.98, [], raise_on_resolve=True),
+            ],
+            self._root,
+            self._rlm,
+            self._logger,
+            ran=ran,
+        )
+        assert ran == ["ok"]
 
     def test_empty_resolver_list_returns_empty(self) -> None:
         result = run_resolvers([], self._root, self._rlm, self._logger)
@@ -620,7 +704,9 @@ class TestPrepareScoped:
     def test_source_name_in_log_messages(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """The source_name prefix appears in warning log messages when no files found."""
-        with caplog.at_level(logging.WARNING):
+        """The source_name prefix appears in the INFO message when no files found."""
+        with caplog.at_level(logging.INFO):
             prepare_scoped_files(tmp_path, {}, self._logger(), "MYRESOLVER")
-        assert any("MYRESOLVER" in r.message for r in caplog.records)
+        assert [r.levelno for r in caplog.records if "MYRESOLVER" in r.message] == [
+            logging.INFO
+        ]

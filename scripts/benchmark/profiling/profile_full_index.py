@@ -286,6 +286,7 @@ def _install_patches(enable_hybrid: bool) -> None:
     import chunking.repo_profiler as repo_profiler_mod
     import merkle.merkle_dag as merkle_dag_mod
     import merkle.snapshot_manager as snapshot_manager_mod
+    import search.call_edge_injection as injection_mod
     import search.hybrid_searcher as hybrid_searcher_mod
     import search.index_write_stage as write_stage_mod
     import search.indexer as indexer_mod
@@ -329,15 +330,15 @@ def _install_patches(enable_hybrid: bool) -> None:
         "inject_call_edges",
         "phase9_inject_call_edges",
     )
-    # run_resolvers is imported by name into index_write_stage's namespace
-    # (`from chunking.relationships.call_edge_resolver import run_resolvers`)
+    # run_resolvers is imported by name into call_edge_injection's namespace
+    # (`from chunking.relationships.call_edge_resolver import ... run_resolvers`)
     # — must patch the reference bound there, not the origin module.
-    _timed_wrap(write_stage_mod, "run_resolvers", "phase9_run_resolvers")
+    _timed_wrap(injection_mod, "run_resolvers", "phase9_run_resolvers")
     # prepare_scoped_files is now hoisted into run_resolvers() itself (called
     # once for all resolvers instead of once per resolver) — patch the single
     # origin-module binding used there instead of the three per-resolver
-    # fallback bindings (pyan/libcst/lsp only fall back to calling it
-    # themselves when run_resolvers's hoisted py_files comes back None).
+    # fallback bindings (only direct resolve() callers reach those: when the
+    # hoisted scope comes back None, run_resolvers dispatches nothing).
     _timed_wrap(
         call_edge_resolver_mod, "prepare_scoped_files", "prepare_scoped_files_hoisted"
     )

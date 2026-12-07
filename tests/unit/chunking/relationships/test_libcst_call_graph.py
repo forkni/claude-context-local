@@ -320,6 +320,14 @@ class TestLibCSTEdgeDiscovery:
 
 
 class TestLibCSTInRunResolvers:
+    @pytest.fixture(autouse=True)
+    def _one_indexed_py_file(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """These tests cover dispatch and merge, not file discovery."""
+        monkeypatch.setattr(
+            "chunking.relationships.call_edge_resolver.prepare_scoped_files",
+            lambda *args, **kwargs: ["/fake/root/a.py"],
+        )
+
     def test_libcst_edge_upgrades_pyan_edge(self) -> None:
         """libcst (0.90) must overwrite pyan (0.75) for same (caller, callee)."""
 

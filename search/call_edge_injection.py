@@ -44,6 +44,9 @@ class InjectionStats:
     ``error`` is set (and the rest left at zero) on the two failure modes
     that used to be indistinguishable from "legitimately found nothing":
     an empty graph, or a resolver-pipeline exception.
+
+    ``resolvers_run`` names the resolvers that ran to completion, not the
+    configured ones.
     """
 
     injected: int = 0
@@ -130,7 +133,6 @@ def inject_call_edges(
                 )
 
         resolvers: list[CallEdgeResolver] = []
-        resolver_names: list[str] = []
         if "pyan" in enabled_names:
             resolvers.append(
                 PyanResolver(
@@ -149,7 +151,6 @@ def inject_call_edges(
                     ),
                 )
             )
-            resolver_names.append("pyan")
         # Stage 2 — LibCST FQN resolver (MIT, default in [callgraph] extra):
         if "libcst" in enabled_names:
             from chunking.relationships.libcst_call_graph import LibCSTResolver
@@ -161,7 +162,6 @@ def inject_call_edges(
                     )
                 )
             )
-            resolver_names.append("libcst")
         # Stage 3 — basedpyright LSP resolver (requested by default; no-ops
         # unless the [lsp] extra is installed, highest accuracy):
         if cg_cfg is not None and cg_cfg.lsp_enabled:
@@ -175,7 +175,6 @@ def inject_call_edges(
                     cap_seconds=cg_cfg.lsp_total_timeout_cap_seconds,
                 )
             )
-            resolver_names.append("lsp")
 
         if not resolvers:
             logger.info("[CALL_EDGES] No resolvers configured — skipping injection")
@@ -183,8 +182,13 @@ def inject_call_edges(
 
         # Run all available resolvers; merge by max confidence.
         resolve_start = time.perf_counter()
+        resolvers_run: list[str] = []
         merged = run_resolvers(
-            resolvers, Path(project_path).resolve(), raw_line_map, logger
+            resolvers,
+            Path(project_path).resolve(),
+            raw_line_map,
+            logger,
+            ran=resolvers_run,
         )
         resolve_elapsed = time.perf_counter() - resolve_start
 
@@ -276,7 +280,7 @@ def inject_call_edges(
             added=added,
             upgraded=upgraded,
             skipped=skipped,
-            resolvers_run=tuple(resolver_names),
+            resolvers_run=tuple(resolvers_run),
         )
 
     except Exception as e:  # noqa: BLE001 - resilience: optional call-edge injection non-fatal, indexing continues

@@ -550,6 +550,26 @@ class TestInjectCallEdgesResolverSelection:
         mock_run_resolvers.assert_not_called()
         storage.add_call_edge.assert_not_called()
 
+    def test_resolvers_run_is_empty_when_nothing_was_dispatched(self, tmp_path) -> None:
+        """A project with no Python must not report configured resolvers as run."""
+        from search.config import CallGraphConfig
+
+        (tmp_path / "app.ts").write_text("export const a = 1;\n", encoding="utf-8")
+        stage, _ = self._make_stage_for_injection()
+        mock_cfg = Mock()
+        mock_cfg.call_graph = CallGraphConfig()
+
+        with (
+            patch(
+                "search.call_edge_injection.build_line_to_chunk_map", return_value={}
+            ),
+            patch("search.index_write_stage.get_search_config", return_value=mock_cfg),
+        ):
+            stats = stage.inject_call_edges(str(tmp_path))
+
+        assert stats.error is None
+        assert stats.resolvers_run == ()
+
     def test_none_resolvers_falls_back_to_default_pair(self) -> None:
         """resolvers=None (unset) must still default to pyan+libcst."""
         from search.config import CallGraphConfig
