@@ -22,17 +22,31 @@ force-full reindex, MCP ``index_directory``, and auto-reindex.
 
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
+import os
+import sys
+import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from filelock import FileLock, Timeout
+
+from utils.activity import get_activity
 
 
 logger = logging.getLogger(__name__)
 
 _LOCK_FILE_NAME = "index_write.lock"
+#: Written by the lock holder next to the lock: who holds it, since when, and
+#: the holder's live phase and counts. Lets another process (the MCP server)
+#: report a rebuild that a CLI indexer runs (ADR-0008 amendment 2026-12-10).
+_OWNER_FILE_NAME = "index_write.owner.json"
+_OWNER_HEARTBEAT_SECONDS = 2.0
 
 
 class IndexWriteLockHeldError(RuntimeError):
@@ -158,6 +172,56 @@ def _lock_path(storage_dir: Path | str) -> Path:
     return Path(storage_dir) / _LOCK_FILE_NAME
 
 
+def _owner_path(storage_dir: Path | str) -> Path:
+    return Path(storage_dir) / _OWNER_FILE_NAME
+
+
+class _OwnerRecord:
+    """Keep the owner file of a held lock current until stop()."""
+
+    def __init__(self, storage_dir: Path) -> None:
+        self._path = _owner_path(storage_dir)
+        self._op_id = get_activity().current_id()
+        self._base = {
+            "pid": os.getpid(),
+            "command": Path(sys.argv[0]).name if sys.argv and sys.argv[0] else "",
+            "started_at": time.time(),
+        }
+        self._stop = threading.Event()
+        self._write()
+        self._thread = threading.Thread(
+            target=self._run, name="index-write-owner", daemon=True
+        )
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.wait(_OWNER_HEARTBEAT_SECONDS):
+            self._write()
+
+    def _write(self) -> None:
+        record: dict[str, Any] = {**self._base, "updated_at": time.time()}
+        if self._op_id is not None:
+            progress = get_activity().describe(self._op_id)
+            if progress:
+                record["progress"] = {
+                    k: v
+                    for k, v in progress.items()
+                    if k in ("phase", "done", "total", "eta_seconds")
+                }
+        tmp = self._path.with_suffix(".json.tmp")
+        # Best effort: a reader holding the file open can make the replace fail
+        # on Windows; the next heartbeat writes it again.
+        with contextlib.suppress(OSError):
+            tmp.write_text(json.dumps(record), encoding="utf-8")
+            os.replace(tmp, self._path)
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+        with contextlib.suppress(OSError):
+            self._path.unlink()
+
+
 @contextmanager
 def index_write_lock(storage_dir: Path | str) -> Iterator[None]:
     """Acquire the exclusive, cross-process write lock for *storage_dir*.
@@ -194,8 +258,14 @@ def index_write_lock(storage_dir: Path | str) -> Iterator[None]:
             "Wait for it to finish, then try again."
         ) from exc
     try:
+        owner = _OwnerRecord(storage_dir)
+    except BaseException:
+        lock.release()
+        raise
+    try:
         yield
     finally:
+        owner.stop()
         lock.release()
 
 
@@ -226,3 +296,26 @@ def is_index_write_locked(storage_dir: Path | str) -> bool:
         return True
     lock.release()
     return False
+
+
+def read_index_writer(storage_dir: Path | str) -> dict[str, Any] | None:
+    """Who holds *storage_dir*'s write lock now, or None when nobody does.
+
+    Returns the holder's owner record: ``pid``, ``command``, ``started_at``
+    (epoch seconds), ``elapsed_seconds`` and, while it runs an operation,
+    ``progress`` (``phase``, ``done``/``total``, ``eta_seconds``). When the
+    lock is held but the record is missing or unreadable (the holder has just
+    acquired, or predates owner records), returns ``{"pid": None}``.
+    """
+    if not is_index_write_locked(storage_dir):
+        return None
+    try:
+        record = json.loads(_owner_path(storage_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"pid": None}
+    if not isinstance(record, dict):
+        return {"pid": None}
+    started = record.get("started_at")
+    if isinstance(started, (int, float)):
+        record["elapsed_seconds"] = round(max(time.time() - started, 0.0), 1)
+    return record

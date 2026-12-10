@@ -194,7 +194,8 @@ RETURNS:
 - system_message: routing/reindex guidance for the calling model
 
 BUSY REPLY (not an error): while the project's index is being rewritten
-(index_directory, or an auto-reindex) longer than MCP_SEARCH_BUSY_WAIT_SECONDS
+(index_directory, an auto-reindex, or another process such as
+tools/batch_index.py) longer than MCP_SEARCH_BUSY_WAIT_SECONDS
 (default 5), the reply is status="busy" with no results: message (what runs,
 phase, progress, time left), server_activity (operations: kind, phase,
 done/total, elapsed_seconds, eta_seconds), retry_after_seconds, and job_id
@@ -432,7 +433,9 @@ RETURNS:
   (when failed)
 - always (also without job_id): server_activity: {"state": "idle"} or
   {"state": "busy", "operations": [...]} — what the server is doing now
-  (index, auto_reindex, model_load), with phase and progress
+  (index, auto_reindex, model_load), with phase and progress; an index
+  rebuild run by another process (tools/batch_index.py) on the active
+  project is listed with external: true and that process's pid and command
 - no job_id: index_statistics (total_chunks and, when hybrid search is
   enabled, bm25_documents, dense_vectors, synced), model_information,
   storage_directory, current_project, last_indexed_time (when the indexer

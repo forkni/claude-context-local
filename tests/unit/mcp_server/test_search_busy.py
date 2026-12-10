@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from mcp_server.state import ApplicationState
+from mcp_server.tools import external_writer
 from mcp_server.tools import search_orchestrator as so
 from mcp_server.tools.job_registry import get_job_registry
 from search.config import SearchConfig
@@ -48,9 +49,14 @@ def _ready_searcher():
 
 
 @contextlib.contextmanager
-def _env(state, *, stale, check):
+def _env(state, *, stale, check, external=None):
+    """*external*: side_effect for the other-process writer probe (default: none)."""
     searcher = _ready_searcher()
     with (
+        patch(
+            "mcp_server.tools.search_orchestrator.external_writer_activity",
+            side_effect=external or (lambda _project: None),
+        ),
         patch("mcp_server.tools.search_orchestrator.get_state", return_value=state),
         patch(
             "mcp_server.tools.search_orchestrator.get_search_config",
@@ -80,7 +86,9 @@ def _env(state, *, stale, check):
 def state():
     s = ApplicationState()
     s.current_project = PROJECT
+    external_writer._seen.clear()
     yield s
+    external_writer._seen.clear()
     assert so._AUTO_REINDEX_RUNS == {}
 
 
@@ -108,6 +116,119 @@ class TestBusyWaitSetting:
         else:
             monkeypatch.setenv(so.BUSY_WAIT_ENV, raw)
         assert so._busy_wait_seconds() == expected
+
+
+_EXTERNAL = {
+    "kind": "index",
+    "project": PROJECT,
+    "external": True,
+    "pid": 4242,
+    "command": "batch_index.py",
+    "elapsed_seconds": 30.0,
+    "phase": "chunking",
+    "done": 40,
+    "total": 126,
+}
+
+
+class TestExternalWriter:
+    """Another process (tools/batch_index.py) holds the index write lock."""
+
+    @pytest.mark.asyncio
+    async def test_still_running_at_deadline_gives_busy_reply(self, state, short_wait):
+        with _env(
+            state,
+            stale=False,
+            check=lambda *a: (False, None),
+            external=lambda _p: _EXTERNAL,
+        ):
+            result = await so.SearchOrchestrator().run(dict(ARGS))
+
+        assert result["status"] == "busy"
+        assert "job_id" not in result
+        assert result["server_activity"][0] == _EXTERNAL
+        assert result["message"].startswith(
+            "Indexing /busy-project in another process (batch_index.py pid 4242): "
+            "chunking 40/126, 30 s elapsed."
+        )
+
+    @pytest.mark.asyncio
+    async def test_finishing_in_time_reloads_and_gives_results(
+        self, state, monkeypatch
+    ):
+        """The other process replaced the index files: the cached searcher goes."""
+        monkeypatch.setenv(so.BUSY_WAIT_ENV, "5")
+        monkeypatch.setattr(so, "_EXTERNAL_POLL_SECONDS", 0.01)
+        answers = iter([_EXTERNAL, _EXTERNAL])
+
+        def probe(project):
+            entry = next(answers, None)
+            if entry is not None:
+                external_writer.mark_external_write(project)  # as the real probe does
+            return entry
+
+        with (
+            _env(state, stale=False, check=lambda *a: (False, None), external=probe),
+            patch.object(state, "reset_search_components") as reset,
+        ):
+            result = await so.SearchOrchestrator().run(dict(ARGS))
+
+        assert "status" not in result
+        assert "results" in result
+        reset.assert_called_once_with()
+        assert not external_writer.take_finished_write(PROJECT)
+
+    @pytest.mark.asyncio
+    async def test_no_external_write_means_no_reload(self, state, short_wait):
+        with (
+            _env(state, stale=False, check=lambda *a: (False, None)),
+            patch.object(state, "reset_search_components") as reset,
+        ):
+            await so.SearchOrchestrator().run(dict(ARGS))
+        reset.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_empty_cached_searcher_is_reloaded_once(self, state, short_wait):
+        """A searcher cached while another process rebuilt the index is empty."""
+        empty = _ready_searcher()
+        empty.is_ready = False
+        searchers = iter([empty, _ready_searcher()])
+        with (
+            _env(state, stale=False, check=lambda *a: (False, None)),
+            patch(
+                "mcp_server.tools.search_orchestrator.get_searcher",
+                new=lambda: next(searchers),
+            ),
+            patch.object(state, "reset_search_components") as reset,
+        ):
+            result = await so.SearchOrchestrator().run(dict(ARGS))
+
+        assert "results" in result
+        reset.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_still_empty_after_reload_reports_no_index(self, state, short_wait):
+        empty = _ready_searcher()
+        empty.is_ready = False
+        with (
+            _env(state, stale=False, check=lambda *a: (False, None)),
+            patch(
+                "mcp_server.tools.search_orchestrator.get_searcher", new=lambda: empty
+            ),
+        ):
+            result = await so.SearchOrchestrator().run(dict(ARGS))
+
+        assert result["error"] == "No indexed project found"
+
+    @pytest.mark.asyncio
+    async def test_probe_failure_does_not_fail_the_search(self, state, short_wait):
+        def broken(_project):
+            raise OSError("storage unreadable")
+
+        with _env(state, stale=False, check=lambda *a: (False, None), external=broken):
+            result = await so.SearchOrchestrator().run(dict(ARGS))
+
+        assert "results" in result
 
 
 class TestBusyReply:

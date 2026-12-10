@@ -18,6 +18,8 @@ docs/adr/0025-clear-index-directory-in-place.md, 2026-09-25 amendment).
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -31,6 +33,7 @@ from filelock import FileLock, Timeout
 from search.incremental_indexer import IncrementalIndexer, IncrementalIndexResult
 from search.index_write_lock import (
     _LOCK_FILE_NAME,
+    _OWNER_FILE_NAME,
     IndexFilesInUseError,
     IndexWriteLockHeldError,
     files_in_use_error,
@@ -38,8 +41,10 @@ from search.index_write_lock import (
     index_write_lock,
     is_index_write_locked,
     is_lock_violation,
+    read_index_writer,
 )
 from tests.fixtures.lock_errors import lock_violation
+from utils.activity import get_activity
 
 
 def _successful_result() -> IncrementalIndexResult:
@@ -300,6 +305,96 @@ lock.release()
         assert is_index_write_locked(storage_dir) is False
         with index_write_lock(storage_dir):
             pass
+
+
+def _wait_for_marker(marker: Path, proc: subprocess.Popen, timeout: float = 30) -> None:
+    """Wait until the subprocess writes *marker*; fail if it exits or times out."""
+    deadline = time.time() + timeout
+    while not marker.exists():
+        assert proc.poll() is None, "subprocess exited early"
+        assert time.time() < deadline, "subprocess never signalled ready"
+        time.sleep(0.05)
+
+
+class TestOwnerRecord:
+    """The holder keeps index_write.owner.json current, so another process can
+    report the rebuild (ADR-0008 amendment 2026-12-10)."""
+
+    def test_record_names_this_process_and_its_progress(self, tmp_path):
+        activity = get_activity()
+        with activity.operation("index", project="/p"):
+            activity.set_phase("embedding", total=10)
+            activity.advance(3)
+            with index_write_lock(tmp_path):
+                record = json.loads(
+                    (tmp_path / _OWNER_FILE_NAME).read_text(encoding="utf-8")
+                )
+        assert record["pid"] == os.getpid()
+        assert record["started_at"] <= record["updated_at"]
+        assert {k: record["progress"][k] for k in ("phase", "done", "total")} == {
+            "phase": "embedding",
+            "done": 3,
+            "total": 10,
+        }
+
+    def test_record_removed_on_release(self, tmp_path):
+        with index_write_lock(tmp_path):
+            assert (tmp_path / _OWNER_FILE_NAME).exists()
+        assert not (tmp_path / _OWNER_FILE_NAME).exists()
+
+    def test_no_operation_means_no_progress(self, tmp_path):
+        with index_write_lock(tmp_path):
+            record = json.loads((tmp_path / _OWNER_FILE_NAME).read_text())
+        assert "progress" not in record
+
+    def test_read_index_writer_none_when_free(self, tmp_path):
+        assert read_index_writer(tmp_path) is None
+
+    def test_read_index_writer_without_record(self, tmp_path):
+        """Held by a holder that wrote no record yet: pid unknown."""
+        lock = FileLock(str(tmp_path / _LOCK_FILE_NAME))
+        lock.acquire()
+        try:
+            assert read_index_writer(tmp_path) == {"pid": None}
+        finally:
+            lock.release()
+
+    def test_read_index_writer_sees_another_process(self, tmp_path):
+        ready_marker = tmp_path / "ready"
+        release_marker = tmp_path / "release"
+        storage_dir = tmp_path / "index"
+        script = f"""
+import time
+from pathlib import Path
+from search.index_write_lock import index_write_lock
+from utils.activity import get_activity
+
+a = get_activity()
+with a.operation("index", project="/p"):
+    a.set_phase("chunking", total=126)
+    a.advance(40)
+    with index_write_lock(Path({str(storage_dir)!r})):
+        Path({str(ready_marker)!r}).write_text("ready")
+        while not Path({str(release_marker)!r}).exists():
+            time.sleep(0.05)
+"""
+        repo_root = Path(__file__).resolve().parents[3]
+        proc = subprocess.Popen([sys.executable, "-c", script], cwd=repo_root)
+        try:
+            _wait_for_marker(ready_marker, proc)
+            record = read_index_writer(storage_dir)
+        finally:
+            release_marker.write_text("release")
+            proc.wait(timeout=30)
+
+        assert isinstance(record["pid"], int)
+        assert record["pid"] != os.getpid()
+        assert record["elapsed_seconds"] >= 0
+        assert (record["progress"]["phase"], record["progress"]["done"]) == (
+            "chunking",
+            40,
+        )
+        assert read_index_writer(storage_dir) is None
 
 
 class TestIncrementalIndexRespectsHeldLock:

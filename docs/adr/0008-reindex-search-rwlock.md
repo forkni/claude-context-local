@@ -214,6 +214,14 @@ restarted the server, or started a second `index_directory`.
   ends in time, the search continues as before (a DimensionMismatchError
   still gives its own reply). If not, the search returns the busy reply with
   the job's `job_id`, and the reindex goes on under the write lock.
+- An indexer in another process (`tools/batch_index.py`) does not take this
+  in-process lock, only the cross-process index write lock
+  (`search/index_write_lock.py`). The holder of that lock now keeps an owner
+  record (`index_write.owner.json`: pid, command, start time, phase and
+  counts). A search polls that lock until the same deadline, then returns the
+  busy reply built from the record; `get_index_status` lists the rebuild with
+  `external: true`. Before this, the search said "No indexed project found"
+  during a forced CLI rebuild.
 
 **Consequences.**
 
@@ -223,5 +231,7 @@ restarted the server, or started a second `index_directory`.
   limit.
 - The write-lock guarantees of this ADR do not change: the reindex still
   drains readers, and readers still never overlap it.
-- Tests: `tests/unit/mcp_server/test_search_busy.py`, and the
+- Tests: `tests/unit/mcp_server/test_search_busy.py`,
+  `tests/unit/mcp_server/test_external_writer.py`, the `TestOwnerRecord` class
+  in `tests/unit/search/test_index_write_lock.py`, and the
   `TestAsyncRWLockTimeout` class in `tests/unit/mcp_server/test_state.py`.

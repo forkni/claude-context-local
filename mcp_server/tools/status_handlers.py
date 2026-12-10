@@ -18,6 +18,7 @@ from mcp_server.services import get_config, get_state
 from mcp_server.storage_manager import get_storage_dir
 from mcp_server.tools import responses
 from mcp_server.tools.decorators import error_handler
+from mcp_server.tools.external_writer import external_writer_activity
 from merkle.snapshot_manager import SnapshotManager
 from search.config import (
     MODEL_REGISTRY,
@@ -141,8 +142,21 @@ async def handle_get_index_status(arguments: dict[str, Any]) -> dict:
 
 
 def server_activity() -> dict[str, Any]:
-    """What the server is doing now, for every project (idle or busy + operations)."""
+    """What the server is doing now, for every project (idle or busy + operations).
+
+    Also lists a rebuild of the active project's index that another process
+    runs (``external: true``), since the in-process tracker cannot see it.
+    """
     operations = get_activity().snapshot()
+    project = get_state().current_project
+    if project:
+        try:
+            external = external_writer_activity(project)
+        except Exception:  # noqa: BLE001 - a status call must not fail on this probe
+            logger.debug("external writer probe failed", exc_info=True)
+            external = None
+        if external is not None:
+            operations.insert(0, external)
     if not operations:
         return {"state": "idle"}
     return {"state": "busy", "operations": operations}

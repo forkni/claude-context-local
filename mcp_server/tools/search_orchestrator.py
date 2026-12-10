@@ -26,6 +26,11 @@ from mcp_server.search_factory import get_searcher
 from mcp_server.services import get_config, get_state
 from mcp_server.storage_manager import get_project_storage_dir
 from mcp_server.tools import responses, result_view
+from mcp_server.tools.external_writer import (
+    external_writer_activity,
+    mark_external_write,
+    take_finished_write,
+)
 from mcp_server.tools.job_registry import Job, get_job_registry
 from mcp_server.tools.searcher_view import SearcherView
 from search.config import (
@@ -311,6 +316,8 @@ class ExecutionOutcome:
 #: wait, not search work. 5 s from the 2026-12-10 log study: p50 search 0.7 s,
 #: incremental reindex p50 0.01 s; the slow tail was 15-20 s auto-reindexes.
 DEFAULT_BUSY_WAIT_SECONDS = 5.0
+#: How often a search re-probes another process's index write lock while it waits.
+_EXTERNAL_POLL_SECONDS = 0.5
 BUSY_WAIT_ENV = "MCP_SEARCH_BUSY_WAIT_SECONDS"
 
 
@@ -520,6 +527,27 @@ class SearchOrchestrator:
         return reindexed_flag, lock_project
 
     @staticmethod
+    async def _wait_external_writer(project: str, deadline: float) -> dict | None:
+        """Wait until no other process writes *project*'s index, or the deadline.
+
+        Returns the external writer's activity entry when it still runs at the
+        deadline, else None.
+        """
+        loop = asyncio.get_running_loop()
+        while True:
+            try:
+                external = await asyncio.to_thread(external_writer_activity, project)
+            except Exception:  # noqa: BLE001 - the probe must never fail a search
+                logger.debug("external writer probe failed", exc_info=True)
+                return None
+            if external is None:
+                return None
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return external
+            await asyncio.sleep(min(_EXTERNAL_POLL_SECONDS, remaining))
+
+    @staticmethod
     def _busy_reply(project: str) -> dict:
         """Busy reply for *project*, naming the auto-reindex job if one runs."""
         activity = get_activity().snapshot(project)
@@ -572,6 +600,19 @@ class SearchOrchestrator:
         # Only compute total_chunks when the index is ready — avoids accessing
         # a partially-initialised index and simplifies mock setup in tests.
         total_chunks = _view.total_chunks if is_ready else 0
+
+        if not is_ready or total_chunks == 0:
+            # The cached searcher may predate the index on disk (built while
+            # another process rebuilt it): reload once before giving up.
+            logger.info("[SEARCH] cached searcher is empty: reloading from disk")
+            get_state().reset_search_components()
+            try:
+                searcher = await asyncio.to_thread(get_searcher)
+            except DimensionMismatchError as e:
+                return responses.dimension_mismatch(e)
+            _view = SearcherView(searcher)
+            is_ready = _view.is_ready
+            total_chunks = _view.total_chunks if is_ready else 0
 
         if not is_ready or total_chunks == 0:
             return responses.error(
@@ -953,6 +994,30 @@ class SearchOrchestrator:
         if isinstance(early, dict):
             return early
         reindexed_flag, lock_project = early
+
+        # Another process (e.g. tools/batch_index.py) rewriting this index is
+        # invisible to the in-process lock below: wait for it until the same
+        # deadline, then report it.
+        external = await self._wait_external_writer(lock_project, deadline)
+        if external is not None:
+            return responses.busy(
+                lock_project, [external, *get_activity().snapshot(lock_project)]
+            )
+        if take_finished_write(lock_project):
+            # That process replaced the index files: drop the cached searcher
+            # and index manager, which still map the old or half-written index.
+            try:
+                async with (
+                    get_state()
+                    .get_reindex_rwlock(lock_project)
+                    .write(timeout=_remaining(deadline))
+                ):
+                    get_state().reset_search_components()
+                logger.info(
+                    f"[SEARCH] reloading {lock_project}: another process rewrote its index"
+                )
+            except TimeoutError:
+                mark_external_write(lock_project)  # readers busy: next search retries
 
         # Blocks B-D + I: shared read lock now extends through _assemble (ADR-0008
         # amendment) — a concurrent reindex (writer, _maybe_reindex above or a

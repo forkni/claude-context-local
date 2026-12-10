@@ -671,6 +671,12 @@ Busy reply fields (`isError` is not set: the call worked):
   `job_id`. Other stale searches do not start a second reindex.
 - `get_index_status` always returns `server_activity`: `{"state": "idle"}` or
   `{"state": "busy", "operations": [...]}`. With `job_id`, a running job also has `progress`.
+- An index rebuild that another process runs (for example `tools/batch_index.py` from the
+  server menu) is reported too. The indexer that holds the cross-process index write lock
+  keeps `index_write.owner.json` next to it (pid, command, start time, phase and counts,
+  refreshed every 2 s). A search waits for that process until the busy limit, then returns
+  the busy reply. Its entry in `server_activity` has `"external": true`, `pid` and
+  `command`, and there is no `job_id` to poll.
 
 What the agent does with a busy reply: wait `retry_after_seconds`, then call `search_code`
 again, or poll `get_index_status(job_id=...)` until `status` is `done`. Do not restart the

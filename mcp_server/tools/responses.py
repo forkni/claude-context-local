@@ -104,6 +104,16 @@ def busy(
         what = f"Another index operation holds the lock for {project}."
     else:
         what = f"{_KIND_LABELS.get(main['kind'], main['kind'])} {project}"
+        if main.get("external"):
+            who = " ".join(
+                str(part)
+                for part in (
+                    main.get("command"),
+                    main.get("pid") and f"pid {main['pid']}",
+                )
+                if part
+            )
+            what += f" in another process ({who})" if who else " in another process"
         if main.get("phase"):
             what += f": {main['phase']}"
             if "total" in main:

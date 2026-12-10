@@ -52,6 +52,8 @@ result, 2026-08-14). Full parameter reference (with the schema-vs-effective fall
 `index_directory` or an auto-reindex) for longer than `MCP_SEARCH_BUSY_WAIT_SECONDS` (default 5). Read `message` and `server_activity`
 (phase, `done`/`total`, `eta_seconds`). Wait `retry_after_seconds` and call again, or poll `get_index_status(job_id=...)` until
 `done`. Do not restart the server or re-index. `get_index_status` always shows `server_activity` (`idle` or `busy` + operations).
+An entry with `"external": true` is a rebuild that another process runs (`tools/batch_index.py`, with its `pid` and `command`):
+there is no `job_id`, so wait `retry_after_seconds` and search again.
 
 ### code-search:find_connections
 

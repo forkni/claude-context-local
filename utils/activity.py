@@ -139,6 +139,21 @@ class ActivityTracker:
             if op is not None:
                 op.done += n
 
+    def current_id(self) -> int | None:
+        """Id of the operation the calling context runs in, or None."""
+        return _current_op.get()
+
+    def describe(self, op_id: int) -> dict[str, Any] | None:
+        """Snapshot entry of operation *op_id*, or None once it has ended.
+
+        Unlike set_phase/advance this takes an explicit id, so another thread
+        (the cross-process owner-file heartbeat) can read the operation.
+        """
+        now = time.monotonic()
+        with self._lock:
+            op = self._ops.get(op_id)
+            return op.to_dict(now) if op is not None else None
+
     def snapshot(self, project: str | None = None) -> list[dict[str, Any]]:
         """Operations in progress, oldest first.
 
