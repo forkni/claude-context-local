@@ -144,6 +144,7 @@ def test_model_load_records_projectless_operation(tracker):
         (10, 10, 5.0, None),
         (5, 10, 0.0, None),
     ],
+    ids=["half-done", "nothing-done", "all-done", "no-time-elapsed"],
 )
 def test_estimate_remaining(done, total, elapsed, expected):
     assert estimate_remaining(done, total, elapsed) == expected

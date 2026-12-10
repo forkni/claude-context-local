@@ -100,6 +100,7 @@ class TestBusyWaitSetting:
             ("-1", 5.0),
             ("nan", 5.0),
         ],
+        ids=["unset", "float", "zero", "not-a-number", "negative", "nan"],
     )
     def test_env_parsing(self, monkeypatch, raw, expected):
         if raw is None:
@@ -245,16 +246,18 @@ class TestBackgroundAutoReindex:
     @pytest.mark.asyncio
     async def test_cancelled_job_is_marked_error(self, state, monkeypatch):
         monkeypatch.setenv(so.BUSY_WAIT_ENV, "0")
+        entered = threading.Event()
         release = threading.Event()
 
         def slow_check(*_a):
+            entered.set()
             release.wait(5)
             return False, None
 
         with _env(state, stale=True, check=slow_check):
             result = await so.SearchOrchestrator().run(dict(ARGS))
             task = so._AUTO_REINDEX_RUNS[PROJECT].task
-            await asyncio.sleep(0.05)  # let the task reach the reindex thread
+            assert await asyncio.to_thread(entered.wait, 5)  # task is in the thread
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task

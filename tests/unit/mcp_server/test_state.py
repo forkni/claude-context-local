@@ -178,9 +178,10 @@ class TestAsyncRWLockTimeout:
         assert not lock.writer_active
         async with lock.read():
             waiter = asyncio.create_task(_hold_write(lock, asyncio.Event()))
-            await asyncio.sleep(_TICK)
+            await _until(lambda: lock._writers_waiting == 1)
+            assert not lock._writer
             assert lock.writer_active  # waiting counts
-        await asyncio.sleep(_TICK)
+        await _until(lambda: lock._writer)
         assert lock.writer_active  # holding counts
         waiter.cancel()
         await asyncio.gather(waiter, return_exceptions=True)
@@ -190,7 +191,7 @@ class TestAsyncRWLockTimeout:
         lock = _AsyncRWLock()
         release = asyncio.Event()
         holder = asyncio.create_task(_hold_write(lock, release))
-        await asyncio.sleep(_TICK)
+        await _until(lambda: lock._writer)
 
         with pytest.raises(TimeoutError):
             async with lock.read(timeout=_TICK):
@@ -211,7 +212,7 @@ class TestAsyncRWLockTimeout:
                 await reader_release.wait()
 
         r1 = asyncio.create_task(hold_read())
-        await asyncio.sleep(_TICK)
+        await _until(lambda: lock._readers == 1)
         with pytest.raises(TimeoutError):
             async with lock.write(timeout=_TICK):
                 pass
@@ -227,12 +228,25 @@ class TestAsyncRWLockTimeout:
         lock = _AsyncRWLock()
         release = asyncio.Event()
         holder = asyncio.create_task(_hold_write(lock, release))
-        await asyncio.sleep(_TICK)
+        await _until(lambda: lock._writer)
         reader = asyncio.create_task(_enter_read(lock))
-        await asyncio.sleep(_TICK * 2)
+        await _run_loop_a_while()
         assert not reader.done()
         release.set()
         await asyncio.wait_for(asyncio.gather(holder, reader), timeout=1)
+
+
+async def _until(cond, timeout: float = 1.0) -> None:
+    """Let the event loop run until cond() is true; fail after timeout seconds."""
+    async with asyncio.timeout(timeout):
+        while not cond():
+            await asyncio.sleep(0)
+
+
+async def _run_loop_a_while(steps: int = 20) -> None:
+    """Give every ready task many turns, so a task that could finish would."""
+    for _ in range(steps):
+        await asyncio.sleep(0)
 
 
 async def _hold_write(lock: _AsyncRWLock, release: asyncio.Event) -> None:
