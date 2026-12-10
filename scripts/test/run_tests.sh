@@ -7,8 +7,11 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-# Detect venv pytest (Windows/Linux/macOS)
-if [[ -f "$PROJECT_ROOT/.venv/Scripts/pytest.exe" ]]; then
+# Detect venv pytest (Windows/Linux/macOS). RUN_TESTS_PYTEST overrides it
+# (tests/unit/scripts/test_run_tests_parallel.py uses a fake that echoes its args).
+if [[ -n "${RUN_TESTS_PYTEST:-}" ]]; then
+    PYTEST="$RUN_TESTS_PYTEST"
+elif [[ -f "$PROJECT_ROOT/.venv/Scripts/pytest.exe" ]]; then
     PYTEST="$PROJECT_ROOT/.venv/Scripts/pytest.exe"
 elif [[ -f "$PROJECT_ROOT/.venv/bin/pytest" ]]; then
     PYTEST="$PROJECT_ROOT/.venv/bin/pytest"
@@ -19,16 +22,24 @@ else
 fi
 
 # --parallel is opt-in local/CI parity, not the default -- it strips itself
-# out of "$@" and injects the exact xdist flags branch-protection.yml uses
-# (-n auto --dist loadfile; loadfile keeps a module on one worker, required
-# because of module-scoped otel fixtures + pytest-randomly). Serial stays
-# the default so -x/--pdb/per-test output keep working unchanged.
+# out of "$@" and injects xdist flags matching branch-protection.yml
+# (--dist loadfile keeps a module on one worker, required because of
+# module-scoped otel fixtures + pytest-randomly). Serial stays the default
+# so -x/--pdb/per-test output keep working unchanged.
+#
+# Workers: 4, not "auto". CI's "-n auto" runs on a 4-vCPU ubuntu runner, so 4
+# is the parity value. Locally "auto" meant 28 workers, and each worker that
+# collects the full suite imports CUDA torch and commits ~7 GB: 12 workers
+# already hit the ~97 GB commit ceiling (RAM + the largest pagefile C: can
+# hold), workers died with WinError 1450/1455 and the controller hung
+# (2026-12-10). Override with RUN_TESTS_WORKERS (a number or "auto").
+WORKERS="${RUN_TESTS_WORKERS:-4}"
 PARALLEL_ARGS=()
 ARGS=()
 SYNC_CHECK=1
 for arg in "$@"; do
     if [[ "$arg" == "--parallel" ]]; then
-        PARALLEL_ARGS=("-n" "auto" "--dist" "loadfile")
+        PARALLEL_ARGS=("-n" "$WORKERS" "--dist" "loadfile")
     elif [[ "$arg" == "--no-sync-check" ]]; then
         SYNC_CHECK=0
     else

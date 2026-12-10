@@ -167,6 +167,9 @@ below; supersedes the 2026-08-05 numbers this block previously carried):
   `-n auto --dist loadfile` `branch-protection.yml` (`74d0a40`) already uses in CI — serial stays
   the default so `-x`/`--pdb`/per-test output are unaffected; `--parallel tests/unit/` reproduces
   the same 5,644/1-skipped pass count in roughly half the wall-clock.
+  **Update (2026-12-10):** `--parallel` now passes `-n 4` (CI parity: the CI runner has 4 vCPUs),
+  not `-n auto`. On the 28-CPU dev box `auto` meant 28 workers at ~7 GB commit each, which ran out of
+  commit (WinError 1450/1455). `RUN_TESTS_WORKERS` overrides the count.
 - **Correction (Phase 5.1):** `test_result_to_dict` in `tests/unit/search/test_incremental_indexer.py`
   originally asserted `IncrementalIndexResult.to_dict()` by exact-equality, including the
   `call_edges_injected` / `call_edge_resolvers` fields added by the in-flight call-graph-injection
@@ -199,7 +202,7 @@ below; supersedes the 2026-08-05 numbers this block previously carried):
 
   ```bash
   USERPROFILE='C:\path\to\empty\tmp\dir' HOME='C:\path\to\empty\tmp\dir' \
-    ./scripts/test/run_tests.sh tests/unit/ -q -p no:randomly -n auto --dist loadfile
+    ./scripts/test/run_tests.sh tests/unit/ -q -p no:randomly -n 4 --dist loadfile
   ```
 
   Run this before pushing any change that touches model loading or `tests/conftest.py`'s
@@ -565,8 +568,10 @@ pytest tests/ --lf
 # Show detailed failure information
 pytest tests/ --tb=long
 
-# Run tests in parallel (if pytest-xdist installed)
-pytest tests/ -n auto
+# Run tests in parallel (if pytest-xdist installed). Use 4 workers, not auto: each worker
+# that collects the suite commits ~7 GB (CUDA torch), and auto = 28 workers on the dev box
+# ran out of commit (WinError 1450/1455, 2026-12-10). run_tests.sh --parallel does this.
+pytest tests/ -n 4
 
 # Time the slowest tests
 pytest tests/ --durations=10
@@ -1743,10 +1748,10 @@ pytest tests/ -m "not slow" --cov=. --cov-branch
 pytest tests/ --cov=. --cov-report=xml --junit-xml=test-results.xml
 
 # Parallel execution (fast tests only)
-pytest tests/unit/ tests/fast_integration/ -n auto --dist=loadfile
+pytest tests/unit/ tests/fast_integration/ -n 4 --dist=loadfile
 
 # Parallel execution (all tests)
-pytest tests/ -n auto --dist=loadfile
+pytest tests/ -n 4 --dist=loadfile
 ```
 
 ### CI Pipeline Strategies
