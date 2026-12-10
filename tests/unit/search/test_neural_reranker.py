@@ -1,6 +1,9 @@
 """Unit tests for NeuralReranker."""
 
+import gc
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from search.neural_reranker import (
     BaseReranker,
@@ -13,6 +16,21 @@ from search.reranker import SearchResult
 
 class TestNeuralReranker:
     """Tests for NeuralReranker class."""
+
+    @pytest.fixture(autouse=True)
+    def _no_gc_finalizers(self):
+        """Keep other tests' leftover embedders from calling the patched empty_cache.
+
+        CodeEmbedder.__del__ runs cleanup(), which calls torch.cuda.empty_cache().
+        If the collector frees one while a test below has empty_cache patched,
+        that test counts extra calls (seen 2026-12-10: 4 calls, expected 1).
+        Collect now, before the patches apply, and pause the collector until
+        the test ends.
+        """
+        gc.collect()
+        gc.disable()
+        yield
+        gc.enable()
 
     def test_lazy_loading(self):
         """Model should not load until first use."""
