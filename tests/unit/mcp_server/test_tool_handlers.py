@@ -98,6 +98,30 @@ async def test_handle_get_index_status_success():
             assert "index_statistics" in result
             assert result["index_statistics"]["total_chunks"] == 100
             assert result["index_statistics"]["total_files"] == 10
+            assert result["server_activity"] == {"state": "idle"}
+
+
+@pytest.mark.asyncio
+async def test_handle_get_index_status_reports_busy_server_activity():
+    """server_activity lists the operations in progress (busy reply companion)."""
+    from utils.activity import get_activity
+
+    with patch("mcp_server.tools.status_handlers.get_index_manager") as mock_manager:
+        mock_manager.return_value.get_stats.return_value = {"total_chunks": 1}
+        with patch("mcp_server.state.get_state") as mock_state:
+            mock_state.return_value.embedders = {"default": None}
+            with get_activity().operation("auto_reindex", project="/p", job_id="j-1"):
+                get_activity().set_phase("embedding", total=10)
+                result = await tool_specs.handle_get_index_status({})
+
+    activity = result["server_activity"]
+    assert activity["state"] == "busy"
+    (op,) = activity["operations"]
+    assert (op["kind"], op["job_id"], op["phase"]) == (
+        "auto_reindex",
+        "j-1",
+        "embedding",
+    )
 
 
 @pytest.mark.asyncio
@@ -191,6 +215,7 @@ async def test_handle_get_index_status_with_job_id_reports_job_status():
     assert result["status"] == "done"
     assert result["result"] == {"chunks_added": 5}
     assert result["job_id"] == job.job_id
+    assert result["server_activity"] == {"state": "idle"}
 
 
 @pytest.mark.asyncio
@@ -1426,7 +1451,7 @@ def _make_rwlock_mock():
     context manager on every call.
     """
 
-    def _make_async_cm():
+    def _make_async_cm(timeout=None):
         cm = MagicMock()
         cm.__aenter__ = AsyncMock(return_value=None)
         cm.__aexit__ = AsyncMock(return_value=False)
@@ -1435,6 +1460,7 @@ def _make_rwlock_mock():
     rwlock = MagicMock()
     rwlock.read = Mock(side_effect=_make_async_cm)
     rwlock.write = Mock(side_effect=_make_async_cm)
+    rwlock.writer_active = False
     return rwlock
 
 

@@ -69,6 +69,67 @@ def client_disconnected() -> dict[str, Any]:
     return {"error": "Client disconnected", "status": "cancelled"}
 
 
+_RETRY_MIN_SECONDS = 5
+_RETRY_MAX_SECONDS = 60
+_RETRY_NO_ETA_SECONDS = 30
+
+_KIND_LABELS = {
+    "index": "Indexing",
+    "auto_reindex": "Auto-reindexing",
+    "model_load": "Loading a model for",
+}
+
+
+def busy(
+    project: str,
+    activity: list[dict[str, Any]],
+    job_id: str | None = None,
+) -> dict[str, Any]:
+    """Busy reply: the project's index is being rewritten, so no results yet.
+
+    Not a tool failure: ``"status": "busy"`` is carved out of ``isError`` in
+    ``mcp_server.server._is_carved_out_error_shape``. *activity* is
+    ``utils.activity`` snapshot entries for *project*; *job_id* names a
+    background job the caller can poll (an auto-reindex this call started).
+    """
+    main = next((op for op in activity if op.get("kind") != "model_load"), None)
+    main = main or (activity[0] if activity else None)
+    eta = main.get("eta_seconds") if main else None
+    retry_after = (
+        _RETRY_NO_ETA_SECONDS
+        if eta is None
+        else int(min(max(eta, _RETRY_MIN_SECONDS), _RETRY_MAX_SECONDS))
+    )
+    if main is None:
+        what = f"Another index operation holds the lock for {project}."
+    else:
+        what = f"{_KIND_LABELS.get(main['kind'], main['kind'])} {project}"
+        if main.get("phase"):
+            what += f": {main['phase']}"
+            if "total" in main:
+                what += f" {main['done']}/{main['total']}"
+        what += f", {main['elapsed_seconds']:.0f} s elapsed"
+        if eta is not None:
+            what += f", ~{eta:.0f} s left"
+        what += "."
+    poll = (
+        f"poll get_index_status(job_id='{job_id}')"
+        if job_id
+        else "poll get_index_status"
+    )
+    message = f"{what} Retry in ~{retry_after} s or {poll}."
+    result: dict[str, Any] = {
+        "error": "Server busy",
+        "status": "busy",
+        "message": message,
+        "server_activity": activity,
+        "retry_after_seconds": retry_after,
+    }
+    if job_id:
+        result["job_id"] = job_id
+    return result
+
+
 def no_indexed_project() -> dict[str, Any]:
     """Error envelope emitted when no project is currently indexed.
 

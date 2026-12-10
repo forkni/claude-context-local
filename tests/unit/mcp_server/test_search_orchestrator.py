@@ -82,7 +82,7 @@ def _dim_mismatch_error():
     return err
 
 
-def _make_async_cm():
+def _make_async_cm(timeout=None):
     """A MagicMock usable as an ``async with`` context manager (no-op body)."""
     cm = MagicMock()
     cm.__aenter__ = AsyncMock(return_value=None)
@@ -100,6 +100,7 @@ def _make_rwlock_mock():
     rwlock = MagicMock()
     rwlock.read = Mock(side_effect=_make_async_cm)
     rwlock.write = Mock(side_effect=_make_async_cm)
+    rwlock.writer_active = False
     return rwlock
 
 

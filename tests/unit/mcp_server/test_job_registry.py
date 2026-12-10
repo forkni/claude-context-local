@@ -57,6 +57,25 @@ class TestJobLifecycle:
         assert latest is not None
         assert latest.job_id == newer.job_id
 
+    async def test_finished_jobs_are_capped_running_jobs_kept(self, monkeypatch):
+        from mcp_server.tools import job_registry
+
+        monkeypatch.setattr(job_registry, "MAX_FINISHED_JOBS", 2)
+        registry = JobRegistry()
+        running = await registry.create(kind="auto_reindex", target="/p")
+        done_ids = []
+        for _ in range(4):
+            job = await registry.create(kind="auto_reindex", target="/p")
+            await registry.mark_done(job.job_id, {})
+            done_ids.append(job.job_id)
+        await registry.create(kind="auto_reindex", target="/p")  # triggers the trim
+
+        assert await registry.get(running.job_id) is not None
+        assert await registry.get(done_ids[0]) is None
+        assert await registry.get(done_ids[1]) is None
+        assert await registry.get(done_ids[2]) is not None
+        assert await registry.get(done_ids[3]) is not None
+
     async def test_latest_for_target_no_jobs_returns_none(self):
         registry = JobRegistry()
         assert await registry.latest_for_target("/never-indexed") is None
@@ -94,6 +113,22 @@ class TestJobToStatusDict:
 
         assert d["status"] == "error"
         assert d["error"] == "disk full"
+
+    async def test_running_job_includes_progress_from_activity(self):
+        from utils.activity import get_activity
+
+        registry = JobRegistry()
+        job = await registry.create(kind="index_directory", target="/proj")
+        with get_activity().operation("index", project="/proj", job_id=job.job_id):
+            get_activity().set_phase("chunking", total=8)
+            get_activity().advance(2)
+            d = job.to_status_dict()
+
+        assert d["progress"]["phase"] == "chunking"
+        assert (d["progress"]["done"], d["progress"]["total"]) == (2, 8)
+        assert "job_id" not in d["progress"]
+        # After the operation ends, a still-running job shows no stale progress.
+        assert "progress" not in job.to_status_dict()
 
 
 class TestTrackBackgroundTask:

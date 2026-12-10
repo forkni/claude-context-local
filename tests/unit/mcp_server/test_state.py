@@ -8,6 +8,8 @@ test_decorators.py.
 
 import asyncio
 
+import pytest
+
 from mcp_server.state import ApplicationState, _AsyncRWLock
 
 
@@ -166,6 +168,81 @@ class TestAsyncRWLock:
             ["a_in", "a_out", "b_in", "b_out"],
             ["b_in", "b_out", "a_in", "a_out"],
         )
+
+
+class TestAsyncRWLockTimeout:
+    """Bounded acquire: the busy reply path (ADR-0008 amendment 2026-12-10)."""
+
+    async def test_writer_active_tracks_holder_and_waiter(self):
+        lock = _AsyncRWLock()
+        assert not lock.writer_active
+        async with lock.read():
+            waiter = asyncio.create_task(_hold_write(lock, asyncio.Event()))
+            await asyncio.sleep(_TICK)
+            assert lock.writer_active  # waiting counts
+        await asyncio.sleep(_TICK)
+        assert lock.writer_active  # holding counts
+        waiter.cancel()
+        await asyncio.gather(waiter, return_exceptions=True)
+        assert not lock.writer_active
+
+    async def test_read_times_out_while_writer_holds(self):
+        lock = _AsyncRWLock()
+        release = asyncio.Event()
+        holder = asyncio.create_task(_hold_write(lock, release))
+        await asyncio.sleep(_TICK)
+
+        with pytest.raises(TimeoutError):
+            async with lock.read(timeout=_TICK):
+                pass
+        assert lock._readers == 0
+
+        release.set()
+        await holder
+        async with lock.read(timeout=1):
+            assert lock._readers == 1
+
+    async def test_write_times_out_and_releases_queued_readers(self):
+        lock = _AsyncRWLock()
+        reader_release = asyncio.Event()
+
+        async def hold_read() -> None:
+            async with lock.read():
+                await reader_release.wait()
+
+        r1 = asyncio.create_task(hold_read())
+        await asyncio.sleep(_TICK)
+        with pytest.raises(TimeoutError):
+            async with lock.write(timeout=_TICK):
+                pass
+        assert lock._writers_waiting == 0
+        assert not lock.writer_active
+        # A new reader is not blocked by the writer that gave up.
+        async with lock.read(timeout=1):
+            pass
+        reader_release.set()
+        await r1
+
+    async def test_none_timeout_waits(self):
+        lock = _AsyncRWLock()
+        release = asyncio.Event()
+        holder = asyncio.create_task(_hold_write(lock, release))
+        await asyncio.sleep(_TICK)
+        reader = asyncio.create_task(_enter_read(lock))
+        await asyncio.sleep(_TICK * 2)
+        assert not reader.done()
+        release.set()
+        await asyncio.wait_for(asyncio.gather(holder, reader), timeout=1)
+
+
+async def _hold_write(lock: _AsyncRWLock, release: asyncio.Event) -> None:
+    async with lock.write():
+        await release.wait()
+
+
+async def _enter_read(lock: _AsyncRWLock) -> None:
+    async with lock.read(timeout=None):
+        pass
 
 
 class TestGetReindexRwlock:

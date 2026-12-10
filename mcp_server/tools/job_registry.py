@@ -23,6 +23,9 @@ from typing import Any, Literal
 
 JobStatus = Literal["running", "done", "error"]
 
+#: Finished jobs kept for get_index_status(job_id=...) polls; older ones are dropped.
+MAX_FINISHED_JOBS = 50
+
 
 @dataclass
 class Job:
@@ -51,7 +54,23 @@ class Job:
             d["result"] = self.result
         elif self.status == "error" and self.error is not None:
             d["error"] = self.error
+        elif self.status == "running":
+            progress = _progress_for(self.job_id)
+            if progress:
+                d["progress"] = progress
         return d
+
+
+def _progress_for(job_id: str) -> dict[str, Any] | None:
+    """The server-activity entry of a running job: phase, done/total, ETA."""
+    from utils.activity import get_activity
+
+    for op in get_activity().snapshot():
+        if op.get("job_id") == job_id:
+            return {
+                k: v for k, v in op.items() if k not in ("kind", "project", "job_id")
+            }
+    return None
 
 
 class JobRegistry:
@@ -71,10 +90,19 @@ class JobRegistry:
         return f"{kind}-{next(self._counter)}-{int(time.time())}"
 
     async def create(self, kind: str, target: str) -> Job:
-        """Register a new running job for *target* (e.g. a project path)."""
+        """Register a new running job for *target* (e.g. a project path).
+
+        Keeps at most ``MAX_FINISHED_JOBS`` finished jobs (oldest dropped
+        first): every stale search can start an ``auto_reindex`` job, so the
+        registry would otherwise grow for the life of the server. Running
+        jobs are never dropped.
+        """
         job = Job(job_id=self._new_job_id(kind), kind=kind, target=target)
         async with self._lock:
             self._jobs[job.job_id] = job
+            finished = [j.job_id for j in self._jobs.values() if j.status != "running"]
+            for job_id in finished[: max(0, len(finished) - MAX_FINISHED_JOBS)]:
+                del self._jobs[job_id]
         return job
 
     async def mark_done(self, job_id: str, result: dict[str, Any]) -> None:

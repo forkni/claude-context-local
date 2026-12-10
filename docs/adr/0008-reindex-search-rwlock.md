@@ -1,6 +1,6 @@
 # Reader-writer lock for auto-reindex vs. in-flight searches
 
-Status: accepted (amended 2026-07-27 — see Amendment below)
+Status: accepted (amended 2026-07-27 and 2026-12-10 — see Amendments below)
 Date: 2026-07-12
 
 Per-project async reader-writer lock on the event loop: searches hold the
@@ -185,3 +185,43 @@ is the only caller.
   retargeted from `_execute()` to `run()` so the exercised lock span matches
   production (previously it only proved Blocks B-D were race-free; it now
   proves Blocks B-I are).
+
+## Amendment (2026-12-10): bounded waits and the busy reply
+
+**Context.** A search that arrived during a reindex waited on the read lock
+with no limit, and a search that found the index stale ran the auto-reindex
+inline. Either way, the agent saw nothing for 15-60 s (log study, 143
+`search_code` calls: p50 0.7 s; every call over 15 s was an auto-reindex
+wait, often after a first-use model load). Agents then guessed: they retried,
+restarted the server, or started a second `index_directory`.
+
+**Decision.**
+
+- `_AsyncRWLock.read()` and `write()` take an optional `timeout`, which
+  covers only the acquire. A timed-out waiter leaves no count behind. A writer
+  that gives up wakes the readers queued behind it. `writer_active` reports a
+  writer that holds or waits for the lock.
+- `SearchOrchestrator.run()` gives each search one deadline,
+  `MCP_SEARCH_BUSY_WAIT_SECONDS` (default 5). If the read lock is not acquired
+  by then, the search returns the busy reply (`responses.busy`). The reply
+  includes the server activity (`utils/activity.py`: kind, phase, done/total,
+  ETA), `retry_after_seconds` and a `job_id`. `status: "busy"` is carved out
+  of `isError`.
+- When a writer already holds or waits for the lock, a stale search skips its
+  own auto-reindex, because that writer refreshes the index.
+- The auto-reindex runs as a background `auto_reindex` job, at most one per
+  project. The search that starts it waits until the deadline. If the job
+  ends in time, the search continues as before (a DimensionMismatchError
+  still gives its own reply). If not, the search returns the busy reply with
+  the job's `job_id`, and the reindex goes on under the write lock.
+
+**Consequences.**
+
+- A client that disconnects no longer cancels an auto-reindex in progress. A
+  half-done reindex is worse than one that finishes.
+- The busy wait is only for the lock. Search work after the lock has no
+  limit.
+- The write-lock guarantees of this ADR do not change: the reindex still
+  drains readers, and readers still never overlap it.
+- Tests: `tests/unit/mcp_server/test_search_busy.py`, and the
+  `TestAsyncRWLockTimeout` class in `tests/unit/mcp_server/test_state.py`.

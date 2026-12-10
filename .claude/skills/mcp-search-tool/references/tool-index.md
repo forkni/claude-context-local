@@ -48,6 +48,11 @@ result, 2026-08-14). Full parameter reference (with the schema-vs-effective fall
 **Result fields (optional):** `name` (chunk has a name), `summary` (module chunks with a docstring), `reranker_score` (neural reranking ran),
 `complexity_score` (functions with a computed score), `top_callers` (only with `include_top_callers=true`).
 
+**Busy reply (2026-12-10):** `status: "busy"`, no `results`, not a tool error. The project's index is being rewritten (manual
+`index_directory` or an auto-reindex) for longer than `MCP_SEARCH_BUSY_WAIT_SECONDS` (default 5). Read `message` and `server_activity`
+(phase, `done`/`total`, `eta_seconds`). Wait `retry_after_seconds` and call again, or poll `get_index_status(job_id=...)` until
+`done`. Do not restart the server or re-index. `get_index_status` always shows `server_activity` (`idle` or `busy` + operations).
+
 ### code-search:find_connections
 
 Find all callers, callees, dependencies, and relationships for a given symbol. Returns `direct_callers` (inbound) and `direct_callees` (outbound) with

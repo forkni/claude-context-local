@@ -483,6 +483,13 @@ class TestIsCarvedOutErrorShape:
         result = {"job_id": "abc123", "status": "running", "error": "n/a"}
         assert _is_carved_out_error_shape(result) is True
 
+    def test_busy_reply_is_carved_out(self):
+        """responses.busy(): search_code reports server state, not a failure."""
+        from mcp_server.server import _is_carved_out_error_shape
+        from mcp_server.tools import responses
+
+        assert _is_carved_out_error_shape(responses.busy("/p", [])) is True
+
 
 class TestHandleCallToolErrorClassification:
     """End-to-end tests for handle_call_tool's is_error wiring (D5).

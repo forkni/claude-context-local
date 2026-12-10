@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from utils.activity import get_activity
+
 
 if TYPE_CHECKING:
     from sentence_transformers import CrossEncoder
@@ -534,11 +536,12 @@ class NeuralReranker(BaseReranker):
                     self._logger.info(f"Loading reranker model: {self.model_name}")
                     from sentence_transformers import CrossEncoder
 
-                    self._model = CrossEncoder(
-                        self.model_name,
-                        device=self.device,
-                        max_length=512,
-                    )
+                    with get_activity().model_load(self.model_name):
+                        self._model = CrossEncoder(
+                            self.model_name,
+                            device=self.device,
+                            max_length=512,
+                        )
                     self._logger.info(f"Reranker loaded on {self.device}")
         return self._model
 
@@ -822,9 +825,10 @@ class GenerativeReranker(BaseReranker):
                 "torch_dtype": self._autocast_dtype,
                 "trust_remote_code": True,
             }
-            self._model = AutoModelForCausalLM.from_pretrained(
-                self.model_name, **load_kwargs
-            ).to(self.device)
+            with get_activity().model_load(self.model_name):
+                self._model = AutoModelForCausalLM.from_pretrained(
+                    self.model_name, **load_kwargs
+                ).to(self.device)
             self._logger.info(
                 f"Generative reranker loaded on {self.device} "
                 f"(dtype={self._autocast_dtype})"
@@ -1232,7 +1236,8 @@ class JinaRerankerV3(BaseReranker):
         if self._model is None:
             with self._load_lock:
                 if self._model is None:  # re-check under lock
-                    self._load_or_fetch()
+                    with get_activity().model_load(self.model_name):
+                        self._load_or_fetch()
         return self._model
 
     def _load_or_fetch(self) -> None:

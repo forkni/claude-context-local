@@ -76,6 +76,17 @@ def silence_torch_dynamo_logs() -> None:
         logging.getLogger("torch._dynamo").setLevel(logging.WARNING)
 
 
+def estimate_remaining(completed: int, total: int, elapsed: float) -> float | None:
+    """Seconds left at the current rate, or None when the rate is not known yet.
+
+    Shared by ``heartbeat`` (log lines) and ``utils.activity`` (tool replies).
+    """
+    rate = completed / elapsed if elapsed > 0 else 0.0
+    if rate <= 0 or total <= completed:
+        return None
+    return (total - completed) / rate
+
+
 def _format_duration(seconds: float) -> str:
     total_seconds = int(seconds)
     if total_seconds < 60:
@@ -128,10 +139,7 @@ def heartbeat(
         elapsed = now - start
         pct = int(completed / total * 100) if total else 0
         label = f"{prefix} {phase}:" if phase else prefix
-        rate = completed / elapsed if elapsed > 0 else 0.0
-        remaining = (
-            (total - completed) / rate if rate > 0 and total > completed else None
-        )
+        remaining = estimate_remaining(completed, total, elapsed)
         if remaining is not None:
             logger.info(
                 "%s %d/%d %s (%d%%), %s elapsed, ~%s remaining",

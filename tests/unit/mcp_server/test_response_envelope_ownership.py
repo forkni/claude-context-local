@@ -140,6 +140,77 @@ class TestResponseEnvelopeOwnership:
         assert "message" in result
         assert "system_message" in result
 
+    def test_busy_shape_with_progress(self) -> None:
+        from mcp_server.tools import responses
+
+        activity = [
+            {
+                "kind": "auto_reindex",
+                "project": "/p",
+                "job_id": "auto_reindex-1-1",
+                "phase": "embedding",
+                "done": 1200,
+                "total": 5400,
+                "elapsed_seconds": 95.0,
+                "eta_seconds": 240.0,
+            }
+        ]
+        result = responses.busy("/p", activity, job_id="auto_reindex-1-1")
+        assert result == {
+            "error": "Server busy",
+            "status": "busy",
+            "message": (
+                "Auto-reindexing /p: embedding 1200/5400, 95 s elapsed, ~240 s left. "
+                "Retry in ~60 s or poll get_index_status(job_id='auto_reindex-1-1')."
+            ),
+            "server_activity": activity,
+            "retry_after_seconds": 60,
+            "job_id": "auto_reindex-1-1",
+        }
+
+    def test_busy_retry_hint_bounds(self) -> None:
+        from mcp_server.tools import responses
+
+        def retry(eta):
+            op = {"kind": "index", "elapsed_seconds": 1.0}
+            if eta is not None:
+                op["eta_seconds"] = eta
+            return responses.busy("/p", [op])["retry_after_seconds"]
+
+        assert retry(1.0) == 5
+        assert retry(20.4) == 20
+        assert retry(500.0) == 60
+        assert retry(None) == 30
+
+    def test_busy_without_activity(self) -> None:
+        from mcp_server.tools import responses
+
+        result = responses.busy("/p", [])
+        assert result["message"] == (
+            "Another index operation holds the lock for /p. "
+            "Retry in ~30 s or poll get_index_status."
+        )
+        assert result["server_activity"] == []
+        assert "job_id" not in result
+
+    def test_busy_prefers_index_work_over_model_load(self) -> None:
+        from mcp_server.tools import responses
+
+        activity = [
+            {"kind": "model_load", "phase": "loading model m", "elapsed_seconds": 2.0},
+            {
+                "kind": "index",
+                "project": "/p",
+                "phase": "chunking",
+                "done": 1,
+                "total": 4,
+                "elapsed_seconds": 3.0,
+            },
+        ]
+        assert responses.busy("/p", activity)["message"].startswith(
+            "Indexing /p: chunking 1/4, 3 s elapsed."
+        )
+
     def test_dimension_mismatch_delegates_to_exception(self) -> None:
         """dimension_mismatch() round-trips through DimensionMismatchError.to_response()."""
         from mcp_server.tools import responses

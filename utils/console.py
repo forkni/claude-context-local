@@ -9,6 +9,7 @@ from rich.console import Console
 from rich.progress import Progress, ProgressColumn, SpinnerColumn, Task, TextColumn
 from rich.text import Text
 
+from utils.activity import get_activity
 from utils.progress import _format_duration
 
 
@@ -74,8 +75,11 @@ def phase_spinner(description: str) -> Iterator[None]:
     handler writes to the current ``sys.stderr``, which rich redirects while
     the spinner draws (``mcp_server/server.py`` ``_CurrentStderrHandler``).
 
-    Draws nothing when stdout is not a terminal (pipes, MCP stdio).
+    Draws nothing when stdout is not a terminal (pipes, MCP stdio). Always
+    reports the step as the current server-activity phase ("Building graph..."
+    → "building graph"), which is how tool replies see it under MCP stdio.
     """
+    get_activity().set_phase(description.rstrip(". ").lower())
     console = get_progress_console()
     if not console.is_terminal:
         yield

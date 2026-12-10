@@ -451,11 +451,19 @@ def _is_carved_out_error_shape(result: dict[str, Any]) -> bool:
       ``status=cancelled`` rather than ``status=error`` and never reaches
       this function at all (it re-raises). Treating a client-initiated
       disconnect as a server-side tool failure would misclassify it.
+    - ``responses.busy()``, shaped ``{"error": "Server busy", "status":
+      "busy", ...}``: ``search_code`` could not get the project's reindex lock
+      in time. The call worked; it reports server state (what is running,
+      progress, when to retry), so the agent must not treat it as a failure.
     """
     from mcp_server.tools.job_registry import JobStatus
 
     status = result.get("status")
-    return status is not None and status in (*get_args(JobStatus), "cancelled")
+    return status is not None and status in (
+        *get_args(JobStatus),
+        "cancelled",
+        "busy",
+    )
 
 
 async def handle_call_tool(

@@ -15,6 +15,7 @@ from rich.progress import (
     TextColumn,
 )
 
+from utils.activity import get_activity
 from utils.console import get_progress_console, get_progress_spinner
 
 
@@ -151,6 +152,7 @@ class ParallelChunker:
                 console=console,
                 transient=False,
             ) as progress:
+                get_activity().set_phase("chunking", total=len(file_paths))
                 task = progress.add_task("Chunking files...", total=len(file_paths))
                 yield progress, task
         finally:
@@ -227,6 +229,7 @@ class ParallelChunker:
                             zero_chunk_files.append(file_path)
                         finally:
                             progress.update(task, advance=1)
+                            get_activity().advance()
         else:
             with self._progress_context(file_paths) as (progress, task):
                 for file_path in file_paths:
@@ -261,6 +264,7 @@ class ParallelChunker:
                         zero_chunk_files.append(file_path)
                     finally:
                         progress.update(task, advance=1)
+                        get_activity().advance()
 
         # Both branches converge here — summary applies to both paths
         self._log_chunking_summary(

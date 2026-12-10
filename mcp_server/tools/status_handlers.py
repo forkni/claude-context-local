@@ -23,6 +23,7 @@ from search.config import (
     MODEL_REGISTRY,
     get_model_slug,
 )
+from utils.activity import get_activity
 
 
 logger = logging.getLogger(__name__)
@@ -42,8 +43,10 @@ async def handle_get_index_status(arguments: dict[str, Any]) -> dict:
 
         job = await get_job_registry().get(job_id)
         if job is None:
-            return responses.error(f"Unknown job_id: {job_id}")
-        return job.to_status_dict()
+            return responses.error(
+                f"Unknown job_id: {job_id}", server_activity=server_activity()
+            )
+        return {**job.to_status_dict(), "server_activity": server_activity()}
 
     state = get_state()
 
@@ -60,6 +63,7 @@ async def handle_get_index_status(arguments: dict[str, Any]) -> dict:
             str(e),
             index_statistics={"total_chunks": 0},
             current_project=None,
+            server_activity=server_activity(),
             system_message="No project indexed. Use index_directory to index a project first.",
         )
 
@@ -132,7 +136,16 @@ async def handle_get_index_status(arguments: dict[str, Any]) -> dict:
         "index_is_current": index_is_current,
         "pending_changes": pending_changes,
         "current_project": state.current_project,
+        "server_activity": server_activity(),
     }
+
+
+def server_activity() -> dict[str, Any]:
+    """What the server is doing now, for every project (idle or busy + operations)."""
+    operations = get_activity().snapshot()
+    if not operations:
+        return {"state": "idle"}
+    return {"state": "busy", "operations": operations}
 
 
 @error_handler("List projects")

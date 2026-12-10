@@ -47,13 +47,25 @@ class _AsyncRWLock:
         self._writer = False
         self._writers_waiting = 0
 
+    @property
+    def writer_active(self) -> bool:
+        """True while a writer holds the lock or waits for it."""
+        return self._writer or self._writers_waiting > 0
+
     @asynccontextmanager
-    async def read(self):
-        """Acquire the shared read lock. Multiple readers may hold this concurrently."""
-        async with self._cond:
-            while self._writer or self._writers_waiting:
-                await self._cond.wait()
-            self._readers += 1
+    async def read(self, timeout: float | None = None):
+        """Acquire the shared read lock. Multiple readers may hold this concurrently.
+
+        With *timeout*, raise ``TimeoutError`` if the lock is not acquired in
+        that many seconds (busy reply, ADR-0008 amendment 2026-12-10). The
+        timeout covers only the acquire: nothing is counted before it succeeds.
+        ``None`` waits without limit.
+        """
+        async with asyncio.timeout(timeout):
+            async with self._cond:
+                while self._writer or self._writers_waiting:
+                    await self._cond.wait()
+                self._readers += 1
         try:
             yield
         finally:
@@ -63,18 +75,25 @@ class _AsyncRWLock:
                     self._cond.notify_all()
 
     @asynccontextmanager
-    async def write(self):
-        """Acquire the exclusive write lock. Waits for in-flight readers to drain."""
-        async with self._cond:
-            self._writers_waiting += 1
-            try:
-                while self._writer or self._readers:
-                    await self._cond.wait()
-            finally:
-                # Always decrement, even if this waiter is cancelled — otherwise a
-                # cancelled writer leaks a permanent reader-starving count.
-                self._writers_waiting -= 1
-            self._writer = True
+    async def write(self, timeout: float | None = None):
+        """Acquire the exclusive write lock. Waits for in-flight readers to drain.
+
+        *timeout* works as in ``read()``.
+        """
+        async with asyncio.timeout(timeout):
+            async with self._cond:
+                self._writers_waiting += 1
+                try:
+                    while self._writer or self._readers:
+                        await self._cond.wait()
+                finally:
+                    # Always decrement, even if this waiter is cancelled or times
+                    # out — otherwise it leaks a permanent reader-starving count.
+                    self._writers_waiting -= 1
+                    if not self._writer:
+                        # Readers queued behind this waiter can go now.
+                        self._cond.notify_all()
+                self._writer = True
         try:
             yield
         finally:

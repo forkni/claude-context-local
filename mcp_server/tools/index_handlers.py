@@ -39,6 +39,7 @@ from search.filters import (
     parse_dir_pattern,
 )
 from search.index_write_lock import is_lock_violation
+from utils.activity import get_activity
 
 
 logger = logging.getLogger(__name__)
@@ -731,7 +732,9 @@ async def handle_index_directory(arguments: dict[str, Any]) -> dict:
     """
     wait = arg(arguments, "index_directory.wait")
     if wait:
-        return await _run_index_directory(arguments)
+        project = str(Path(arguments["directory_path"]).resolve())
+        with get_activity().operation("index", project=project):
+            return await _run_index_directory(arguments)
     return await _start_index_directory_job(arguments)
 
 
@@ -764,7 +767,10 @@ async def _start_index_directory_job(arguments: dict[str, Any]) -> dict:
 
     async def _background() -> None:
         try:
-            result = await _run_index_directory(arguments)
+            with get_activity().operation(
+                "index", project=directory_path, job_id=job.job_id
+            ):
+                result = await _run_index_directory(arguments)
         except Exception as e:  # noqa: BLE001 - background job boundary: capture into registry, nothing left to propagate to
             logger.error(f"[INDEX_JOB] {job.job_id} failed: {e}", exc_info=True)
             await registry.mark_error(job.job_id, str(e))

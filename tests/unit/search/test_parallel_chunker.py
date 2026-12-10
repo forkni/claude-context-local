@@ -11,6 +11,41 @@ import time
 from unittest.mock import Mock, patch
 
 
+class TestParallelChunkerActivity:
+    """Chunking reports its file counts to the server-activity tracker."""
+
+    def test_counts_reach_open_operation(self, tmp_path):
+        from search.parallel_chunker import ParallelChunker
+        from utils.activity import ActivityTracker
+
+        tracker = ActivityTracker()
+        files = []
+        for name in ("a.py", "b.py", "c.py"):
+            (tmp_path / name).write_text("x = 1\n")
+            files.append(name)
+
+        seen = []
+
+        def record(*_args, **_kwargs):
+            seen.append(tracker.snapshot()[0]["done"])
+            return []
+
+        mock_chunker = Mock()
+        mock_chunker.chunk_file.side_effect = record
+        with (
+            patch("search.parallel_chunker.get_activity", return_value=tracker),
+            tracker.operation("index", project=str(tmp_path)),
+        ):
+            ParallelChunker(mock_chunker, enable_parallel=False).chunk_files(
+                str(tmp_path), files
+            )
+            (op,) = tracker.snapshot()
+
+        assert op["phase"] == "chunking"
+        assert (op["done"], op["total"]) == (3, 3)
+        assert seen == [0, 1, 2]
+
+
 class TestParallelChunkerTimeouts:
     """Test timeout handling in ParallelChunker."""
 

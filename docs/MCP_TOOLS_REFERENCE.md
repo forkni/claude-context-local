@@ -637,6 +637,47 @@ search_code(chunk_id="file.py:10-20:function:name")  # O(1) unambiguous lookup
 
 ---
 
+## Busy Reply and Server Activity (2026-12-10)
+
+A search waits for the project's reindex lock only for a short time. If an index
+operation still runs after that wait, `search_code` returns a **busy reply**. The
+reply tells the agent what the server does, so that the agent does not guess.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `MCP_SEARCH_BUSY_WAIT_SECONDS` | `5` | Maximum wait for the reindex lock (and for an auto-reindex that this search started). `0` = no wait. An invalid or negative value uses the default. Search work after the lock is not limited. |
+
+Busy reply fields (`isError` is not set: the call worked):
+
+```json
+{
+  "error": "Server busy",
+  "status": "busy",
+  "message": "Auto-reindexing D:\\proj: embedding 1200/5400, 95 s elapsed, ~240 s left. Retry in ~60 s or poll get_index_status(job_id='auto_reindex-3-1765380000').",
+  "server_activity": [{"kind": "auto_reindex", "project": "D:\\proj", "job_id": "auto_reindex-3-1765380000",
+                       "phase": "embedding", "done": 1200, "total": 5400,
+                       "elapsed_seconds": 95.0, "eta_seconds": 240.0}],
+  "retry_after_seconds": 60,
+  "job_id": "auto_reindex-3-1765380000"
+}
+```
+
+- `retry_after_seconds` is the ETA, limited to 5-60 s, or 30 s when the ETA is not known.
+- Phases: `chunking` (files), `embedding` (chunks), `building graph`, `saving index`,
+  `checking for changes`, `loading model <name>`. Only `chunking` and `embedding` have
+  `done`/`total` and `eta_seconds`.
+- A stale search starts the auto-reindex as a background job (`kind: auto_reindex`). It
+  returns results when the reindex ends within the wait, otherwise the busy reply with the
+  `job_id`. Other stale searches do not start a second reindex.
+- `get_index_status` always returns `server_activity`: `{"state": "idle"}` or
+  `{"state": "busy", "operations": [...]}`. With `job_id`, a running job also has `progress`.
+
+What the agent does with a busy reply: wait `retry_after_seconds`, then call `search_code`
+again, or poll `get_index_status(job_id=...)` until `status` is `done`. Do not restart the
+server and do not start `index_directory`.
+
+---
+
 ## Search Configuration
 
 ### Available Modes

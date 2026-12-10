@@ -44,6 +44,7 @@ from search.config import (
 )
 from search.exceptions import VRAMExhaustedError
 from search.filters import normalize_path
+from utils.activity import get_activity
 from utils.console import get_progress_console, get_progress_spinner
 from utils.timing import timed
 
@@ -517,7 +518,8 @@ class CodeEmbedder:
 
     def _load_model(self) -> None:
         """Delegate to ModelLoader.load()."""
-        self._model, self.device = self._model_loader.load()
+        with get_activity().model_load(self.model_name):
+            self._model, self.device = self._model_loader.load()
         # Sync VRAM usage tracking from ModelLoader
         self._model_vram_usage.update(self._model_loader.model_vram_usage)
 
@@ -937,6 +939,9 @@ class CodeEmbedder:
                 console=console,
                 transient=False,
             ) as progress:
+                # Server activity counts chunks (not batches): the batch size
+                # can halve on OOM, a chunk count stays stable for the ETA.
+                get_activity().set_phase("embedding", total=len(pending_chunks))
                 task = progress.add_task("Embedding...", total=total_batches)
                 i = 0
                 batch_num = 0
@@ -1085,6 +1090,7 @@ class CodeEmbedder:
                     # Advance to next chunk position and update progress bar
                     i += current_batch_size
                     progress.update(task, advance=1)
+                    get_activity().advance(len(batch))
         finally:
             # Restore log level even if VRAMExhaustedError / OOM escapes (#20).
             self._logger.setLevel(original_log_level)

@@ -401,6 +401,10 @@ From the main menu:
 
 For automation and CI/CD, settings can be overridden via environment variables. See [MCP Tools Reference](docs/MCP_TOOLS_REFERENCE.md) for complete list.
 
+- `MCP_SEARCH_BUSY_WAIT_SECONDS` (default `5`): how long `search_code` waits for a running
+  index operation before it returns a busy reply with the server activity (phase, progress,
+  ETA, retry hint). See [Busy Reply and Server Activity](docs/MCP_TOOLS_REFERENCE.md#busy-reply-and-server-activity-2026-12-10).
+
 ### Model Selection
 
 | Model | Dimensions | VRAM | Best For |
