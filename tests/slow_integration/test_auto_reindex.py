@@ -142,13 +142,14 @@ def test_auto_reindex(mock_sentence_transformer, tmp_path):
 
     # Simulate 7 seconds passing without an actual sleep. get_snapshot_age()
     # reads datetime.now(), not time.time(), so the datetime seam (not
-    # time.time) must be patched for this to take effect.
+    # time.time) must be patched for this to take effect. Staleness is
+    # content-only: age past max_age_minutes alone must not trip it.
     print("\n4. Testing with 0.1 minute (6 second) max age...")
     print("   Simulating 7 seconds passing...")
 
     with patch("merkle.snapshot_manager.datetime", _ShiftedDateTime):
-        assert indexer.needs_reindex(str(test_project), max_age_minutes=0.1), (
-            "A 7s-old snapshot must be considered stale against a 6s max age"
+        assert not indexer.needs_reindex(str(test_project), max_age_minutes=0.1), (
+            "An old snapshot of an unchanged tree is current (content-only)"
         )
 
         reindex_result = indexer.auto_reindex_if_needed(
@@ -161,9 +162,8 @@ def test_auto_reindex(mock_sentence_transformer, tmp_path):
         f"   - Reindex triggered: {'Yes' if reindex_result.files_modified > 0 or reindex_result.files_added > 0 else 'No'}"
     )
 
-    # The stale check triggered a real incremental_index() re-run. No files
-    # actually changed on disk, so the re-run reports zero changes too — but
-    # it must still succeed rather than error out.
+    # auto_reindex_if_needed re-detects changes itself; none on disk, so it
+    # reports zero changes — but it must still succeed rather than error out.
     assert reindex_result.success
     assert reindex_result.files_added == 0
     assert reindex_result.files_modified == 0
@@ -200,7 +200,9 @@ def test_auto_reindex(mock_sentence_transformer, tmp_path):
             str(test_project), max_age_minutes=0.01
         )  # 0.6 seconds
     print(f"   - Needs reindex (0.01 min threshold): {needs_short}")
-    assert needs_short is True, "A 7s-old snapshot must trip a 0.6s max age threshold"
+    assert needs_short is False, (
+        "Age alone must not make an unchanged index stale (content-only)"
+    )
 
     print(f"\n{'=' * 60}")
     print("[OK] Auto-reindex test completed!")

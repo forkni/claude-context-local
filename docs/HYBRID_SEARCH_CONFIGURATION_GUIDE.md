@@ -592,8 +592,7 @@ Create a `search_config.json` file in your project root:
   "performance": {
     "use_parallel_search": true,
     "prefer_gpu": true,
-    "enable_auto_reindex": true,
-    "max_index_age_minutes": 5.0
+    "enable_auto_reindex": true
   }
 }
 ```
@@ -677,10 +676,14 @@ Configure automatic reindexing behavior:
 
 ```json
 {
-  "enable_auto_reindex": true,
-  "max_index_age_minutes": 5.0
+  "enable_auto_reindex": true
 }
 ```
+
+Auto-reindex runs when a search finds that files changed since the last index
+(a content diff, ADR-0058), whatever the index's age. `max_index_age_minutes`
+and the `max_age_minutes` argument of `search_code` are deprecated and have no
+effect; existing configs that set them still load.
 
 ## Performance Tuning
 
@@ -701,7 +704,6 @@ Configure automatic reindexing behavior:
 {
   "bm25_weight": 0.6,
   "dense_weight": 0.4,
-  "max_index_age_minutes": 1.0,
   "enable_auto_reindex": true
 }
 ```
@@ -1024,8 +1026,7 @@ start_mcp_server.cmd
     "prefer_gpu": true,
     "vram_limit_fraction": 0.8,
     "allow_ram_fallback": true,
-    "enable_auto_reindex": true,
-    "max_index_age_minutes": 30.0
+    "enable_auto_reindex": true
   },
   "multi_hop": {
     "enabled": true,

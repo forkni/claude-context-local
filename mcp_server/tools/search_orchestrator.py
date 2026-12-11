@@ -379,7 +379,8 @@ async def _run_auto_reindex(
                 # blocks new readers until the index-file rewrite completes.
                 # _check_auto_reindex is blocking (can run a full incremental
                 # reindex + HybridSearcher construction), so offload to a thread.
-                # It re-checks staleness internally (needs_reindex).
+                # incremental_index re-detects changes under this lock, so a
+                # racing writer's reindex makes it a no-op.
                 async with get_state().get_reindex_rwlock(project).write():
                     get_activity().set_phase("checking for changes")
                     reindexed, _ = await asyncio.to_thread(

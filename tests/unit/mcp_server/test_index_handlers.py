@@ -636,6 +636,7 @@ class TestHandlerChunkerOwnership:
             ii_result = MagicMock()
             ii_result.files_modified = 0
             ii_result.files_added = 0
+            ii_result.files_removed = 0
             ii_inst.auto_reindex_if_needed.return_value = ii_result
             mock_ii.return_value = ii_inst
 

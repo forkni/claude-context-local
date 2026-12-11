@@ -1327,25 +1327,22 @@ class IncrementalIndexer:
         return metadata
 
     def needs_reindex(self, project_path: str, max_age_minutes: float = 5) -> bool:
-        """Check if a project needs reindexing.
+        """Check if a project needs reindexing: no snapshot, or the tree changed.
+
+        Content-only, like ``mcp_server.tools.search_handlers._is_index_stale``:
+        snapshot age is not consulted (an old snapshot of an unchanged tree is
+        current).
 
         Args:
             project_path: Path to project
-            max_age_minutes: Maximum age of snapshot in minutes (default 5)
+            max_age_minutes: Ignored; kept for API compatibility.
 
         Returns:
             True if reindex is needed
         """
-        # No snapshot means needs index
+        del max_age_minutes  # content-only verdict; see docstring
         if not self.snapshot_manager.has_snapshot(project_path):
             return True
-
-        # Check snapshot age (convert minutes to seconds)
-        age = self.snapshot_manager.get_snapshot_age(project_path)
-        if age and age > max_age_minutes * 60:
-            return True
-
-        # Quick check for changes
         return self.change_detector.quick_check(project_path)
 
     def auto_reindex_if_needed(
@@ -1354,33 +1351,33 @@ class IncrementalIndexer:
         project_name: str | None = None,
         max_age_minutes: float = 5,
     ) -> IncrementalIndexResult:
-        """Automatically reindex if the index is stale.
+        """Reindex *project_path* incrementally; a no-op when nothing changed.
+
+        Runs no separate staleness pre-check: ``incremental_index`` detects
+        changes itself, under the project's write lock, and returns a zero
+        result for an unchanged tree. Its callers (the ``search_code``
+        auto-reindex job) already ran ``_is_index_stale``, so a check here
+        only walked and hashed the tree a second time; the walk under the
+        lock still runs, so a racing writer's reindex still makes this call
+        a cheap no-op.
 
         Args:
             project_path: Path to project
             project_name: Optional project name
-            max_age_minutes: Maximum age before auto-reindex (default 5 minutes)
+            max_age_minutes: Ignored; kept for API compatibility.
 
         Returns:
             IncrementalIndexResult with statistics
         """
-        start_time = time.time()
-
-        if self.needs_reindex(project_path, max_age_minutes):
-            logger.info(
-                f"Auto-reindexing {project_path} (index older than {max_age_minutes} minutes)"
-            )
-
-            # NOTE: previously this tore down state.embedders / ModelPoolManager /
-            # self.embedder ("prevent OOM in multi-model mode") before reindexing.
-            # The multi-model regime has been removed — state.embedders is a
-            # single-entry pool by construction (mcp_server/model_pool_manager.py),
-            # so that teardown only ever destroyed and reloaded the one active
-            # model. Worse, it raced concurrent searches: a search mid-flight
-            # (embed_query / reranker inference) could hit the torn-down embedder
-            # and raise "cleaned up" or fall back to degraded scoring. Reindex now
-            # reuses the live self.embedder; no teardown, no race.
-            return self.incremental_index(project_path, project_name)
-        else:
-            logger.debug(f"Index for {project_path} is fresh, skipping reindex")
-            return self._zero_result(start_time, success=True)
+        del max_age_minutes  # content-only; see needs_reindex
+        logger.info(f"Auto-reindexing {project_path} (checking for changes)")
+        # NOTE: previously this tore down state.embedders / ModelPoolManager /
+        # self.embedder ("prevent OOM in multi-model mode") before reindexing.
+        # The multi-model regime has been removed — state.embedders is a
+        # single-entry pool by construction (mcp_server/model_pool_manager.py),
+        # so that teardown only ever destroyed and reloaded the one active
+        # model. Worse, it raced concurrent searches: a search mid-flight
+        # (embed_query / reranker inference) could hit the torn-down embedder
+        # and raise "cleaned up" or fall back to degraded scoring. Reindex now
+        # reuses the live self.embedder; no teardown, no race.
+        return self.incremental_index(project_path, project_name)

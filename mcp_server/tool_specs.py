@@ -268,7 +268,7 @@ get_index_status(job_id=...). Do not restart the server or re-index.""",
                 },
                 "max_age_minutes": {
                     **CONFIG_BACKED["search_code.max_age_minutes"],
-                    "description": "Maximum age of index in minutes before auto-reindex triggers. Omit to use the server's configured value (get_search_config_status.max_index_age_minutes).",
+                    "description": "Deprecated, no effect: auto-reindex runs only when files changed since the last index (a content diff), whatever the index's age. Still accepted for compatibility.",
                 },
                 "output_format": {**OUTPUT_FORMAT_PROPERTY},
                 "ego_graph_enabled": {
@@ -702,7 +702,8 @@ WHEN TO USE:
 
 RETURNS:
 - search_mode, bm25_weight, dense_weight, rrf_k, use_parallel, embedding_model
-- auto_reindex_enabled, max_index_age_minutes
+- auto_reindex_enabled, max_index_age_minutes (deprecated, no effect:
+  auto-reindex runs when files changed, whatever the index's age)
 - bm25_use_stemming, multi_hop_enabled, multi_hop_count, multi_hop_expansion
 - reranker_enabled, reranker_model, reranker_top_k_candidates
 - default_k, max_k""",

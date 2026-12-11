@@ -30,8 +30,8 @@ Find code with natural language query or direct chunk lookup. Use for all initia
 
 **Key options:** `query`, `chunk_id` (direct O(1) lookup), `k` (schema publishes no default, only bounds min 1/max 100; effective default **7** via
 `search_mode.default_k`), `search_mode` ("hybrid"/"semantic"/"bm25"/"auto"), `file_pattern`, `include_dirs`, `exclude_dirs`, `chunk_type` (see below),
-`include_context` (default true), `auto_reindex` (default true), `max_age_minutes` (schema publishes no default; effective default **30** via
-`performance.max_index_age_minutes`), `ego_graph_enabled` (schema publishes no default, server default **on** — **real tri-state gate**: omit to
+`include_context` (default true), `auto_reindex` (default true), `max_age_minutes` (deprecated, no effect: staleness is content-only),
+`ego_graph_enabled` (schema publishes no default, server default **on** — **real tri-state gate**: omit to
 defer to the server default, `true` forces it on and applies the hop overrides, `false` forces it off for that call), `ego_graph_k_hops` (default 2,
 range 1-3), `ego_graph_max_neighbors_per_hop` (default 10, range 1-50), `include_parent` (default false), `include_signatures` (default false —
 attach a signature-only view per result), `output_format` (schema publishes no default, effective default **"ultra"** via `config.output.format`),
