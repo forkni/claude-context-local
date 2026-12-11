@@ -81,7 +81,7 @@ def test_fresh_unchanged_is_current(project):
     assert _is_index_stale(str(project), 30) is False
 
 
-@pytest.mark.parametrize("max_age_minutes", [30, 1, 0])
+@pytest.mark.parametrize("max_age_minutes", [30, 1, 0], ids=["max30m", "max1m", "max0"])
 def test_old_unchanged_snapshot_is_current(project, snapshot_mgr, max_age_minutes):
     """The fix: age alone never makes an unchanged index stale."""
     _index(project)
