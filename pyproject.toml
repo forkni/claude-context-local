@@ -114,7 +114,7 @@ dev = [
     "pip-licenses>=5.5.5",
     "pipdeptree>=4.2.0",  # 4.0.0 replaced the Python engine with a Rust extension (nab-python); --json/-o json output verified schema-identical, safe to float
     "pre-commit>=4.6.2",
-    "pyrefly==1.3.2",  # Core Rule 7: exact pin; pyrefly does not follow semver
+    "pyrefly==1.5.3",  # Core Rule 7: exact pin; pyrefly does not follow semver
     "mutmut>=3.7.0",  # Phase 4.2: mutation testing; run periodically, not per-commit (Linux CI only)
     "cosmic-ray>=8.4",  # Phase 4.2: mutation testing; local cross-platform runner
     "gitpython>=3.2.1",  # Security: transitive via cosmic-ray. Fixes 8 argument-injection CVEs (GHSA-2f96/v396/956x @3.1.51, 3rp5 @3.1.53, fjr4/6p8h/r9mr @3.1.54, 94p4 @3.1.55); CVE-2026-114145 (3.2.1)
