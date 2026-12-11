@@ -336,12 +336,18 @@ def rotating_handler(request, tmp_path):
     """A `_SafeRotatingFileHandler` over a fresh `tmp_path/test.log`, closed on
     teardown. `backupCount` defaults to 1 -- parametrize indirectly for a
     different value, e.g. `@pytest.mark.parametrize("rotating_handler", [5],
-    indirect=True)`."""
+    indirect=True)`.
+
+    The log file starts with a few bytes, not empty: from Python 3.12 the stdlib
+    never rolls over an empty file (gh-116263), so on an empty file the first
+    oversized record would be written without any rollover."""
     from mcp_server.server import _SafeRotatingFileHandler
 
     backup_count = getattr(request, "param", 1)
+    log_file = tmp_path / "test.log"
+    log_file.write_text("seed\n", encoding="utf-8")
     handler = _SafeRotatingFileHandler(
-        str(tmp_path / "test.log"), maxBytes=50, backupCount=backup_count, delay=True
+        str(log_file), maxBytes=50, backupCount=backup_count, delay=True
     )
     handler.setFormatter(logging.Formatter("%(message)s"))
     yield handler
