@@ -195,7 +195,12 @@ def _check_auto_reindex(project_path: str, max_age_minutes: int) -> tuple[bool, 
             project_path, max_age_minutes=max_age_minutes
         )
 
-    reindexed = reindex_result.files_modified > 0 or reindex_result.files_added > 0
+    # A removal-only reindex changes the index too (its chunks are gone).
+    reindexed = (
+        reindex_result.files_modified > 0
+        or reindex_result.files_added > 0
+        or reindex_result.files_removed > 0
+    )
 
     # Bind the local indexer as the cached searcher only if its embedder is still alive.
     # clear_embedders() (called during needs_reindex paths) resets state.searcher=None AND

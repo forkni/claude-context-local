@@ -702,7 +702,8 @@ WHEN TO USE:
 
 RETURNS:
 - search_mode, bm25_weight, dense_weight, rrf_k, use_parallel, embedding_model
-- auto_reindex_enabled, max_index_age_minutes
+- auto_reindex_enabled, max_index_age_minutes (deprecated, no effect:
+  auto-reindex runs when files changed, whatever the index's age)
 - bm25_use_stemming, multi_hop_enabled, multi_hop_count, multi_hop_expansion
 - reranker_enabled, reranker_model, reranker_top_k_candidates
 - default_k, max_k""",

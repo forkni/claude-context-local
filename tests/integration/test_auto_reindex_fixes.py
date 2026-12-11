@@ -347,7 +347,7 @@ class TestUserFilterPreservation:
 
         ii_instance = MagicMock()
         ii_instance.auto_reindex_if_needed.return_value = MagicMock(
-            files_modified=0, files_added=0
+            files_modified=0, files_added=0, files_removed=0
         )
         snap_instance = MagicMock()
         snap_instance.has_snapshot.return_value = True
