@@ -910,8 +910,6 @@ class TestBuildRerankDocumentSignatureHead:
         assert body.startswith("path: pkg/mod.py")
 
     def test_unknown_mode_raises_value_error(self):
-        import pytest
-
         from search.neural_reranker import _build_rerank_document
 
         candidate = SearchResult(chunk_id="a", score=1.0, metadata={})
@@ -974,8 +972,6 @@ class TestTokenIdValidation:
 
     def test_raises_on_multi_token(self):
         """Should raise RuntimeError if neither variant is single-token."""
-        import pytest
-
         from search.neural_reranker import _resolve_single_token_id
 
         mock_tokenizer = MagicMock()
@@ -1167,11 +1163,8 @@ class TestCreateRerankerFactory:
 class TestGenerativeRerankerIntegration:
     """Integration-style tests for GenerativeReranker (no mocks)."""
 
-    @pytest.mark.skipif(
-        not torch.cuda.is_available(), reason="Requires GPU for realistic test"
-    )
     def test_model_loading_flow(self):
-        """Test the lazy loading flow (CPU fallback if no GPU)."""
+        """Test the lazy loading flow on CPU (no GPU needed)."""
         reranker = GenerativeReranker(device="cpu")  # Force CPU for test
         assert not reranker.is_loaded()
 
