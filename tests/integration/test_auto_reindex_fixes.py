@@ -115,16 +115,14 @@ def cleanup_state():
         pass
 
 
-class TestMaxAgeMinutesConfigRespect:
-    """Test that max_age_minutes respects config instead of hardcoded 5."""
+class TestContentOnlyAutoReindex:
+    """Auto-reindex follows file content, never snapshot age (ADR-0058)."""
 
-    def test_uses_config_default_when_not_specified(
+    def test_old_unchanged_index_reindexes_nothing(
         self, temp_project, cleanup_state, tmp_path
     ):
-        """Verify default comes from config, not hardcoded 5."""
+        """An index far older than max_age_minutes, tree unchanged: no work."""
         config = get_search_config()
-
-        # Verify config has a positive value (sensible default from config)
         assert config.performance.max_index_age_minutes > 0
 
         # Create indexer with isolated storage so no writes reach ~/.claude_code_search
@@ -135,27 +133,21 @@ class TestMaxAgeMinutesConfigRespect:
         result = indexer.incremental_index(str(temp_project), "test_project")
         assert result.success
 
-        # Simulate 6 seconds of age (longer than old 5-minute-default bug would
-        # have triggered) but far shorter than the 60-minute config default --
-        # backdating the snapshot mtime avoids a real 6-second sleep.
-        _backdate_snapshot(indexer, str(temp_project), seconds=6)
+        _backdate_snapshot(indexer, str(temp_project), seconds=2 * 60 * 60)
+        assert not indexer.needs_reindex(str(temp_project), max_age_minutes=1)
 
-        # Auto-reindex with config default should NOT trigger
-        # (we're only 6 seconds old, not 60 minutes)
         result = indexer.auto_reindex_if_needed(
-            str(temp_project),
-            "test_project",
-            # Note: max_age_minutes not specified, should use config default
+            str(temp_project), "test_project", max_age_minutes=1
         )
 
-        # Should NOT reindex (not old enough)
+        assert result.success
         assert result.files_added == 0
         assert result.files_modified == 0
 
-    def test_explicit_max_age_minutes_overrides_config(
+    def test_young_changed_index_reindexes_the_change(
         self, temp_project, cleanup_state, tmp_path
     ):
-        """Verify explicit max_age_minutes parameter overrides config."""
+        """A change is picked up however young the index and however large max_age."""
         # Create indexer with isolated storage so no writes reach ~/.claude_code_search
         indexer = IncrementalIndexer(
             snapshot_manager=SnapshotManager(storage_dir=tmp_path / "snapshots"),
@@ -164,20 +156,15 @@ class TestMaxAgeMinutesConfigRespect:
         result = indexer.incremental_index(str(temp_project), "test_project")
         assert result.success
 
-        # Simulate 2 seconds of age via mtime backdating (see
-        # ``_backdate_snapshot``) instead of a real sleep.
-        _backdate_snapshot(indexer, str(temp_project), seconds=2)
+        (temp_project / "example.py").write_text("def changed():\n    return 1\n")
+        assert indexer.needs_reindex(str(temp_project), max_age_minutes=10_000)
 
-        # Auto-reindex with explicit 1 second max age SHOULD trigger
         result = indexer.auto_reindex_if_needed(
-            str(temp_project),
-            "test_project",
-            max_age_minutes=1 / 60,  # 1 second in minutes
+            str(temp_project), "test_project", max_age_minutes=10_000
         )
 
-        # Should reindex (index is >1 second old)
-        # Files won't be re-added (incremental), but operation ran
         assert result.success
+        assert result.files_modified == 1
 
 
 class TestReindexReusesLiveEmbedder:

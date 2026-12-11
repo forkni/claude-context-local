@@ -38,6 +38,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Auto-reindex looks at file content only, not index age** — `search_code` treated an index
+  older than `max_index_age_minutes` (30) as stale without checking any files. The first search
+  after 30 idle minutes then loaded the model and walked the tree three times, only to find no
+  change: 1.1-7.6 s per call in a study of 113 logged searches (6 of the 20 that reindexed).
+  `_is_index_stale` and `IncrementalIndexer.needs_reindex` now read the index as stale exactly
+  when the Merkle diff finds a change, as `get_index_status` already did (ADR-0058).
+  `auto_reindex_if_needed` no longer runs its own pre-check, because `incremental_index` detects
+  changes again under the write lock. A stale search now walks the tree twice instead of three
+  times. `max_index_age_minutes`, `CLAUDE_MAX_INDEX_AGE` and the `max_age_minutes` argument are
+  still accepted, but they have no effect.
+
 - **New indexes are always exact flat search** (`IVF_MIN_VECTORS` defaults to `None`, ADR-0083
   addendum) — on the 63K-vector index, flat matched IVF at p50 (17.1 vs 17.4 ms) and drops the
   2.26 s IVF training from every rebuild. Existing IVF indexes are converted to flat when they

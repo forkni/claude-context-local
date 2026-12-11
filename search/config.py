@@ -673,6 +673,10 @@ class PerformanceConfig:
             reader="mcp_server/tools/search_orchestrator.py",
         ),
     )
+    # Deprecated, no effect: auto-reindex staleness is content-only (a Merkle
+    # diff, ADR-0058). Kept so existing search_config.json files, the
+    # CLAUDE_MAX_INDEX_AGE env var and search_code's max_age_minutes argument
+    # stay accepted.
     max_index_age_minutes: float = field(
         default=30.0,
         metadata=spec(

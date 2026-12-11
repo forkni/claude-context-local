@@ -533,8 +533,8 @@ class TestIncrementalIndexer:
 
         assert indexer.needs_reindex(str(self.project_path)) is True
 
-    def test_needs_reindex_old_snapshot(self):
-        """Test needs_reindex when snapshot is too old."""
+    def test_needs_reindex_old_unchanged_snapshot(self):
+        """An old snapshot of an unchanged tree needs no reindex (content-only)."""
         indexer = IncrementalIndexer(
             indexer=self.mock_indexer,
             embedder=self.mock_embedder,
@@ -544,8 +544,9 @@ class TestIncrementalIndexer:
 
         self.mock_snapshot_manager.has_snapshot.return_value = True
         self.mock_snapshot_manager.get_snapshot_age.return_value = 600  # 10 minutes
+        indexer.change_detector.quick_check = Mock(return_value=False)
 
-        assert indexer.needs_reindex(str(self.project_path), max_age_minutes=5) is True
+        assert indexer.needs_reindex(str(self.project_path), max_age_minutes=5) is False
 
     def test_needs_reindex_fresh_snapshot(self):
         """Test needs_reindex when snapshot is fresh but has changes."""
@@ -577,8 +578,14 @@ class TestIncrementalIndexer:
 
         assert indexer.needs_reindex(str(self.project_path), max_age_minutes=5) is False
 
-    def test_auto_reindex_if_needed_reindex_required(self):
-        """Test auto-reindex when reindexing is needed."""
+    def test_auto_reindex_if_needed_runs_incremental_index(self):
+        """auto_reindex_if_needed goes straight to incremental_index.
+
+        Callers reach it only after ``_is_index_stale`` found a change, and
+        incremental_index re-detects changes under the write lock (a racing
+        writer's reindex makes it a no-op), so a pre-check here would only
+        walk the tree a second time.
+        """
         indexer = IncrementalIndexer(
             indexer=self.mock_indexer,
             embedder=self.mock_embedder,
@@ -586,8 +593,8 @@ class TestIncrementalIndexer:
             snapshot_manager=self.mock_snapshot_manager,
         )
 
-        # Mock needs reindex
         indexer.needs_reindex = Mock(return_value=True)
+        indexer.change_detector.quick_check = Mock(return_value=True)
 
         # Mock successful incremental index
         mock_result = IncrementalIndexResult(
@@ -603,14 +610,14 @@ class TestIncrementalIndexer:
 
         result = indexer.auto_reindex_if_needed(str(self.project_path))
 
-        # result's object identity is only reachable via incremental_index's
-        # return value, so that call is already proven by the outcome check
-        # below -- only the predicate's cardinality needs a direct assertion.
         assert result == mock_result
-        indexer.needs_reindex.assert_called_once_with(str(self.project_path), 5)
+        indexer.incremental_index.assert_called_once_with(str(self.project_path), None)
+        # No duplicate tree walk before the one under the write lock.
+        indexer.needs_reindex.assert_not_called()
+        indexer.change_detector.quick_check.assert_not_called()
 
-    def test_auto_reindex_if_needed_no_reindex(self):
-        """Test auto-reindex when no reindexing is needed."""
+    def test_auto_reindex_if_needed_unchanged_tree_is_noop(self):
+        """With nothing changed, the result is the zero result of incremental_index."""
         indexer = IncrementalIndexer(
             indexer=self.mock_indexer,
             embedder=self.mock_embedder,
@@ -618,15 +625,22 @@ class TestIncrementalIndexer:
             snapshot_manager=self.mock_snapshot_manager,
         )
 
-        # Mock no reindex needed
-        indexer.needs_reindex = Mock(return_value=False)
+        zero = IncrementalIndexResult(
+            files_added=0,
+            files_removed=0,
+            files_modified=0,
+            chunks_added=0,
+            chunks_removed=0,
+            time_taken=0.0,
+            success=True,
+        )
+        indexer.incremental_index = Mock(return_value=zero)
 
         result = indexer.auto_reindex_if_needed(str(self.project_path))
 
         assert result.success is True
         assert result.files_added == 0
         assert result.chunks_added == 0
-        indexer.needs_reindex.assert_called_once_with(str(self.project_path), 5)
 
     def test_force_full_reindex(self):
         """Test force full reindex functionality."""

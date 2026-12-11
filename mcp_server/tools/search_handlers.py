@@ -42,41 +42,41 @@ logger = logging.getLogger(__name__)
 
 
 def _is_index_stale(project_path: str, max_age_minutes: float) -> bool:
-    """Lock-free staleness pre-check: snapshot age + quick merkle diff.
+    """Lock-free staleness pre-check: a Merkle root-hash diff, content only.
 
-    Mirrors the freshness gate ``IncrementalIndexer.needs_reindex()`` applies
-    internally, but needs no embedder or HybridSearcher — safe to call before
-    acquiring the project's reindex write lock (``search_orchestrator._execute``)
-    so a steady stream of fresh-index searches never contends for that lock.
+    Needs no embedder or HybridSearcher — safe to call before acquiring the
+    project's reindex write lock (``search_orchestrator._execute``) so a
+    steady stream of fresh-index searches never contends for that lock.
 
-    Age-gated: an index older than ``max_age_minutes`` counts as stale even
-    with zero content changes. Callers needing a content-only verdict (does
-    the index match the tree, regardless of age) should use
-    ``mcp_server.index_freshness.compute_index_freshness`` instead.
+    Content-only, like ``compute_index_freshness`` (ADR-0058): the index is
+    stale exactly when the working tree differs from the snapshot. Snapshot
+    age is not consulted. An age gate added no staleness signal (the Merkle
+    root covers every tracked file: content hash for code, size+mtime for
+    the rest) and sent every first search after ``max_age_minutes`` idle
+    minutes down the full auto-reindex path to find no change: 1-8 s per
+    call in the 2026-12-10 server-log study.
 
     Args:
         project_path: Path to the project
-        max_age_minutes: Maximum age of index before it's considered stale
+        max_age_minutes: Ignored; kept so the ``search_code`` argument and the
+            ``max_index_age_minutes`` setting stay accepted.
 
     Returns:
-        True if the index needs reindexing, False if confirmed fresh.
+        True if the index needs reindexing (or no snapshot exists), False if
+        it matches the working tree.
     """
     from mcp_server.index_freshness import build_change_detector
 
+    del max_age_minutes  # content-only verdict; see docstring
     change_detector, snapshot_mgr = build_change_detector(project_path)
 
-    if snapshot_mgr.has_snapshot(project_path):
-        age = snapshot_mgr.get_snapshot_age(project_path)
-        if (
-            age is not None
-            and age <= max_age_minutes * 60
-            and not change_detector.quick_check(project_path)
-        ):
-            logger.debug(
-                f"[AUTO_REINDEX] Index for {project_path} is fresh (age: {age:.1f}s, "
-                f"max: {max_age_minutes * 60}s), skipping reindex"
-            )
-            return False
+    if snapshot_mgr.has_snapshot(project_path) and not change_detector.quick_check(
+        project_path
+    ):
+        logger.debug(
+            f"[AUTO_REINDEX] Index for {project_path} matches the tree, skipping reindex"
+        )
+        return False
 
     return True
 
@@ -87,13 +87,14 @@ def _check_auto_reindex(project_path: str, max_age_minutes: int) -> tuple[bool, 
     Callers reach this only after ``_is_index_stale`` returned True (see
     ``search_orchestrator._execute``), and only while holding the project's
     reindex write lock — so this always proceeds straight to the heavy path.
-    ``IncrementalIndexer.auto_reindex_if_needed`` re-checks staleness internally
-    (via ``needs_reindex``), so a racing writer that already reindexed while this
-    call waited for the lock makes this a fast no-op rather than a double reindex.
+    ``IncrementalIndexer.auto_reindex_if_needed`` detects changes again under
+    the index write lock (inside ``incremental_index``), so a racing writer that
+    already reindexed while this call waited for the lock makes this a fast
+    no-op rather than a double reindex.
 
     Args:
         project_path: Path to the project
-        max_age_minutes: Maximum age of index before reindex
+        max_age_minutes: Forwarded; ignored since staleness is content-only
 
     Returns:
         Tuple of (reindexed: bool, None)

@@ -268,7 +268,7 @@ get_index_status(job_id=...). Do not restart the server or re-index.""",
                 },
                 "max_age_minutes": {
                     **CONFIG_BACKED["search_code.max_age_minutes"],
-                    "description": "Maximum age of index in minutes before auto-reindex triggers. Omit to use the server's configured value (get_search_config_status.max_index_age_minutes).",
+                    "description": "Deprecated, no effect: auto-reindex runs only when files changed since the last index (a content diff), whatever the index's age. Still accepted for compatibility.",
                 },
                 "output_format": {**OUTPUT_FORMAT_PROPERTY},
                 "ego_graph_enabled": {
