@@ -877,6 +877,13 @@ filterwarnings = [
     "ignore::DeprecationWarning:transformers.*",
     "ignore::DeprecationWarning:huggingface_hub.*",
     "ignore:.*builtin type.*:DeprecationWarning",
+    # torch cu130 wheels on a Windows host with no NVIDIA driver (the GitHub
+    # windows-2025 runner of nightly.yml) warn once per process from the
+    # first torch.cuda.is_available() call. test_generative_reranker.py makes
+    # that call in a class-level skipif, so "error" turned it into a
+    # collection error (Monthly deep CI, 2026-12-01). Exact message only:
+    # other CUDA init warnings still fail.
+    "ignore:cudaGetDeviceCount\\(\\) returned cudaErrorNotSupported:UserWarning",
 ]
 
 # ---------------------------------------------------------------------------

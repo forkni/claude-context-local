@@ -25,6 +25,17 @@ FIXTURES_ROOT = Path(__file__).resolve().parents[3] / "fixtures"
 BASIC = "tracer_pkg/basic.py"
 TRICKY = "tracer_pkg/tricky.py"
 
+# PEP 709 (Python 3.12) inlines list comprehensions: there is no <listcomp>
+# frame, so leaf() is called directly from comprehension().
+_COMPREHENSION_EDGES: tuple[tuple[str, str, int], ...] = (
+    (("comprehension", "leaf", 0),)
+    if sys.version_info >= (3, 12)
+    else (
+        ("comprehension", "comprehension.<locals>.<listcomp>", 0),
+        ("comprehension.<locals>.<listcomp>", "leaf", 0),
+    )
+)
+
 
 @contextmanager
 def traced(**kwargs) -> Iterator[TraceCollector]:
@@ -109,8 +120,7 @@ def test_basic_edges_exact_set() -> None:
         ("instantiate", "Widget.method", 0),
         ("Widget.method", "leaf", 0),
         ("recurse", "recurse", 0),
-        ("comprehension", "comprehension.<locals>.<listcomp>", 0),
-        ("comprehension.<locals>.<listcomp>", "leaf", 0),
+        *_COMPREHENSION_EDGES,
         ("closure_user", "closure_user.<locals>.inner", 0),
         ("closure_user.<locals>.inner", "leaf", 0),
         # sorted() is C: the lambda's f_back is sort_with_key itself.
