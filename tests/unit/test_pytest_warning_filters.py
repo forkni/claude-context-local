@@ -21,20 +21,25 @@ NOT_SUPPORTED_MSG = (
 )
 
 
-def _warn_under_project_filters(message: str) -> None:
-    """Emit a UserWarning with only the project's ini filters active."""
+def _warn_under_project_filters(message: str) -> list[warnings.WarningMessage]:
+    """Emit a UserWarning with only the project's ini filters active.
+
+    Returns the warnings that were recorded (an "ignore" leaves none); an
+    "error" filter raises the warning instead.
+    """
     with open(PYPROJECT, "rb") as fh:
         filters = tomllib.load(fh)["tool"]["pytest"]["ini_options"]["filterwarnings"]
-    with warnings.catch_warnings():
+    with warnings.catch_warnings(record=True) as caught:
         warnings.resetwarnings()
         # pytest applies ini filters top to bottom, each one prepended.
         for entry in filters:
             warnings.filterwarnings(*parse_warning_filter(entry, escape=False))
         warnings.warn(UserWarning(message), stacklevel=1)
+    return caught
 
 
 def test_cpu_only_cuda_warning_is_ignored() -> None:
-    _warn_under_project_filters(NOT_SUPPORTED_MSG)
+    assert _warn_under_project_filters(NOT_SUPPORTED_MSG) == []
 
 
 @pytest.mark.parametrize(
@@ -44,6 +49,7 @@ def test_cpu_only_cuda_warning_is_ignored() -> None:
         "cudaGetDeviceCount() returned cudaErrorInsufficientDriver",
         "CUDA initialization: Unexpected error from cudaGetDeviceCount()",
     ],
+    ids=["no-device", "insufficient-driver", "cuda-init"],
 )
 def test_other_cuda_warnings_still_fail(message: str) -> None:
     with pytest.raises(UserWarning):
