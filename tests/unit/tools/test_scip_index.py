@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -584,8 +585,15 @@ def test_default_runner_measures_the_child_peak_ram(tmp_path: Path) -> None:
 def _skip_cli(
     workspace: Path, tmp_path: Path, monkeypatch, status: str | None
 ) -> list[list[str]]:
-    """Point main() at a fake table status; return the rust-analyzer commands run."""
+    """Point main() at a fake table status; return the rust-analyzer commands run.
+
+    The previous run's manifest names the same build ("ra 1") as ``_version``.
+    """
     out = tmp_path / "scip"
+    out.mkdir()
+    (out / scip_index.MANIFEST_NAME).write_text(
+        json.dumps({"rust_analyzer": "ra 1"}), encoding="utf-8"
+    )
     runs: list[list[str]] = []
 
     def fake(cmd: list[str], env: dict[str, str], **_: object) -> int:
@@ -646,6 +654,94 @@ def test_cli_force_runs_a_current_table_with_the_knobs(
     assert scip_index.main(argv) == 0
     (cmd,) = runs
     assert cmd[cmd.index("--num-threads") + 1] == str(os.cpu_count())
+
+
+def test_cli_runs_a_current_table_when_rust_analyzer_changed(
+    workspace: Path, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Same files, new rust-analyzer build: the old table is not current for it."""
+    runs = _skip_cli(workspace, tmp_path, monkeypatch, _CURRENT)
+    monkeypatch.setattr(scip_index, "_version", lambda ra: "ra 2")
+    assert scip_index.main(["--path", str(workspace)]) == 0
+    assert len(runs) == 1
+    assert "rust-analyzer changed (ra 1 -> ra 2)" in capsys.readouterr().out
+    manifest = json.loads(
+        (tmp_path / "scip" / scip_index.MANIFEST_NAME).read_text(encoding="utf-8")
+    )
+    assert manifest["rust_analyzer"] == "ra 2"
+
+
+def test_table_status_failure_does_not_stop_the_run(
+    workspace: Path, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    import scripts.project_status
+
+    def broken(*args: object) -> str:
+        raise KeyError("children")
+
+    monkeypatch.setattr(scripts.project_status, "scip_text", broken)
+    assert scip_index._table_status(workspace, tmp_path / "scip") is None
+    assert "[WARN] Could not check the SCIP table" in capsys.readouterr().out
+
+
+def test_table_status_reads_the_real_table(
+    workspace: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """No fakes between main() and scip_status: a fresh table is skipped."""
+    import mcp_server.storage_manager
+
+    storage = tmp_path / "storage"
+    out = storage / "projects" / "ws_0123abcd_model_8d" / scip_index.SCIP_DIRNAME
+    make_scip_index(workspace, out, "ra", runner=_index_runner, version="ra 1")
+
+    def must_not_run(*args: object, **kwargs: object) -> int:
+        raise AssertionError("rust-analyzer ran for a current table")
+
+    monkeypatch.setattr(mcp_server.storage_manager, "get_storage_dir", lambda: storage)
+    monkeypatch.setattr(scip_index, "find_rust_analyzer", lambda explicit=None: "ra")
+    monkeypatch.setattr(scip_index, "_storage_scip_dir", lambda project: out)
+    monkeypatch.setattr(scip_index, "_version", lambda ra: "ra 1")
+    monkeypatch.setattr(scip_index, "_default_runner", must_not_run)
+    assert scip_index._table_status(workspace, out).startswith("CURRENT")
+    assert scip_index.main(["--path", str(workspace)]) == scip_index.EXIT_SKIPPED
+
+
+def test_default_runner_without_a_process_reading_leaves_no_peak(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import psutil
+
+    def gone(pid: int) -> object:
+        raise psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(psutil, "Process", gone)
+    stats: dict[str, int] = {}
+    code = scip_index._default_runner(
+        [sys.executable, "-c", "pass"],
+        dict(os.environ),
+        log_path=tmp_path / scip_index.LOG_NAME,
+        stats=stats,
+    )
+    assert code == 0
+    assert "peak_rss_bytes" not in stats
+
+
+def test_default_runner_returns_soon_after_the_child_exits(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The exit is seen at once, not at the next POLL_SECS tick.
+
+    With a 30 s poll, a sleep-based loop would take at least 30 s here.
+    """
+    monkeypatch.setattr(scip_index, "POLL_SECS", 30.0)
+    started = time.perf_counter()
+    code = scip_index._default_runner(
+        [sys.executable, "-c", "pass"],
+        dict(os.environ),
+        log_path=tmp_path / scip_index.LOG_NAME,
+    )
+    assert code == 0
+    assert time.perf_counter() - started < 15
 
 
 @pytest.mark.parametrize("bad", ["0", "-2", "many"])

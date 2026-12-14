@@ -11,8 +11,10 @@ not needed (`scip_index.py` now skips a CURRENT table, exit 3).
 - Project: ripgrep 16.0.0 (`669cb4c7`), 105 `.rs` files, at `D:/bench/ripgrep`.
 - `tools/scip_bench.py --runs 10`, one unrecorded warm-up run, a shared target dir,
   arms run in turn (A, B, C, ... each round).
-- Times are rust-analyzer's own ("Generating SCIP finished"). The bench's wall time is
-  quantized to the 0.5 s poll interval of the runner, so it is not used here.
+- Times are rust-analyzer's own ("Generating SCIP finished"). In this run the bench's
+  wall time was quantized to the 0.5 s poll interval of the runner, so it is not used
+  here. The runner now waits on the process instead of sleeping, so later runs record
+  wall time to about 0.3 s above rust-analyzer's own.
 
 ## Results (10 runs per arm)
 

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import re
 import statistics
 import sys
 import time
@@ -44,6 +45,9 @@ from tools.scip_index import (  # noqa: E402 - after the sys.path insert
 
 
 _KEYS = ("num_threads", "lru_cap", "ra")
+_LABEL = re.compile(r"[A-Za-z0-9._-]+")
+# Split "a=1,b=2" only before a known key, so "ra=D:/x,y/ra.exe" stays whole.
+_SPEC_SPLIT = re.compile(r",(?=(?:" + "|".join(_KEYS) + r")=)")
 FIELDS = (
     "arm",
     "run",
@@ -63,16 +67,24 @@ class Arm:
     num_threads: int | None = None
     lru_cap: int | None = None
     ra: str | None = None
+    # The executable the arm runs: ``ra``, else the default. Not shown in the
+    # summary, so only arms that set their own ``ra`` print one.
+    exe: str = field(default="", compare=False)
     rows: list[dict] = field(default_factory=list)
 
 
 def parse_arm(text: str) -> Arm:
-    """``label`` or ``label:key=value,...`` -> :class:`Arm`; ValueError on a bad key."""
+    """``label`` or ``label:key=value,...`` -> :class:`Arm`; ValueError on a bad key.
+
+    The label names the arm's output folder, so it must be a plain name. The
+    spec splits only on a ``,`` that starts a known key, so an ``ra`` path may
+    hold a comma.
+    """
     label, _, spec = text.partition(":")
-    if not label:
-        raise ValueError(f"arm {text!r} has no label")
+    if not _LABEL.fullmatch(label) or label in (".", ".."):
+        raise ValueError(f"arm {text!r}: the label must be letters, digits, . _ -")
     arm = Arm(label)
-    for part in filter(None, spec.split(",")):
+    for part in filter(None, _SPEC_SPLIT.split(spec)):
         key, sep, value = part.partition("=")
         if not sep or key not in _KEYS:
             raise ValueError(f"arm {text!r}: {part!r} is not one of {_KEYS} = value")
@@ -144,10 +156,11 @@ def main(argv: list[str] | None = None) -> int:
     default_ra = find_rust_analyzer(args.rust_analyzer)
     arms: list[Arm] = args.arm or [Arm("base")]
     for arm in arms:
-        arm.ra = arm.ra or default_ra
-        if arm.ra is None or find_rust_analyzer(arm.ra) is None:
-            print(f"[ERROR] arm {arm.label}: no rust-analyzer ({arm.ra})")
+        exe = arm.ra or default_ra
+        if exe is None or find_rust_analyzer(exe) is None:
+            print(f"[ERROR] arm {arm.label}: no rust-analyzer ({exe})")
             return 2
+        arm.exe = exe
     repo = Path(__file__).resolve().parent.parent
     out = (
         Path(args.out)
@@ -158,11 +171,11 @@ def main(argv: list[str] | None = None) -> int:
     target = out / "target"
 
     for arm in arms:
-        print(f"[INFO] arm {arm.label}: {_version(arm.ra or '')} ({arm.ra})")
+        print(f"[INFO] arm {arm.label}: {_version(arm.exe)} ({arm.exe})")
     if not args.no_warmup:
         print("[INFO] Warm-up run (not recorded): builds the shared target dir")
         make_scip_index(
-            project, out / "warmup", arms[0].ra or "", target_dir=target, decode=False
+            project, out / "warmup", arms[0].exe, target_dir=target, decode=False
         )
 
     csv_path = out / "runs.csv"
@@ -175,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
                 manifest = make_scip_index(
                     project,
                     out / arm.label,
-                    arm.ra or "",
+                    arm.exe,
                     target_dir=target,
                     num_threads=arm.num_threads,
                     lru_cap=arm.lru_cap,

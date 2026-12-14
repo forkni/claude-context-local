@@ -27,6 +27,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import json
 import math
@@ -166,11 +167,12 @@ def _default_runner(
         if stats is not None:
             import psutil
 
-            stats["peak_rss_bytes"] = 0
             try:
                 watched = psutil.Process(proc.pid)
-            except psutil.NoSuchProcess:
-                watched = None
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                watched = None  # no reading: the manifest gets null, not 0
+            else:
+                stats["peak_rss_bytes"] = 0
         try:
             with Progress(
                 *columns,
@@ -195,7 +197,10 @@ def _default_runner(
                         completed=min(elapsed, ceiling) if ceiling else None,
                         timing=_timing(elapsed, estimate_secs),
                     )
-                    time.sleep(POLL_SECS)
+                    # wait(), not sleep(): it returns as soon as rust-analyzer
+                    # exits, so the measured time is not rounded up to a poll.
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        proc.wait(timeout=POLL_SECS)
                 elapsed = time.perf_counter() - started
                 if total is None:
                     # End the pulse: a full green bar on success, empty on failure.
@@ -486,10 +491,26 @@ def _table_status(project: Path, out_dir: Path) -> str | None:
     the ``.rs`` files the search index holds count, so a worktree or an
     excluded folder never makes the table stale. None when it cannot be read.
     """
-    from mcp_server.storage_manager import get_storage_dir
-    from scripts import project_status
+    try:
+        from mcp_server.storage_manager import get_storage_dir
+        from scripts import project_status
 
-    return project_status.scip_text(get_storage_dir(), str(project), [out_dir.parent])
+        return project_status.scip_text(
+            get_storage_dir(), str(project), [out_dir.parent]
+        )
+    except Exception as exc:  # noqa: BLE001 - an optional check must not stop the run
+        print(f"[WARN] Could not check the SCIP table ({exc!r}); running anyway.")
+        return None
+
+
+def _manifest_version(out_dir: Path) -> str | None:
+    """The ``rust_analyzer`` version text the last run recorded; None if unknown."""
+    try:
+        manifest = json.loads((out_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    version = manifest.get("rust_analyzer") if isinstance(manifest, dict) else None
+    return version if isinstance(version, str) else None
 
 
 def _thread_count(text: str) -> int:
@@ -570,18 +591,28 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     target_dir = Path(args.target_dir) if args.target_dir else out_dir / "target"
 
+    version = _version(rust_analyzer)
     if not args.force:
         status = _table_status(project, out_dir)
+        previous = _manifest_version(out_dir)
         if status is not None and status.startswith("CURRENT"):
-            print(f"[INFO] Project: {project}")
-            print(f"[INFO] SCIP: {status}")
-            print(
-                "[OK] Skipped rust-analyzer: no indexed .rs file changed since the "
-                "last run. Use --force to run it anyway."
-            )
-            # The table is newer than the search index: a full index pass still
-            # has to read it, so the launcher must go on (exit 0).
-            return 0 if status.endswith(REINDEX_HINT) else EXIT_SKIPPED
+            if previous != version:
+                # A different rust-analyzer build can index differently: the
+                # table is not current for it, whatever the file hashes say.
+                print(
+                    f"[INFO] rust-analyzer changed ({previous or 'unknown'} -> "
+                    f"{version}): making a new SCIP index."
+                )
+            else:
+                print(f"[INFO] Project: {project}")
+                print(f"[INFO] SCIP: {status}")
+                print(
+                    "[OK] Skipped rust-analyzer: no indexed .rs file changed since "
+                    "the last run. Use --force to run it anyway."
+                )
+                # The table is newer than the search index: a full index pass
+                # still has to read it, so the launcher must go on (exit 0).
+                return 0 if status.endswith(REINDEX_HINT) else EXIT_SKIPPED
 
     print(f"[INFO] Project: {project}")
     print(f"[INFO] rust-analyzer: {rust_analyzer}")
@@ -605,6 +636,7 @@ def main(argv: list[str] | None = None) -> int:
             rust_analyzer,
             target_dir=target_dir,
             estimate_secs=last[0] if last is not None else None,
+            version=version,
             num_threads=args.num_threads,
             lru_cap=args.lru_cap,
         )

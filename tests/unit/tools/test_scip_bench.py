@@ -18,7 +18,15 @@ def test_parse_arm_reads_label_and_settings() -> None:
     assert parse_arm("base") == Arm("base")
 
 
-@pytest.mark.parametrize("bad", ["", ":num_threads=2", "x:threads=2", "x:lru_cap"])
+def test_parse_arm_keeps_a_comma_inside_the_ra_path() -> None:
+    arm = parse_arm("rc:ra=D:/tools/ra,v2/rust-analyzer.exe,num_threads=8")
+    assert (arm.ra, arm.num_threads) == ("D:/tools/ra,v2/rust-analyzer.exe", 8)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["", ":num_threads=2", "x:threads=2", "x:lru_cap", "..", "../out", "a/b", "a b"],
+)
 def test_parse_arm_refuses_bad_specs(bad: str) -> None:
     with pytest.raises(ValueError):
         parse_arm(bad)
@@ -44,5 +52,8 @@ def test_summarize_flags_an_arm_whose_output_differs() -> None:
         "| base | defaults | 10.0 / 11.0 / 1.0 | 10.0 | 2.00 | 5 / 10 | yes |"
     )
     assert fast_line.startswith("| fast | num_threads=24 | 8.0 / 8.0 / 0.0 |")
+    # The resolved executable (exe) is not a setting: only an arm's own ra shows.
+    fast.exe = "C:/default/rust-analyzer.exe"
+    assert "default" not in summarize([base, fast])[3]
     assert fast_line.endswith("| yes |")
     assert lossy_line.endswith("| 5 / 9 | NO |")
