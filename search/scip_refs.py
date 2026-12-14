@@ -13,10 +13,17 @@ Table layout (function and method symbols only; ``local`` symbols dropped)::
                                        outside the indexed documents (external)
     refs(file, line, name, symbol_id)  every non-definition occurrence
 
-A symbol string can have several definitions: rust-analyzer names items in
-different targets of one package alike (each ``tests/*.rs`` file is its own
-crate, so two tests' ``fn helper`` share ``<pkg> helper().``). The table keeps
-them all and the graph build picks the caller's own file or declines.
+A symbol string can have several definitions: rust-analyzer before 2026-10
+named items in different targets of one package alike (each ``tests/*.rs`` file
+is its own crate, so two tests' ``fn helper`` share ``<pkg> helper().``). The
+table keeps them all and the graph build picks the caller's own file or declines.
+
+Later builds (rust-analyzer PR #23173) put the cargo target into each symbol
+(``lib/``, ``test/<name>/``, ...), but still write each file once, in one
+target. A module that several targets include (``mod common;`` in
+``tests/*.rs``) is defined under the first target only, and the other targets
+refer to a symbol with no definition. :func:`_share_definitions` gives such a
+symbol the definitions of the same path under the package's other targets.
 
 Paths are project-relative with ``/``; lines are 1-based. SCIP has no call role,
 so a reference is joined to a tree-sitter call site by caller file, line and
@@ -44,6 +51,16 @@ SKIP_DIRS = frozenset({"target", ".git", "node_modules", ".venv"})
 
 _DEFINITION_ROLE = 0x1
 _NAME_TAIL = re.compile(r"[A-Za-z0-9_$+\-]+\Z")
+# "rust-analyzer cargo <package> <version> " + the cargo target descriptor
+# (rust-analyzer TargetKind::as_cargo_target; bin, test, bench and example
+# also name the target) + the rest of the path.
+_TARGET = re.compile(
+    rb"(rust-analyzer cargo \S+ \S+ )"
+    rb"((?:lib|proc-macro|custom-build)/"
+    rb"|(?:bin|test|bench|example)/(?:`(?:[^`]|``)+`|[A-Za-z0-9_\-]+)/)"
+    rb"(.+)\Z",
+    re.DOTALL,
+)
 # The whole text of a linked worktree's ``.git`` file, with ``/`` separators.
 # A path through ``/modules/`` is a submodule, also one stored at ``worktrees/x``.
 _WORKTREE_GITDIR = re.compile(r"gitdir:(?!.*/modules/).*/worktrees/[^/]+/?\Z")
@@ -200,8 +217,10 @@ def write_refs_table(index_path: Path, out_path: Path) -> dict[str, int]:
     Written to ``<out_path>.tmp`` and renamed, so a failed run keeps the old table.
 
     Returns:
-        ``{"symbols": n, "external": n, "multi_def": n, "refs": n}``; ``multi_def``
-        counts symbols with more than one definition.
+        ``{"symbols": n, "external": n, "multi_def": n, "shared_def": n, "refs": n}``;
+        ``multi_def`` counts symbols with more than one definition, ``shared_def``
+        the symbols that took their definitions from another target
+        (:func:`_share_definitions`).
     """
     tmp = out_path.with_name(out_path.name + ".tmp")
     try:
@@ -233,6 +252,7 @@ def _write_refs_table(data: bytes, tmp: Path) -> dict[str, int]:
             definitions.setdefault(symbol_id, set()).add((path, line))
         else:
             refs.append((path, line, symbol_id))
+    shared = _share_definitions(ids, definitions)
 
     tmp.unlink(missing_ok=True)
     con = sqlite3.connect(tmp)
@@ -269,8 +289,45 @@ def _write_refs_table(data: bytes, tmp: Path) -> dict[str, int]:
         "symbols": len(ids),
         "external": sum(1 for sid in names if sid not in definitions),
         "multi_def": sum(1 for places in definitions.values() if len(places) > 1),
+        "shared_def": shared,
         "refs": len(refs),
     }
+
+
+def _share_definitions(
+    ids: dict[bytes, int], definitions: dict[int, set[tuple[str, int]]]
+) -> int:
+    """Give a target's undefined symbol the definitions of its other targets.
+
+    Only a symbol with no definition of its own takes part, and only the
+    definitions of the same package, version and path under a different target.
+    Two targets that each define the path (``lib/S`` and ``bin/app/S``) are
+    two items and stay apart. Symbols without a target descriptor (rust-analyzer
+    before PR #23173) never match. Returns the number of symbols changed.
+    """
+    defined: dict[bytes, list[tuple[bytes, int]]] = {}
+    undefined: list[tuple[bytes, bytes, int]] = []
+    for symbol, symbol_id in ids.items():
+        match = _TARGET.match(symbol)
+        if match is None:
+            continue
+        key = match.group(1) + match.group(3)
+        if symbol_id in definitions:
+            defined.setdefault(key, []).append((match.group(2), symbol_id))
+        else:
+            undefined.append((key, match.group(2), symbol_id))
+    shared = 0
+    for key, target, symbol_id in undefined:
+        places = {
+            place
+            for other_target, other_id in defined.get(key, ())
+            if other_target != target
+            for place in definitions[other_id]
+        }
+        if places:
+            definitions[symbol_id] = places
+            shared += 1
+    return shared
 
 
 class ScipRefs:

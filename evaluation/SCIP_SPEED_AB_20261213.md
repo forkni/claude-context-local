@@ -72,6 +72,33 @@ the definition carries the prefix of one other target only. Most are in
 So "the symbol format change does not change edges" is true for ripgrep and false for
 hyprzero. The weekly table was not installed, and no full index pass was run.
 
+### Diagnosis and digest fix
+
+Cause: rust-analyzer PR #23173 (`f074879df4`, 2026-10-16) puts the cargo target into each
+symbol, but `cli/scip.rs` still writes each file once, in one crate. A module that several
+targets include is defined under the first target only. A 3 s repro (a package with
+`tests/a.rs`, `tests/b.rs` and `tests/common/mod.rs`) loses `b`'s call with the weekly
+build and keeps both with rustup 1.100.0. After renaming `a.rs` to `z.rs`, `z` loses its
+call. rust-analyzer has no flag that turns the target prefix off.
+
+Fix in the digest (`search/scip_refs.py`, `_share_definitions`): a symbol with no
+definition takes the definitions of the same package, version and path under another
+target. Symbols that have a definition are not changed. New manifest count: `shared_def`.
+
+hyprzero weekly index, digested again with the fix (253 `shared_def` symbols), against
+`base`:
+
+| Change | Sites |
+|---|---|
+| `dup_def` to resolved (gain) | 2,107 |
+| resolved to external (loss) | 2 |
+| external to resolved | 4 |
+
+The 6 remaining sites are one file that `#[path]` mounts twice in the same lib target
+(`rudiment-runtime/tests/channel_clips/fixture.rs`). Each build keeps one mount: base
+loses 3 sites, the weekly build 2. This case was there before the target change and is
+not fixed here.
+
 ### The slow run
 
 `base` took 1017.6 s, near the 1086.9 s of the run earlier that day, so that run was not a
@@ -86,6 +113,4 @@ is not known.
 
 - Whether rustup 1.100.0 with `--num-threads 28` gets the speed with an unchanged call
   graph.
-- Whether the digest can map the weekly build's per-target symbols back to the shared
-  definition (strip the target prefix when a symbol has no definition).
 - What rust-analyzer 1.100.0 does in the time after "Generating SCIP finished".

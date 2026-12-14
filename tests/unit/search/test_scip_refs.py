@@ -147,7 +147,13 @@ def test_iter_occurrences_reads_paths_lines_and_roles() -> None:
 
 def test_table_holds_function_symbols_and_refs(scip_dir: Path) -> None:
     stats = write_refs_table(scip_dir / "index.scip", scip_dir / REFS_NAME)
-    assert stats == {"symbols": 4, "external": 1, "multi_def": 1, "refs": 4}
+    assert stats == {
+        "symbols": 4,
+        "external": 1,
+        "multi_def": 1,
+        "shared_def": 0,
+        "refs": 4,
+    }
     con = sqlite3.connect(scip_dir / REFS_NAME)
     try:
         names = dict(con.execute("SELECT symbol, name FROM symbols"))
@@ -213,6 +219,56 @@ def test_hash_matches_sha256(tmp_path: Path) -> None:
     assert hash_rust_files(tmp_path) == {
         "a.rs": hashlib.sha256(b"fn a() {}\n").hexdigest()
     }
+
+
+def _per_target_index_bytes() -> bytes:
+    """rust-analyzer with per-target symbols (PR #23173, 2026-10-16).
+
+    ``tests/common/mod.rs`` is a module of two test targets, ``a`` and ``b``, but
+    rust-analyzer writes each file once, so its definition carries only the
+    ``test/a/`` prefix and ``tests/b.rs`` refers to a ``test/b/`` symbol with no
+    definition.
+    """
+    common = _document(
+        "tests\\common\\mod.rs", [_occurrence(0, PKG + "test/a/common/helper().", 1)]
+    )
+    a = _document("tests/a.rs", [_occurrence(2, PKG + "test/a/common/helper().")])
+    b = _document(
+        "tests/b.rs",
+        [
+            _occurrence(2, PKG + "test/b/common/helper()."),
+            # Defined nowhere under any target: stays external.
+            _occurrence(3, PKG + "test/b/common/gone()."),
+            _occurrence(4, PKG + "bin/app/run()."),
+        ],
+    )
+    # The same path in two targets, both defined: two items, never merged.
+    lib = _document("src/lib.rs", [_occurrence(0, PKG + "lib/run().", 1)])
+    main = _document("src/main.rs", [_occurrence(0, PKG + "bin/app/run().", 1)])
+    return b"".join(_field(2, doc) for doc in (common, a, b, lib, main))
+
+
+def test_shared_module_definition_reaches_every_target(tmp_path: Path) -> None:
+    index = tmp_path / "index.scip"
+    index.write_bytes(_per_target_index_bytes())
+    stats = write_refs_table(index, tmp_path / REFS_NAME)
+    con = sqlite3.connect(tmp_path / REFS_NAME)
+    try:
+        rows = con.execute(
+            "SELECT r.file, r.line, d.file, d.line FROM refs r "
+            "LEFT JOIN defs d ON d.symbol_id = r.symbol_id ORDER BY r.file, r.line"
+        ).fetchall()
+    finally:
+        con.close()
+    assert rows == [
+        ("tests/a.rs", 3, "tests/common/mod.rs", 1),
+        ("tests/b.rs", 3, "tests/common/mod.rs", 1),
+        ("tests/b.rs", 4, None, None),
+        ("tests/b.rs", 5, "src/main.rs", 1),
+    ]
+    assert stats["external"] == 1
+    assert stats["multi_def"] == 0
+    assert stats["shared_def"] == 1
 
 
 def test_reader_tells_hashed_from_covered_files(scip_dir: Path) -> None:
