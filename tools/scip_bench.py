@@ -38,6 +38,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from tools.scip_index import (  # noqa: E402 - after the sys.path insert
+    _positive,
+    _thread_count,
     _version,
     find_rust_analyzer,
     make_scip_index,
@@ -46,6 +48,8 @@ from tools.scip_index import (  # noqa: E402 - after the sys.path insert
 
 _KEYS = ("num_threads", "lru_cap", "ra")
 _LABEL = re.compile(r"[A-Za-z0-9._-]+")
+# Folders the bench itself writes under --out: an arm may not share them.
+_RESERVED_LABELS = frozenset({".", "..", "warmup", "target"})
 # Split "a=1,b=2" only before a known key, so "ra=D:/x,y/ra.exe" stays whole.
 _SPEC_SPLIT = re.compile(r",(?=(?:" + "|".join(_KEYS) + r")=)")
 FIELDS = (
@@ -81,17 +85,28 @@ def parse_arm(text: str) -> Arm:
     hold a comma.
     """
     label, _, spec = text.partition(":")
-    if not _LABEL.fullmatch(label) or label in (".", ".."):
-        raise ValueError(f"arm {text!r}: the label must be letters, digits, . _ -")
+    if not _LABEL.fullmatch(label) or label in _RESERVED_LABELS:
+        raise ValueError(
+            f"arm {text!r}: the label must be letters, digits, . _ - and not one of "
+            f"{sorted(_RESERVED_LABELS)}"
+        )
     arm = Arm(label)
     for part in filter(None, _SPEC_SPLIT.split(spec)):
         key, sep, value = part.partition("=")
         if not sep or key not in _KEYS:
             raise ValueError(f"arm {text!r}: {part!r} is not one of {_KEYS} = value")
+        if not value:
+            # An empty value (an unset shell variable) would run the default.
+            raise ValueError(f"arm {text!r}: {key} has no value")
         if key == "ra":
             arm.ra = value
-        else:
-            setattr(arm, key, int(value))
+            continue
+        # The same rules as scip_index.py: num_threads takes auto, both are >= 1.
+        convert = _thread_count if key == "num_threads" else _positive
+        try:
+            setattr(arm, key, convert(value))
+        except (ValueError, argparse.ArgumentTypeError) as exc:
+            raise ValueError(f"arm {text!r}: {key}={value!r}: {exc}") from None
     return arm
 
 
@@ -107,8 +122,12 @@ def summarize(arms: list[Arm]) -> list[str]:
         if not arm.rows:
             continue
         walls = [r["wall_secs"] for r in arm.rows]
-        ra = [r["ra_reported_secs"] for r in arm.rows if r["ra_reported_secs"]]
-        peaks = [r["peak_rss_bytes"] for r in arm.rows if r["peak_rss_bytes"]]
+        ra = [
+            r["ra_reported_secs"] for r in arm.rows if r["ra_reported_secs"] is not None
+        ]
+        peaks = [
+            r["peak_rss_bytes"] for r in arm.rows if r["peak_rss_bytes"] is not None
+        ]
         counts = {(r["symbols"], r["refs"]) for r in arm.rows}
         same = (
             base is not None
@@ -135,7 +154,9 @@ def summarize(arms: list[Arm]) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--path", required=True, help="Cargo workspace root")
-    parser.add_argument("--runs", type=int, default=5, help="Recorded runs per arm")
+    parser.add_argument(
+        "--runs", type=_positive, default=5, help="Recorded runs per arm (1 or more)"
+    )
     parser.add_argument(
         "--arm",
         action="append",
@@ -155,6 +176,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     default_ra = find_rust_analyzer(args.rust_analyzer)
     arms: list[Arm] = args.arm or [Arm("base")]
+    labels = [arm.label for arm in arms]
+    repeated = sorted({label for label in labels if labels.count(label) > 1})
+    if repeated:
+        # Each arm writes into out/<label>: two arms with one label overwrite
+        # each other's index and share rows in the summary.
+        print(f"[ERROR] Arm labels must differ: {', '.join(repeated)}")
+        return 2
     for arm in arms:
         exe = arm.ra or default_ra
         if exe is None or find_rust_analyzer(exe) is None:

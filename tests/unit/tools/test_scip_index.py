@@ -726,6 +726,22 @@ def test_default_runner_without_a_process_reading_leaves_no_peak(
     assert "peak_rss_bytes" not in stats
 
 
+def test_default_runner_without_a_positive_sample_leaves_no_peak(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A process that is gone before a sample reads 0 bytes: that is no reading."""
+    monkeypatch.setattr(scip_index, "_tree_rss", lambda watched: 0)
+    stats: dict[str, int] = {}
+    code = scip_index._default_runner(
+        [sys.executable, "-c", "import time; time.sleep(0.3)"],
+        dict(os.environ),
+        log_path=tmp_path / scip_index.LOG_NAME,
+        stats=stats,
+    )
+    assert code == 0
+    assert "peak_rss_bytes" not in stats
+
+
 def test_default_runner_returns_soon_after_the_child_exits(
     tmp_path: Path, monkeypatch
 ) -> None:

@@ -167,12 +167,11 @@ def _default_runner(
         if stats is not None:
             import psutil
 
+            # No positive sample leaves the key unset: the manifest gets null, not 0.
             try:
                 watched = psutil.Process(proc.pid)
             except (psutil.NoSuchProcess, psutil.AccessDenied):
-                watched = None  # no reading: the manifest gets null, not 0
-            else:
-                stats["peak_rss_bytes"] = 0
+                watched = None
         try:
             with Progress(
                 *columns,
@@ -188,9 +187,11 @@ def _default_runner(
                 started = time.perf_counter()
                 while proc.poll() is None:
                     if watched is not None and stats is not None:
-                        stats["peak_rss_bytes"] = max(
-                            stats["peak_rss_bytes"], _tree_rss(watched)
-                        )
+                        rss = _tree_rss(watched)  # 0 once the process is gone
+                        if rss > 0:
+                            stats["peak_rss_bytes"] = max(
+                                stats.get("peak_rss_bytes", 0), rss
+                            )
                     elapsed = time.perf_counter() - started
                     progress.update(
                         task,
