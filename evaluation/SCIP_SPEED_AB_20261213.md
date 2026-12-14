@@ -33,10 +33,59 @@ splits one symbol that 1.100.1 gave two definitions (4,778 symbols against 4,777
 ADR-0092 step 4 duplicate case). The graph build reads definitions by location, so no
 edge changes.
 
+## hyprzero (desktop)
+
+2026-12-13. 28 logical CPUs, 32 GB RAM. hyprzero `b897bd294`, 5,804 `.rs` files.
+`tools/scip_bench.py --runs 1`, one warm-up run, output under `logs/scip_bench/hyprzero`.
+The MCP server was stopped; 16.5 GB of RAM was free at the start. One run per arm.
+
+| Arm | rust-analyzer | Wall (s) | rust-analyzer clock (s) | Peak RAM (GB) | Symbols / refs | Multi-def symbols |
+|---|---|---|---|---|---|---|
+| base | rustup 1.100.0, defaults | 1017.6 | 779.7 | 20.22 | 59,130 / 1,016,151 | 421 |
+| weekly | 0.3.3146, defaults | 436.2 | 430.2 | 20.60 | 60,222 / 1,016,151 | 32 |
+| weekly_t28 | 0.3.3146, `--num-threads 28` | 221.3 | 215.6 | 20.62 | 60,222 / 1,016,151 | 32 |
+
+- `weekly` is 2.3x faster than `base` by wall time and 1.8x by rust-analyzer's clock.
+- `--num-threads 28` halves the weekly time again (one run). It made no difference on the
+  laptop. It is not measured with rustup 1.100.0.
+
+### Call graph: not the same
+
+`base` equals the live table at all reference sites, and `weekly` equals `weekly_t28`.
+`base` against `weekly`: 804,134 reference sites in both, and 10,825 have different
+definition locations. In the terms of `_RustScipPass.decide`, 2,990 sites change outcome
+(reference sites, so an upper bound for call edges):
+
+| Change | Sites |
+|---|---|
+| `dup_def` to resolved (gain) | 2,107 |
+| resolved to external (loss) | 879 |
+| external to resolved | 4 |
+
+The losses are calls into test support modules that several test targets include
+(`mod common;`, `v5_support`, `support`). For 877 of 879, the weekly table has the same
+definition under another target's prefix: references carry `test/words/common/...`, and
+the definition carries the prefix of one other target only. Most are in
+`crates/sound-report/tests/common/mod.rs` (483) and
+`crates/processorman/tests/v5_support/mod.rs` (255).
+
+So "the symbol format change does not change edges" is true for ripgrep and false for
+hyprzero. The weekly table was not installed, and no full index pass was run.
+
+### The slow run
+
+`base` took 1017.6 s, near the 1086.9 s of the run earlier that day, so that run was not a
+one-off. The 2026-11-24 runs took 592 s and 634 s; since then the workspace grew from
+5,435 to 5,804 files and from 915,853 to 1,016,151 refs, which is too little to explain
+the time alone. Peak RAM is 20.2 GB, more than the 16.5 GB free at the start, so paging is
+possible; the weekly arms had the same peak and were much faster. `base` also spent 238 s
+after "Generating SCIP finished" (warm-up 216 s, weekly arms 6 s). The cause of that tail
+is not known.
+
 ## Not yet known
 
-- Whether the 1.9x holds on hyprzero, where the single-threaded per-file walk is a larger
-  share of the run. The `--num-threads` and LRU knobs may also matter there (more
-  dependency crates to prime). The desktop confirmation run answers both.
-- Why the desktop run grew from 634 s to 19m18s. The new manifest fields
-  (`ra_reported_secs`, `peak_rss_bytes`, version) on the next desktop run show it.
+- Whether rustup 1.100.0 with `--num-threads 28` gets the speed with an unchanged call
+  graph.
+- Whether the digest can map the weekly build's per-target symbols back to the shared
+  definition (strip the target prefix when a symbol has no definition).
+- What rust-analyzer 1.100.0 does in the time after "Generating SCIP finished".
