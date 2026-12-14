@@ -744,7 +744,7 @@ def test_default_runner_returns_soon_after_the_child_exits(
     assert time.perf_counter() - started < 15
 
 
-@pytest.mark.parametrize("bad", ["0", "-2", "many"])
+@pytest.mark.parametrize("bad", ["0", "-2", "many"], ids=["zero", "negative", "word"])
 def test_cli_refuses_a_bad_thread_count(workspace: Path, bad: str) -> None:
     with pytest.raises(SystemExit):
         scip_index.main(["--path", str(workspace), "--num-threads", bad])

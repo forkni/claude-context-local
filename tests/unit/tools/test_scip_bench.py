@@ -26,6 +26,16 @@ def test_parse_arm_keeps_a_comma_inside_the_ra_path() -> None:
 @pytest.mark.parametrize(
     "bad",
     ["", ":num_threads=2", "x:threads=2", "x:lru_cap", "..", "../out", "a/b", "a b"],
+    ids=[
+        "empty",
+        "no-label",
+        "unknown-key",
+        "no-value",
+        "dot-dot",
+        "parent-path",
+        "slash",
+        "space",
+    ],
 )
 def test_parse_arm_refuses_bad_specs(bad: str) -> None:
     with pytest.raises(ValueError):
