@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -399,6 +400,7 @@ def test_cli_prints_the_last_run_estimate(
         env: dict[str, str],
         log_path: Path | None = None,
         estimate_secs: float | None = None,
+        **_: object,
     ) -> int:
         seen["estimate"] = estimate_secs
         return _index_runner(cmd, env)
@@ -422,6 +424,7 @@ def test_default_run_logs_into_the_output_dir(
         env: dict[str, str],
         log_path: Path | None = None,
         estimate_secs: float | None = None,
+        **_: object,
     ) -> int:
         seen["log_path"] = log_path
         return _index_runner(cmd, env)
@@ -443,6 +446,7 @@ def _cli_run(
         env: dict[str, str],
         log_path: Path | None = None,
         estimate_secs: float | None = None,
+        **_: object,
     ) -> int:
         assert log_path is not None
         log_path.write_text(log_text, encoding="utf-8")
@@ -490,3 +494,273 @@ def test_cli_reports_a_bad_rust_analyzer_path(workspace: Path, capsys) -> None:
     out = capsys.readouterr().out
     assert "is not a file or a command" in out
     assert "rustup" not in out
+
+
+def test_knobs_are_passed_only_when_set(workspace: Path, tmp_path: Path) -> None:
+    seen: list[tuple[list[str], dict[str, str]]] = []
+
+    def run(cmd: list[str], env: dict[str, str]) -> int:
+        seen.append((cmd, env))
+        return _writing_runner()(cmd, env)
+
+    plain = make_scip_index(
+        workspace, tmp_path / "a", "ra", runner=run, version="v", decode=False
+    )
+    tuned = make_scip_index(
+        workspace,
+        tmp_path / "b",
+        "ra",
+        runner=run,
+        version="v",
+        decode=False,
+        num_threads=24,
+        lru_cap=4096,
+    )
+    (cmd, env), (tuned_cmd, tuned_env) = seen
+    assert "--num-threads" not in cmd
+    assert env.get("RA_LRU_CAP") == os.environ.get("RA_LRU_CAP")
+    assert tuned_cmd[tuned_cmd.index("--num-threads") + 1] == "24"
+    assert tuned_env["RA_LRU_CAP"] == "4096"
+    assert (plain["num_threads"], plain["lru_cap"]) == (None, None)
+    assert (tuned["num_threads"], tuned["lru_cap"]) == (24, 4096)
+    # An injected runner has no log or memory reading.
+    assert (tuned["ra_reported_secs"], tuned["peak_rss_bytes"]) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("line", "secs"),
+    [
+        ("Generating SCIP finished 642.7861442s\n", 642.8),
+        ("Generating SCIP finished 950.25ms\n", 1.0),
+        ("Generating SCIP finished 12.5µs\n", 0.0),
+        ("Generating SCIP start...\n", None),
+    ],
+    ids=["seconds", "milliseconds", "microseconds", "no-finish-line"],
+)
+def test_reported_secs(tmp_path: Path, line: str, secs: float | None) -> None:
+    log = tmp_path / scip_index.LOG_NAME
+    log.write_text("rust-analyzer: Loading metadata\n" + line, encoding="utf-8")
+    assert scip_index.reported_secs(log) == secs
+
+
+def test_reported_secs_without_a_log_is_none(tmp_path: Path) -> None:
+    assert scip_index.reported_secs(tmp_path / "none.log") is None
+
+
+def test_default_run_records_rust_analyzer_time_and_peak_ram(
+    workspace: Path, tmp_path: Path, monkeypatch
+) -> None:
+    def fake(
+        cmd: list[str],
+        env: dict[str, str],
+        log_path: Path | None = None,
+        estimate_secs: float | None = None,
+        stats: dict[str, int] | None = None,
+    ) -> int:
+        assert log_path is not None
+        assert stats is not None
+        log_path.write_text(_RA_NOISE, encoding="utf-8")
+        stats["peak_rss_bytes"] = 16_480_000_000
+        return _index_runner(cmd, env)
+
+    monkeypatch.setattr(scip_index, "_default_runner", fake)
+    manifest = make_scip_index(workspace, tmp_path / "scip", "ra", version="v")
+    assert manifest["ra_reported_secs"] == 642.8
+    assert manifest["peak_rss_bytes"] == 16_480_000_000
+
+
+def test_default_runner_measures_the_child_peak_ram(tmp_path: Path) -> None:
+    stats: dict[str, int] = {}
+    child = "b = bytearray(64 * 1024 * 1024); import time; time.sleep(1.5)"
+    code = scip_index._default_runner(
+        [sys.executable, "-c", child],
+        dict(os.environ),
+        log_path=tmp_path / scip_index.LOG_NAME,
+        stats=stats,
+    )
+    assert code == 0
+    assert stats["peak_rss_bytes"] >= 64 * 1024 * 1024
+
+
+def _skip_cli(
+    workspace: Path, tmp_path: Path, monkeypatch, status: str | None
+) -> list[list[str]]:
+    """Point main() at a fake table status; return the rust-analyzer commands run.
+
+    The previous run's manifest names the same build ("ra 1") as ``_version``.
+    """
+    out = tmp_path / "scip"
+    out.mkdir()
+    (out / scip_index.MANIFEST_NAME).write_text(
+        json.dumps({"rust_analyzer": "ra 1"}), encoding="utf-8"
+    )
+    runs: list[list[str]] = []
+
+    def fake(cmd: list[str], env: dict[str, str], **_: object) -> int:
+        runs.append(cmd)
+        return _index_runner(cmd, env)
+
+    monkeypatch.setattr(scip_index, "find_rust_analyzer", lambda explicit=None: "ra")
+    monkeypatch.setattr(scip_index, "_storage_scip_dir", lambda project: out)
+    monkeypatch.setattr(scip_index, "_version", lambda ra: "ra 1")
+    monkeypatch.setattr(scip_index, "_default_runner", fake)
+    monkeypatch.setattr(scip_index, "_table_status", lambda project, d: status)
+    return runs
+
+
+_CURRENT = "CURRENT (made 2026-12-13 09:58, 4430 .rs files)"
+
+
+def test_cli_skips_a_current_table(
+    workspace: Path, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    runs = _skip_cli(workspace, tmp_path, monkeypatch, _CURRENT)
+    assert scip_index.main(["--path", str(workspace)]) == scip_index.EXIT_SKIPPED
+    assert runs == []
+    out = capsys.readouterr().out
+    assert f"[INFO] SCIP: {_CURRENT}" in out
+    assert "--force" in out
+
+
+def test_cli_skip_still_asks_for_the_full_pass_when_the_index_is_older(
+    workspace: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """A table newer than the search index: no rust-analyzer run, but exit 0,
+    so the launcher's full index pass reads the table."""
+    status = _CURRENT + scip_index.REINDEX_HINT
+    runs = _skip_cli(workspace, tmp_path, monkeypatch, status)
+    assert scip_index.main(["--path", str(workspace)]) == 0
+    assert runs == []
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["STALE - 11 changed, 0 new, 0 removed since 2026-12-13 09:58", "NONE", None],
+    ids=["stale", "no-table", "unreadable"],
+)
+def test_cli_runs_unless_the_table_is_current(
+    workspace: Path, tmp_path: Path, monkeypatch, status: str | None
+) -> None:
+    runs = _skip_cli(workspace, tmp_path, monkeypatch, status)
+    assert scip_index.main(["--path", str(workspace)]) == 0
+    assert len(runs) == 1
+
+
+def test_cli_force_runs_a_current_table_with_the_knobs(
+    workspace: Path, tmp_path: Path, monkeypatch
+) -> None:
+    runs = _skip_cli(workspace, tmp_path, monkeypatch, _CURRENT)
+    argv = ["--path", str(workspace), "--force", "--num-threads", "auto"]
+    assert scip_index.main(argv) == 0
+    (cmd,) = runs
+    assert cmd[cmd.index("--num-threads") + 1] == str(os.cpu_count())
+
+
+def test_cli_runs_a_current_table_when_rust_analyzer_changed(
+    workspace: Path, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Same files, new rust-analyzer build: the old table is not current for it."""
+    runs = _skip_cli(workspace, tmp_path, monkeypatch, _CURRENT)
+    monkeypatch.setattr(scip_index, "_version", lambda ra: "ra 2")
+    assert scip_index.main(["--path", str(workspace)]) == 0
+    assert len(runs) == 1
+    assert "rust-analyzer changed (ra 1 -> ra 2)" in capsys.readouterr().out
+    manifest = json.loads(
+        (tmp_path / "scip" / scip_index.MANIFEST_NAME).read_text(encoding="utf-8")
+    )
+    assert manifest["rust_analyzer"] == "ra 2"
+
+
+def test_table_status_failure_does_not_stop_the_run(
+    workspace: Path, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    import scripts.project_status
+
+    def broken(*args: object) -> str:
+        raise KeyError("children")
+
+    monkeypatch.setattr(scripts.project_status, "scip_text", broken)
+    assert scip_index._table_status(workspace, tmp_path / "scip") is None
+    assert "[WARN] Could not check the SCIP table" in capsys.readouterr().out
+
+
+def test_table_status_reads_the_real_table(
+    workspace: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """No fakes between main() and scip_status: a fresh table is skipped."""
+    import mcp_server.storage_manager
+
+    storage = tmp_path / "storage"
+    out = storage / "projects" / "ws_0123abcd_model_8d" / scip_index.SCIP_DIRNAME
+    make_scip_index(workspace, out, "ra", runner=_index_runner, version="ra 1")
+
+    def must_not_run(*args: object, **kwargs: object) -> int:
+        raise AssertionError("rust-analyzer ran for a current table")
+
+    monkeypatch.setattr(mcp_server.storage_manager, "get_storage_dir", lambda: storage)
+    monkeypatch.setattr(scip_index, "find_rust_analyzer", lambda explicit=None: "ra")
+    monkeypatch.setattr(scip_index, "_storage_scip_dir", lambda project: out)
+    monkeypatch.setattr(scip_index, "_version", lambda ra: "ra 1")
+    monkeypatch.setattr(scip_index, "_default_runner", must_not_run)
+    assert scip_index._table_status(workspace, out).startswith("CURRENT")
+    assert scip_index.main(["--path", str(workspace)]) == scip_index.EXIT_SKIPPED
+
+
+def test_default_runner_without_a_process_reading_leaves_no_peak(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import psutil
+
+    def gone(pid: int) -> object:
+        raise psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(psutil, "Process", gone)
+    stats: dict[str, int] = {}
+    code = scip_index._default_runner(
+        [sys.executable, "-c", "pass"],
+        dict(os.environ),
+        log_path=tmp_path / scip_index.LOG_NAME,
+        stats=stats,
+    )
+    assert code == 0
+    assert "peak_rss_bytes" not in stats
+
+
+def test_default_runner_without_a_positive_sample_leaves_no_peak(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A process that is gone before a sample reads 0 bytes: that is no reading."""
+    monkeypatch.setattr(scip_index, "_tree_rss", lambda watched: 0)
+    stats: dict[str, int] = {}
+    code = scip_index._default_runner(
+        [sys.executable, "-c", "import time; time.sleep(0.3)"],
+        dict(os.environ),
+        log_path=tmp_path / scip_index.LOG_NAME,
+        stats=stats,
+    )
+    assert code == 0
+    assert "peak_rss_bytes" not in stats
+
+
+def test_default_runner_returns_soon_after_the_child_exits(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The exit is seen at once, not at the next POLL_SECS tick.
+
+    With a 30 s poll, a sleep-based loop would take at least 30 s here.
+    """
+    monkeypatch.setattr(scip_index, "POLL_SECS", 30.0)
+    started = time.perf_counter()
+    code = scip_index._default_runner(
+        [sys.executable, "-c", "pass"],
+        dict(os.environ),
+        log_path=tmp_path / scip_index.LOG_NAME,
+    )
+    assert code == 0
+    assert time.perf_counter() - started < 15
+
+
+@pytest.mark.parametrize("bad", ["0", "-2", "many"], ids=["zero", "negative", "word"])
+def test_cli_refuses_a_bad_thread_count(workspace: Path, bad: str) -> None:
+    with pytest.raises(SystemExit):
+        scip_index.main(["--path", str(workspace), "--num-threads", bad])

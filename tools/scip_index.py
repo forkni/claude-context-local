@@ -27,10 +27,12 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -38,7 +40,11 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+
+if TYPE_CHECKING:
+    import psutil
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -46,6 +52,7 @@ from search.scip_refs import (  # noqa: E402 - after the sys.path insert
     INDEX_NAME,
     MANIFEST_NAME,
     REFS_NAME,
+    REINDEX_HINT,
     SCIP_DIRNAME,
     hash_rust_files,
     write_refs_table,
@@ -58,6 +65,13 @@ MANIFEST_FORMAT = 1
 LOG_NAME = "rust-analyzer.log"
 # How often the timer bar checks whether rust-analyzer has exited.
 POLL_SECS = 0.5
+# Exit code of main() when the table is current and nothing needs doing; the
+# launcher's chain counts it as skipped and runs no full index pass.
+EXIT_SKIPPED = 3
+# rust-analyzer's only timing line: "Generating SCIP finished 642.7861442s".
+# The duration is Rust's Debug format for Duration (s, ms, µs or ns).
+_RA_FINISHED = re.compile(r"Generating SCIP finished ([0-9.]+)(ns|µs|us|ms|s)\b")
+_DURATION_UNIT = {"ns": 1e-9, "µs": 1e-6, "us": 1e-6, "ms": 1e-3, "s": 1.0}
 
 Runner = Callable[[list[str], dict[str, str]], int]
 
@@ -83,13 +97,38 @@ def _time_left(elapsed: float, estimate_secs: float | None) -> str:
     return f"~{math.ceil(remaining / 60)} min left"
 
 
+def _tree_rss(root: psutil.Process) -> int:
+    """Resident bytes of a psutil process and all its children; 0 once it is gone.
+
+    rust-analyzer starts a proc-macro server and cargo; their memory counts too.
+    """
+    import psutil
+
+    total = 0
+    try:
+        procs = [root, *root.children(recursive=True)]
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return 0
+    for proc in procs:
+        try:
+            total += proc.memory_info().rss
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return total
+
+
 def _default_runner(
     cmd: list[str],
     env: dict[str, str],
     log_path: Path | None = None,
     estimate_secs: float | None = None,
+    stats: dict[str, int] | None = None,
 ) -> int:
     """Run ``cmd``; with ``log_path``, its stdout and stderr go to that file.
+
+    With ``stats`` (and ``log_path``), ``stats["peak_rss_bytes"]`` gets the
+    largest resident size of rust-analyzer and its child processes, sampled
+    each :data:`POLL_SECS`.
 
     rust-analyzer writes thousands of known-bug lines during ``scip`` (ADR-0092),
     so the console gets a summary (:func:`summarize_rust_analyzer_log`) instead.
@@ -124,6 +163,15 @@ def _default_runner(
     ceiling = total * 0.99 if total is not None else None
     with log_path.open("wb") as log:
         proc = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT)
+        watched = None
+        if stats is not None:
+            import psutil
+
+            # No positive sample leaves the key unset: the manifest gets null, not 0.
+            try:
+                watched = psutil.Process(proc.pid)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                watched = None
         try:
             with Progress(
                 *columns,
@@ -138,13 +186,22 @@ def _default_runner(
                 )
                 started = time.perf_counter()
                 while proc.poll() is None:
+                    if watched is not None and stats is not None:
+                        rss = _tree_rss(watched)  # 0 once the process is gone
+                        if rss > 0:
+                            stats["peak_rss_bytes"] = max(
+                                stats.get("peak_rss_bytes", 0), rss
+                            )
                     elapsed = time.perf_counter() - started
                     progress.update(
                         task,
                         completed=min(elapsed, ceiling) if ceiling else None,
                         timing=_timing(elapsed, estimate_secs),
                     )
-                    time.sleep(POLL_SECS)
+                    # wait(), not sleep(): it returns as soon as rust-analyzer
+                    # exits, so the measured time is not rounded up to a poll.
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        proc.wait(timeout=POLL_SECS)
                 elapsed = time.perf_counter() - started
                 if total is None:
                     # End the pulse: a full green bar on success, empty on failure.
@@ -207,6 +264,26 @@ def summarize_rust_analyzer_log(log_path: Path) -> dict[str, int]:
     return counts
 
 
+def reported_secs(log_path: Path) -> float | None:
+    """rust-analyzer's own run time from its "Generating SCIP finished" line; else None.
+
+    It covers load, cache priming and indexing, but not the process start, so
+    the gap to ``wall_secs`` is start-up and the index write.
+    """
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    found = _RA_FINISHED.findall(text)
+    if not found:
+        return None
+    value, unit = found[-1]
+    try:
+        return round(float(value) * _DURATION_UNIT[unit], 1)
+    except ValueError:
+        return None
+
+
 def _log_tail(log_path: Path, lines: int = 20) -> list[str]:
     """The last ``lines`` lines of ``log_path``; empty if it cannot be read."""
     try:
@@ -240,6 +317,8 @@ def make_scip_index(
     version: str | None = None,
     decode: bool = True,
     estimate_secs: float | None = None,
+    num_threads: int | None = None,
+    lru_cap: int | None = None,
 ) -> dict:
     """Run ``rust-analyzer scip`` on ``project`` and write the index and manifest.
 
@@ -255,6 +334,15 @@ def make_scip_index(
         decode: Also write the reference table (``refs.sqlite``) from the index.
         estimate_secs: Expected run time for the default runner's timer bar
             (the last run's ``wall_secs``); None shows elapsed time only.
+        num_threads: rust-analyzer's ``--num-threads`` (cache-priming workers;
+            the rest of the run is single-threaded). None leaves its default,
+            the number of physical cores.
+        lru_cap: ``RA_LRU_CAP`` for rust-analyzer's query cache (larger keeps
+            more parse results, using more RAM). None leaves its default.
+
+    The manifest records both, with ``ra_reported_secs`` (rust-analyzer's own
+    time, from its log) and ``peak_rss_bytes``; the default runner fills the
+    last two, an injected runner leaves them null.
 
     The three output files are written under temporary names and renamed only
     after all of them exist: index, then table, then the manifest last, so the
@@ -283,10 +371,20 @@ def make_scip_index(
     env = dict(os.environ)
     if target_dir is not None:
         env["CARGO_TARGET_DIR"] = str(target_dir)
+    if lru_cap is not None:
+        env["RA_LRU_CAP"] = str(lru_cap)
     cmd = [rust_analyzer, "scip", str(project), "--output", str(tmp_index)]
+    if num_threads is not None:
+        cmd += ["--num-threads", str(num_threads)]
+    stats: dict[str, int] = {}
+    log_path = None
     if runner is None:
+        log_path = out_dir / LOG_NAME
         runner = functools.partial(
-            _default_runner, log_path=out_dir / LOG_NAME, estimate_secs=estimate_secs
+            _default_runner,
+            log_path=log_path,
+            estimate_secs=estimate_secs,
+            stats=stats,
         )
     started = time.perf_counter()
     code = runner(cmd, env)
@@ -294,9 +392,23 @@ def make_scip_index(
     if code != 0 or not tmp_index.is_file():
         tmp_index.unlink(missing_ok=True)
         raise RuntimeError(f"rust-analyzer scip exited {code} after {wall:.0f} s")
+    run_info = {
+        "ra_reported_secs": reported_secs(log_path) if log_path else None,
+        "peak_rss_bytes": stats.get("peak_rss_bytes"),
+        "num_threads": num_threads,
+        "lru_cap": lru_cap,
+    }
     try:
         manifest = _finish(
-            project, out_dir, rust_analyzer, before, wall, version, decode, temporaries
+            project,
+            out_dir,
+            rust_analyzer,
+            before,
+            wall,
+            version,
+            decode,
+            temporaries,
+            run_info,
         )
     except BaseException:
         for tmp in temporaries:
@@ -314,6 +426,7 @@ def _finish(
     version: str | None,
     decode: bool,
     temporaries: tuple[Path, Path, Path],
+    run_info: dict[str, int | float | None],
 ) -> dict:
     """Hash again, decode, write the manifest, then rename all outputs into place."""
     tmp_index, tmp_refs, tmp_manifest = temporaries
@@ -330,6 +443,7 @@ def _finish(
         "project_path": str(project),
         "rust_analyzer": version if version is not None else _version(rust_analyzer),
         "wall_secs": round(wall, 1),
+        **run_info,
         "index_bytes": tmp_index.stat().st_size,
         "changed_during_run": changed,
         "refs": refs,
@@ -371,6 +485,52 @@ def _storage_scip_dir(project: Path) -> Path | None:
     return None
 
 
+def _table_status(project: Path, out_dir: Path) -> str | None:
+    """The SCIP status the launcher's project list shows for this project.
+
+    Same call as the list (``scripts/project_status.py`` ``scip_text``): only
+    the ``.rs`` files the search index holds count, so a worktree or an
+    excluded folder never makes the table stale. None when it cannot be read.
+    """
+    try:
+        from mcp_server.storage_manager import get_storage_dir
+        from scripts import project_status
+
+        return project_status.scip_text(
+            get_storage_dir(), str(project), [out_dir.parent]
+        )
+    except Exception as exc:  # noqa: BLE001 - an optional check must not stop the run
+        print(f"[WARN] Could not check the SCIP table ({exc!r}); running anyway.")
+        return None
+
+
+def _manifest_version(out_dir: Path) -> str | None:
+    """The ``rust_analyzer`` version text the last run recorded; None if unknown."""
+    try:
+        manifest = json.loads((out_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    version = manifest.get("rust_analyzer") if isinstance(manifest, dict) else None
+    return version if isinstance(version, str) else None
+
+
+def _thread_count(text: str) -> int:
+    """``--num-threads`` value: a positive number, or ``auto`` for all logical CPUs."""
+    if text == "auto":
+        return os.cpu_count() or 1
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more, or auto")
+    return value
+
+
+def _positive(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -388,6 +548,22 @@ def main(argv: list[str] | None = None) -> int:
         "--digest-only",
         action="store_true",
         help="Rebuild refs.sqlite from the existing index.scip; no rust-analyzer run",
+    )
+    parser.add_argument(
+        "--num-threads",
+        type=_thread_count,
+        help="rust-analyzer cache-priming workers: a number or auto (all logical "
+        "CPUs). Default: rust-analyzer's own (physical cores)",
+    )
+    parser.add_argument(
+        "--lru-cap",
+        type=_positive,
+        help="RA_LRU_CAP for rust-analyzer's query cache. Default: rust-analyzer's own",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Run even when no indexed .rs file changed since the last run",
     )
     args = parser.parse_args(argv)
 
@@ -416,6 +592,29 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     target_dir = Path(args.target_dir) if args.target_dir else out_dir / "target"
 
+    version = _version(rust_analyzer)
+    if not args.force:
+        status = _table_status(project, out_dir)
+        previous = _manifest_version(out_dir)
+        if status is not None and status.startswith("CURRENT"):
+            if previous != version:
+                # A different rust-analyzer build can index differently: the
+                # table is not current for it, whatever the file hashes say.
+                print(
+                    f"[INFO] rust-analyzer changed ({previous or 'unknown'} -> "
+                    f"{version}): making a new SCIP index."
+                )
+            else:
+                print(f"[INFO] Project: {project}")
+                print(f"[INFO] SCIP: {status}")
+                print(
+                    "[OK] Skipped rust-analyzer: no indexed .rs file changed since "
+                    "the last run. Use --force to run it anyway."
+                )
+                # The table is newer than the search index: a full index pass
+                # still has to read it, so the launcher must go on (exit 0).
+                return 0 if status.endswith(REINDEX_HINT) else EXIT_SKIPPED
+
     print(f"[INFO] Project: {project}")
     print(f"[INFO] rust-analyzer: {rust_analyzer}")
     print(f"[INFO] Output: {out_dir / INDEX_NAME}")
@@ -438,6 +637,9 @@ def main(argv: list[str] | None = None) -> int:
             rust_analyzer,
             target_dir=target_dir,
             estimate_secs=last[0] if last is not None else None,
+            version=version,
+            num_threads=args.num_threads,
+            lru_cap=args.lru_cap,
         )
     except (FileNotFoundError, RuntimeError, OSError, ValueError, IndexError) as exc:
         print(f"[ERROR] {exc}")
@@ -452,6 +654,15 @@ def main(argv: list[str] | None = None) -> int:
         f"[OK] SCIP index: {manifest['index_bytes'] / 1e6:.1f} MB, "
         f"{len(manifest['files'])} .rs files hashed, {manifest['wall_secs']:.0f} s"
     )
+    if manifest["ra_reported_secs"] is not None or manifest["peak_rss_bytes"]:
+        ra_secs = manifest["ra_reported_secs"]
+        peak = manifest["peak_rss_bytes"]
+        print(
+            "[INFO] rust-analyzer: "
+            + (f"{ra_secs:.0f} s by its own clock" if ra_secs is not None else "")
+            + (", " if ra_secs is not None and peak else "")
+            + (f"peak RAM {peak / 1e9:.1f} GB" if peak else "")
+        )
     noise = summarize_rust_analyzer_log(log_path)
     if any(noise.values()):
         print(
