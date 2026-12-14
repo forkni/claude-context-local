@@ -109,6 +109,26 @@ possible; the weekly arms had the same peak and were much faster. `base` also sp
 after "Generating SCIP finished" (warm-up 216 s, weekly arms 6 s). The cause of that tail
 is not known.
 
+### Live table and full pass (weekly build kept)
+
+`tools/scip_index.py --rust-analyzer D:\tools\ra-weekly\rust-analyzer.exe
+--num-threads 28 --force`: 404 s wall, 397 s by rust-analyzer's clock, peak 19.3 GB,
+60,222 functions (60,013 per target, 253 shared). The old table is kept in
+`logs/scip_desktop_before/`. `tools/batch_index.py --mode force`: 98,955 chunks,
+389 s, call graph 93,974 nodes / 688,709 edges.
+
+```text
+before (2026-12-13 11:09, rustup table):
+[RUST_SCIP] resolved=176997 refused_external=326663 no_ref=71216 no_doc=13588 (140 files) multi=7027 dup_def=1712 stale_caller=0 stale_def=0 unmapped=10184
+[RUST_SCIP_MACRO] candidates=116643 resolved=35410 refused_external=59745 no_ref=16238 no_doc=2944 multi=1099 dup_def=249 stale_caller=0 stale_def=0 unmapped=958
+after (2026-12-13 22:29, weekly table with the digest fix):
+[RUST_SCIP] resolved=178676 refused_external=326694 no_ref=71220 no_doc=13587 (140 files) multi=7027 dup_def=82 stale_caller=0 stale_def=0 unmapped=10185
+[RUST_SCIP_MACRO] candidates=116665 resolved=35672 refused_external=59749 no_ref=16239 no_doc=2944 multi=1099 dup_def=4 stale_caller=0 stale_def=0 unmapped=958
+```
+
+Launcher menu 8 and 9 now use the weekly build and 28 threads through
+`call_graph.rust_analyzer_path` and `call_graph.rust_analyzer_num_threads`.
+
 ## Not yet known
 
 - Whether rustup 1.100.0 with `--num-threads 28` gets the speed with an unchanged call

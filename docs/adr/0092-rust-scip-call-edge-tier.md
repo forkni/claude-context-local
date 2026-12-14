@@ -137,3 +137,25 @@ and D plus E (`evaluation/RUST_SCIP_GATE_20261124.md`, local only).
   derive-macro impls, whole-file module ranges and tuple fields, which the
   table does not keep. Duplicate symbols are handled by step 4. After a failed
   run, the producer shows the last 20 lines of the log.
+- 2026-12-13: The producer can run a rust-analyzer other than the one on PATH:
+  `call_graph.rust_analyzer_path` and `call_graph.rust_analyzer_num_threads`
+  (the `--rust-analyzer` and `--num-threads` flags win). On hyprzero the
+  GitHub weekly release 2026-12-07 (`0.3.3146-standalone`, `ab4c80c6aa`) made
+  the table in 436 s against rustup 1.100.0's 1,018 s, and in 221 s with 28
+  threads (`evaluation/SCIP_SPEED_AB_20261213.md`, one run each). That build
+  includes rust-analyzer PR #23173, which puts the cargo target into every
+  symbol (`lib/`, `test/<name>/`). This changes edges, so the earlier claim
+  that the format change does not change edges (true on ripgrep) is withdrawn.
+  rust-analyzer writes each file once, in one target, so a module that several
+  targets include is defined under the first target only. The digest now gives
+  a symbol with no definition the definitions of the same path under the
+  package's other targets (`shared_def`, 253 symbols on hyprzero). Step 4 needs
+  this less: different targets' items no longer share a symbol, so
+  `multi_def` fell from 421 to 32. The full pass with the new table, against
+  the last pass with the rustup table: `resolved` 176,997 to 178,676,
+  `dup_def` 1,712 to 82, macro `resolved` 35,410 to 35,672 and macro `dup_def`
+  249 to 4; the other counters moved by 31 or less. A check of all 2,107
+  reference sites that changed from `dup_def` to resolved found each new target
+  among the old candidates, and every dropped candidate in another test or
+  example target. One case is not fixed: a file that `#[path]` mounts twice in
+  one target keeps one mount's definition, under both builds.
