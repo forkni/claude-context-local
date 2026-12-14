@@ -217,10 +217,11 @@ def write_refs_table(index_path: Path, out_path: Path) -> dict[str, int]:
     Written to ``<out_path>.tmp`` and renamed, so a failed run keeps the old table.
 
     Returns:
-        ``{"symbols": n, "external": n, "multi_def": n, "shared_def": n, "refs": n}``;
-        ``multi_def`` counts symbols with more than one definition, ``shared_def``
-        the symbols that took their definitions from another target
-        (:func:`_share_definitions`).
+        ``{"symbols", "external", "multi_def", "shared_def", "target_symbols",
+        "refs"}`` counts; ``multi_def`` counts symbols with more than one
+        definition, ``shared_def`` the symbols that took their definitions from
+        another target and ``target_symbols`` the symbols with a cargo target
+        descriptor (:func:`_share_definitions`).
     """
     tmp = out_path.with_name(out_path.name + ".tmp")
     try:
@@ -252,7 +253,7 @@ def _write_refs_table(data: bytes, tmp: Path) -> dict[str, int]:
             definitions.setdefault(symbol_id, set()).add((path, line))
         else:
             refs.append((path, line, symbol_id))
-    shared = _share_definitions(ids, definitions)
+    shared, target_symbols = _share_definitions(ids, definitions)
 
     tmp.unlink(missing_ok=True)
     con = sqlite3.connect(tmp)
@@ -290,20 +291,34 @@ def _write_refs_table(data: bytes, tmp: Path) -> dict[str, int]:
         "external": sum(1 for sid in names if sid not in definitions),
         "multi_def": sum(1 for places in definitions.values() if len(places) > 1),
         "shared_def": shared,
+        "target_symbols": target_symbols,
         "refs": len(refs),
     }
 
 
 def _share_definitions(
     ids: dict[bytes, int], definitions: dict[int, set[tuple[str, int]]]
-) -> int:
+) -> tuple[int, int]:
     """Give a target's undefined symbol the definitions of its other targets.
 
     Only a symbol with no definition of its own takes part, and only the
     definitions of the same package, version and path under a different target.
     Two targets that each define the path (``lib/S`` and ``bin/app/S``) are
     two items and stay apart. Symbols without a target descriptor (rust-analyzer
-    before PR #23173) never match. Returns the number of symbols changed.
+    before PR #23173) never match.
+
+    Limit: the match is by module path, not by file, and works in every
+    direction (test to lib, lib to test). A symbol that has no definition for
+    another reason (an item rust-analyzer did not index) takes the definition of
+    a same-path item in another target, which can be a different item. On
+    hyprzero (2026-12-13, 253 shared symbols) no shared symbol gave a target that
+    rust-analyzer 1.100.0's table did not also give.
+
+    Returns:
+        ``(shared, target_symbols)``: the symbols changed, and the symbols with a
+        target descriptor. ``target_symbols`` is 0 for rust-analyzer before
+        PR #23173 and also when a later build changes the descriptor format, so
+        sharing is off in both cases.
     """
     defined: dict[bytes, list[tuple[bytes, int]]] = {}
     undefined: list[tuple[bytes, bytes, int]] = []
@@ -327,7 +342,8 @@ def _share_definitions(
         if places:
             definitions[symbol_id] = places
             shared += 1
-    return shared
+    target_symbols = len(undefined) + sum(len(v) for v in defined.values())
+    return shared, target_symbols
 
 
 class ScipRefs:

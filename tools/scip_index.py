@@ -675,11 +675,7 @@ def main(argv: list[str] | None = None) -> int:
             f"[WARN] {len(manifest['changed_during_run'])} .rs file(s) changed during the run "
             "and are left out; rerun to cover them."
         )
-    refs = manifest.get("refs") or {}
-    print(
-        f"[OK] Reference table: {refs.get('symbols', 0)} functions "
-        f"({refs.get('external', 0)} external), {refs.get('refs', 0)} references"
-    )
+    print(f"[OK] Reference table: {_table_summary(manifest.get('refs') or {})}")
     print(
         "[INFO] Set call_graph.rust_scip to true, then reindex, to use it in the call graph."
     )
@@ -714,11 +710,21 @@ def _digest_only(project: Path) -> int:
         tmp_manifest.unlink(missing_ok=True)
         print(f"[ERROR] {exc}")
         return 1
-    print(
-        f"[OK] Reference table: {refs['symbols']} functions ({refs['external']} external), "
-        f"{refs['refs']} references -> {out_dir / REFS_NAME}"
-    )
+    print(f"[OK] Reference table: {_table_summary(refs)} -> {out_dir / REFS_NAME}")
     return 0
+
+
+def _table_summary(refs: dict) -> str:
+    """One line of reference-table counts (:func:`search.scip_refs.write_refs_table`).
+
+    ``target_symbols`` 0 means rust-analyzer wrote no per-target symbols: an
+    older build, or a changed symbol format that turns definition sharing off.
+    """
+    return (
+        f"{refs.get('symbols', 0)} functions ({refs.get('external', 0)} external, "
+        f"{refs.get('target_symbols', 0)} per target, "
+        f"{refs.get('shared_def', 0)} shared), {refs.get('refs', 0)} references"
+    )
 
 
 if __name__ == "__main__":

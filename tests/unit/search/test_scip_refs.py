@@ -152,6 +152,7 @@ def test_table_holds_function_symbols_and_refs(scip_dir: Path) -> None:
         "external": 1,
         "multi_def": 1,
         "shared_def": 0,
+        "target_symbols": 0,  # the old format: no cargo target in the symbols
         "refs": 4,
     }
     con = sqlite3.connect(scip_dir / REFS_NAME)
@@ -269,6 +270,78 @@ def test_shared_module_definition_reaches_every_target(tmp_path: Path) -> None:
     assert stats["external"] == 1
     assert stats["multi_def"] == 0
     assert stats["shared_def"] == 1
+    assert stats["target_symbols"] == 5
+
+
+def _defs_of_refs(occurrences: list[tuple[str, list[bytes]]], tmp_path: Path):
+    """``{(ref file, line): sorted definitions}`` and the stats, for documents."""
+    index = tmp_path / "index.scip"
+    index.write_bytes(
+        b"".join(_field(2, _document(path, occ)) for path, occ in occurrences)
+    )
+    stats = write_refs_table(index, tmp_path / REFS_NAME)
+    con = sqlite3.connect(tmp_path / REFS_NAME)
+    try:
+        rows = con.execute(
+            "SELECT r.file, r.line, d.file, d.line FROM refs r "
+            "LEFT JOIN defs d ON d.symbol_id = r.symbol_id"
+        ).fetchall()
+    finally:
+        con.close()
+    found: dict[tuple[str, int], list[tuple[str, int]]] = {}
+    for file, line, def_file, def_line in rows:
+        places = found.setdefault((file, line), [])
+        if def_file is not None:
+            places.append((def_file, def_line))
+    return {site: sorted(places) for site, places in found.items()}, stats
+
+
+@pytest.mark.parametrize(
+    ("documents", "expected", "shared"),
+    [
+        pytest.param(
+            [
+                ("tests/common.rs", [_occurrence(0, PKG + "test/a/common/f().", 1)]),
+                ("src/common.rs", [_occurrence(0, PKG + "lib/common/f().", 1)]),
+                ("tests/b.rs", [_occurrence(0, PKG + "test/b/common/f().")]),
+            ],
+            [("src/common.rs", 1), ("tests/common.rs", 1)],
+            1,
+            id="two-donor-targets-stay-ambiguous",
+        ),
+        pytest.param(
+            [
+                (
+                    "tests/common/mod.rs",
+                    [_occurrence(0, PKG + "test/`my-a`/common/f().", 1)],
+                ),
+                ("tests/b.rs", [_occurrence(0, PKG + "test/`my-b`/common/f().")]),
+            ],
+            [("tests/common/mod.rs", 1)],
+            1,
+            id="quoted-target-names",
+        ),
+        pytest.param(
+            [
+                ("src/lib.rs", [_occurrence(0, PKG + "example/a/f().", 1)]),
+                ("src/main.rs", [_occurrence(0, PKG + "f().")]),
+            ],
+            [],
+            0,
+            id="old-format-never-shares",
+        ),
+    ],
+)
+def test_sharing_edge_cases(
+    documents: list[tuple[str, list[bytes]]],
+    expected: list[tuple[str, int]],
+    shared: int,
+    tmp_path: Path,
+) -> None:
+    found, stats = _defs_of_refs(documents, tmp_path)
+    ref_file = documents[-1][0]
+    assert found == {(ref_file, 1): expected}
+    assert stats["shared_def"] == shared
 
 
 def test_reader_tells_hashed_from_covered_files(scip_dir: Path) -> None:

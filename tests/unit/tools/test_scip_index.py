@@ -195,6 +195,7 @@ def test_writes_reference_table(workspace: Path, tmp_path: Path) -> None:
         "external": 0,
         "multi_def": 0,
         "shared_def": 0,
+        "target_symbols": 0,
         "refs": 1,
     }
     assert (out / "refs.sqlite").is_file()
