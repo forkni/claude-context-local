@@ -3213,6 +3213,13 @@ if not exist "!STEP_PATH!\Cargo.toml" (
 )
 call :release_server_resources
 ".\.venv\Scripts\python.exe" tools\scip_index.py --path "!STEP_PATH!"
+REM Exit 3: the SCIP table is current and the index has read it - nothing to do.
+REM errorlevel N means N or more, so test 4+ (a real failure) and 3 before 1.
+if errorlevel 4 goto chain_step_failed
+if errorlevel 3 (
+    set /a CHAIN_SKIPPED+=1
+    exit /b 0
+)
 if errorlevel 1 goto chain_step_failed
 if /i not "%CHAIN_KIND%"=="scip_full" goto chain_step_ok
 if /i not "!STEP_RUST_SCIP!"=="on" (

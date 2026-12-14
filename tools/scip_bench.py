@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""A/B timing of ``rust-analyzer scip`` settings on one Cargo workspace.
+
+Runs :func:`tools.scip_index.make_scip_index` several times per arm and writes
+the numbers that ``_shared/perf-experiment-discipline.md`` asks for: the wall
+time spread (min, median, stdev), rust-analyzer's own time, peak RAM, and the
+reference-table counts (a knob that changes them changed the output, so it
+cannot be kept as a pure speed-up).
+
+The workspace needs no search index: output goes under ``--out`` (default
+``logs/scip_bench/<time>``), never into project storage. All arms share one
+``CARGO_TARGET_DIR``, and one warm-up run (not recorded) builds it first, so no
+arm pays for the cold build scripts. Rounds go arm by arm (A, B, A, B, ...), so
+slow drift on the machine spreads over all arms.
+
+Usage::
+
+    python tools/scip_bench.py --path D:/bench/ripgrep --runs 5 \\
+        --arm base --arm "threads24:num_threads=24" \\
+        --arm "weekly:ra=D:/bench/ra-weekly/rust-analyzer.exe"
+
+An arm is ``label`` or ``label:key=value,key=value`` with the keys
+``num_threads``, ``lru_cap`` and ``ra`` (a rust-analyzer executable).
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import statistics
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from tools.scip_index import (  # noqa: E402 - after the sys.path insert
+    _version,
+    find_rust_analyzer,
+    make_scip_index,
+)
+
+
+_KEYS = ("num_threads", "lru_cap", "ra")
+FIELDS = (
+    "arm",
+    "run",
+    "wall_secs",
+    "ra_reported_secs",
+    "peak_rss_bytes",
+    "symbols",
+    "refs",
+)
+
+
+@dataclass
+class Arm:
+    """One setting under test."""
+
+    label: str
+    num_threads: int | None = None
+    lru_cap: int | None = None
+    ra: str | None = None
+    rows: list[dict] = field(default_factory=list)
+
+
+def parse_arm(text: str) -> Arm:
+    """``label`` or ``label:key=value,...`` -> :class:`Arm`; ValueError on a bad key."""
+    label, _, spec = text.partition(":")
+    if not label:
+        raise ValueError(f"arm {text!r} has no label")
+    arm = Arm(label)
+    for part in filter(None, spec.split(",")):
+        key, sep, value = part.partition("=")
+        if not sep or key not in _KEYS:
+            raise ValueError(f"arm {text!r}: {part!r} is not one of {_KEYS} = value")
+        if key == "ra":
+            arm.ra = value
+        else:
+            setattr(arm, key, int(value))
+    return arm
+
+
+def summarize(arms: list[Arm]) -> list[str]:
+    """Markdown table rows: one per arm, against the first arm (the baseline)."""
+    lines = [
+        "| Arm | Settings | Wall min / median / stdev (s) | rust-analyzer median (s) "
+        "| Peak RAM median (GB) | Symbols / refs | Same output as baseline |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    base = arms[0].rows[0] if arms and arms[0].rows else None
+    for arm in arms:
+        if not arm.rows:
+            continue
+        walls = [r["wall_secs"] for r in arm.rows]
+        ra = [r["ra_reported_secs"] for r in arm.rows if r["ra_reported_secs"]]
+        peaks = [r["peak_rss_bytes"] for r in arm.rows if r["peak_rss_bytes"]]
+        counts = {(r["symbols"], r["refs"]) for r in arm.rows}
+        same = (
+            base is not None
+            and len(counts) == 1
+            and counts == {(base["symbols"], base["refs"])}
+        )
+        settings = ", ".join(
+            f"{k}={getattr(arm, k)}" for k in _KEYS if getattr(arm, k) is not None
+        )
+        stdev = statistics.stdev(walls) if len(walls) > 1 else 0.0
+        cells = [
+            arm.label,
+            settings or "defaults",
+            f"{min(walls):.1f} / {statistics.median(walls):.1f} / {stdev:.1f}",
+            f"{statistics.median(ra):.1f}" if ra else "-",
+            f"{statistics.median(peaks) / 1e9:.2f}" if peaks else "-",
+            ", ".join(f"{s} / {r}" for s, r in sorted(counts, key=str)),
+            "yes" if same else "NO",
+        ]
+        lines.append("| " + " | ".join(cells) + " |")
+    return lines
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--path", required=True, help="Cargo workspace root")
+    parser.add_argument("--runs", type=int, default=5, help="Recorded runs per arm")
+    parser.add_argument(
+        "--arm",
+        action="append",
+        type=parse_arm,
+        help="label[:key=value,...]; repeat for each arm. Default: one 'base' arm",
+    )
+    parser.add_argument("--rust-analyzer", help="Default executable for every arm")
+    parser.add_argument("--out", help="Output folder (default logs/scip_bench/<time>)")
+    parser.add_argument(
+        "--no-warmup", action="store_true", help="Skip the unrecorded warm-up run"
+    )
+    args = parser.parse_args(argv)
+
+    project = Path(args.path).resolve()
+    if not (project / "Cargo.toml").is_file():
+        print(f"[ERROR] No Cargo.toml in {project}")
+        return 2
+    default_ra = find_rust_analyzer(args.rust_analyzer)
+    arms: list[Arm] = args.arm or [Arm("base")]
+    for arm in arms:
+        arm.ra = arm.ra or default_ra
+        if arm.ra is None or find_rust_analyzer(arm.ra) is None:
+            print(f"[ERROR] arm {arm.label}: no rust-analyzer ({arm.ra})")
+            return 2
+    repo = Path(__file__).resolve().parent.parent
+    out = (
+        Path(args.out)
+        if args.out
+        else repo / "logs" / "scip_bench" / time.strftime("%Y%m%d_%H%M%S")
+    )
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / "target"
+
+    for arm in arms:
+        print(f"[INFO] arm {arm.label}: {_version(arm.ra or '')} ({arm.ra})")
+    if not args.no_warmup:
+        print("[INFO] Warm-up run (not recorded): builds the shared target dir")
+        make_scip_index(
+            project, out / "warmup", arms[0].ra or "", target_dir=target, decode=False
+        )
+
+    csv_path = out / "runs.csv"
+    with csv_path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=FIELDS)
+        writer.writeheader()
+        for run in range(1, args.runs + 1):
+            for arm in arms:
+                print(f"[INFO] run {run}/{args.runs}, arm {arm.label}")
+                manifest = make_scip_index(
+                    project,
+                    out / arm.label,
+                    arm.ra or "",
+                    target_dir=target,
+                    num_threads=arm.num_threads,
+                    lru_cap=arm.lru_cap,
+                )
+                refs = manifest.get("refs") or {}
+                row = {
+                    "arm": arm.label,
+                    "run": run,
+                    "wall_secs": manifest["wall_secs"],
+                    "ra_reported_secs": manifest["ra_reported_secs"],
+                    "peak_rss_bytes": manifest["peak_rss_bytes"],
+                    "symbols": refs.get("symbols"),
+                    "refs": refs.get("refs"),
+                }
+                arm.rows.append(row)
+                writer.writerow(row)
+                fh.flush()
+
+    table = summarize(arms)
+    (out / "summary.md").write_text("\n".join(table) + "\n", encoding="utf-8")
+    print("\n".join(table))
+    print(f"[OK] {csv_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
