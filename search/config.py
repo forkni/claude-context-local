@@ -1697,7 +1697,7 @@ class QueryExpansionConfig:
 
 @dataclass
 class CallGraphConfig:
-    """Call-graph resolver pipeline settings (15 fields).
+    """Call-graph resolver pipeline settings (17 fields).
 
     Controls which static-analysis backends run at full-index time to inject
     cross-module ``calls`` edges into the code graph.
@@ -2009,6 +2009,28 @@ class CallGraphConfig:
     function gets one exact edge (``resolver_source="scip"``), a function outside
     the indexed sources gets no resolved edge. Calls it cannot decide go to
     ``rust_use_paths`` and then the name-only tier. Rust only (ADR-0092).
+    """
+    rust_analyzer_path: str = field(
+        default="",
+        metadata=spec(reader="tools/scip_index.py"),
+    )
+    """The rust-analyzer executable ``tools/scip_index.py`` runs (launcher menu 8/9).
+
+    Empty: the first ``rust-analyzer`` on PATH, then ``~/.cargo/bin`` (the
+    rustup build). Set it to use another build, such as a weekly GitHub release:
+    on hyprzero the 2026-12-07 release made the table in 436 s against rustup
+    1.100.0's 1,018 s (``evaluation/SCIP_SPEED_AB_20261213.md``). The
+    ``--rust-analyzer`` flag wins over this setting.
+    """
+    rust_analyzer_num_threads: int = field(
+        default=0,
+        metadata=spec(reader="tools/scip_index.py"),
+    )
+    """Cache-priming workers for ``rust-analyzer scip`` (``--num-threads``).
+
+    0: rust-analyzer's own default (physical cores). On hyprzero, 28 (all logical
+    CPUs) cut the weekly build's run from 436 s to 221 s. The ``--num-threads``
+    flag wins over this setting.
     """
 
     def __post_init__(self) -> None:

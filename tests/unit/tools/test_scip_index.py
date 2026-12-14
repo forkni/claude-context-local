@@ -15,6 +15,12 @@ from tools import scip_index
 from tools.scip_index import hash_rust_files, make_scip_index
 
 
+@pytest.fixture(autouse=True)
+def _no_configured_rust_analyzer(monkeypatch) -> None:
+    """main() must not read the machine's search_config.json in these tests."""
+    monkeypatch.setattr(scip_index, "_configured_rust_analyzer", lambda: (None, None))
+
+
 @pytest.fixture
 def workspace(tmp_path: Path) -> Path:
     root = tmp_path / "ws"
@@ -656,6 +662,82 @@ def test_cli_force_runs_a_current_table_with_the_knobs(
     assert scip_index.main(argv) == 0
     (cmd,) = runs
     assert cmd[cmd.index("--num-threads") + 1] == str(os.cpu_count())
+
+
+def test_cli_uses_the_configured_rust_analyzer_and_threads(
+    workspace: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """call_graph.rust_analyzer_path / _num_threads apply when no flag is given."""
+    runs = _skip_cli(workspace, tmp_path, monkeypatch, "NONE")
+    asked: list[str | None] = []
+    monkeypatch.setattr(
+        scip_index,
+        "find_rust_analyzer",
+        lambda explicit=None: asked.append(explicit) or explicit or "ra",
+    )
+    monkeypatch.setattr(
+        scip_index, "_configured_rust_analyzer", lambda: ("D:/ra/weekly.exe", 28)
+    )
+    assert scip_index.main(["--path", str(workspace)]) == 0
+    (cmd,) = runs
+    assert asked == ["D:/ra/weekly.exe"]
+    assert cmd[0] == "D:/ra/weekly.exe"
+    assert cmd[cmd.index("--num-threads") + 1] == "28"
+
+
+def test_cli_flags_win_over_the_configured_rust_analyzer(
+    workspace: Path, tmp_path: Path, monkeypatch
+) -> None:
+    runs = _skip_cli(workspace, tmp_path, monkeypatch, "NONE")
+    monkeypatch.setattr(
+        scip_index, "find_rust_analyzer", lambda explicit=None: explicit or "ra"
+    )
+    monkeypatch.setattr(
+        scip_index, "_configured_rust_analyzer", lambda: ("D:/ra/weekly.exe", 28)
+    )
+    argv = ["--path", str(workspace), "--rust-analyzer", "ra-flag"]
+    assert scip_index.main([*argv, "--num-threads", "4"]) == 0
+    (cmd,) = runs
+    assert cmd[0] == "ra-flag"
+    assert cmd[cmd.index("--num-threads") + 1] == "4"
+
+
+def test_cli_reports_a_missing_configured_rust_analyzer(
+    workspace: Path, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    runs = _skip_cli(workspace, tmp_path, monkeypatch, "NONE")
+    monkeypatch.setattr(scip_index, "find_rust_analyzer", lambda explicit=None: None)
+    monkeypatch.setattr(
+        scip_index, "_configured_rust_analyzer", lambda: ("D:/gone/ra.exe", None)
+    )
+    assert scip_index.main(["--path", str(workspace)]) == 2
+    assert runs == []
+    assert "call_graph.rust_analyzer_path" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("path", "threads", "expected"),
+    [
+        ("", 0, (None, None)),
+        ("  D:/ra/weekly.exe ", 28, ("D:/ra/weekly.exe", 28)),
+        ("D:/ra/weekly.exe", -1, ("D:/ra/weekly.exe", None)),
+    ],
+    ids=["defaults", "set", "bad-threads"],
+)
+def test_configured_rust_analyzer_reads_call_graph(
+    monkeypatch, path: str, threads: int, expected: tuple
+) -> None:
+    import search.config
+    from search.config import CallGraphConfig
+
+    class _Config:
+        call_graph = CallGraphConfig(
+            rust_analyzer_path=path, rust_analyzer_num_threads=threads
+        )
+
+    monkeypatch.undo()  # drop the autouse stub: this test reads the real helper
+    monkeypatch.setattr(search.config, "get_search_config", lambda: _Config())
+    assert scip_index._configured_rust_analyzer() == expected
 
 
 def test_cli_runs_a_current_table_when_rust_analyzer_changed(

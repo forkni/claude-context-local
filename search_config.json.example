@@ -215,6 +215,8 @@
     "inject_on_incremental": false,
     "ambiguous_fanout_cap": 3,
     "rust_use_paths": true,
-    "rust_scip": false
+    "rust_scip": false,
+    "rust_analyzer_path": "",
+    "rust_analyzer_num_threads": 0
   }
 }

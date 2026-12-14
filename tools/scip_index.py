@@ -457,6 +457,20 @@ def _finish(
     return manifest
 
 
+def _configured_rust_analyzer() -> tuple[str | None, int | None]:
+    """``(call_graph.rust_analyzer_path, call_graph.rust_analyzer_num_threads)``.
+
+    None for an empty path or a thread count below 1 (the settings' "use the
+    default" values), so the command-line flags and PATH lookup apply.
+    """
+    from search.config import get_search_config
+
+    call_graph = get_search_config().call_graph
+    path = (call_graph.rust_analyzer_path or "").strip() or None
+    threads = call_graph.rust_analyzer_num_threads
+    return path, threads if isinstance(threads, int) and threads >= 1 else None
+
+
 def _storage_scip_dir(project: Path) -> Path | None:
     """``<storage>/scip`` for an already-indexed project, else None.
 
@@ -573,11 +587,18 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.digest_only:
         return _digest_only(project)
-    rust_analyzer = find_rust_analyzer(args.rust_analyzer)
-    if rust_analyzer is None and args.rust_analyzer:
-        print(
-            f"[ERROR] --rust-analyzer {args.rust_analyzer} is not a file or a command on PATH."
+    configured_ra, configured_threads = _configured_rust_analyzer()
+    explicit = args.rust_analyzer or configured_ra
+    if args.num_threads is None and configured_threads:
+        args.num_threads = configured_threads
+    rust_analyzer = find_rust_analyzer(explicit)
+    if rust_analyzer is None and explicit:
+        source = (
+            "--rust-analyzer"
+            if args.rust_analyzer
+            else "call_graph.rust_analyzer_path in search_config.json"
         )
+        print(f"[ERROR] {source} {explicit} is not a file or a command on PATH.")
         return 2
     if rust_analyzer is None:
         print(
