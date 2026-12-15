@@ -15,7 +15,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from chunking.language_registry import PSEUDO_LANGUAGES
-from graph.graph_queries import GraphQueryEngine, RelationshipEntry
+from graph.graph_queries import GraphQueryEngine, RelationshipEntry, TraversalBudget
 from search.chunk_id import derive_symbol_hint
 from search.exceptions import SearchError
 from search.filters import (
@@ -96,6 +96,7 @@ class RelationshipAnalyzer:
         max_depth: int = 3,
         exclude_dirs: list[str] | None = None,
         relationship_types: list[str] | None = None,
+        budget: TraversalBudget | None = None,
     ) -> ImpactReport:
         """Analyse the impact radius of changes to a symbol.
 
@@ -107,6 +108,9 @@ class RelationshipAnalyzer:
             relationship_types: Edge types to include in the typed
                 ``relationships`` sections; None = all. The caller/callee
                 lists are always ``calls``-edge only.
+            budget: Optional wall-clock limit. Direct callers always finish;
+                the indirect traversal and its enrichment stop when it runs
+                out, and the report is marked ``truncated``.
 
         Returns:
             ImpactReport with structured impact data.
@@ -143,6 +147,7 @@ class RelationshipAnalyzer:
                 direction="inbound",
                 relation_types=["calls"],
                 max_depth=max_depth,
+                budget=budget,
             )
             direct_raw = [e for e in inbound_calls if e.depth == 1]
             indirect_raw = [e for e in inbound_calls if e.depth > 1]
@@ -151,7 +156,7 @@ class RelationshipAnalyzer:
                 self._enrich_callers(direct_raw, exclude_dirs)
             )
             enriched_indirect, stale_i, _ex_i, _rec_i, _amb_i = self._enrich_callers(
-                indirect_raw, exclude_dirs
+                indirect_raw, exclude_dirs, budget
             )
             direct_callers = self._dedup_and_sort_edges(enriched_direct)
             indirect_callers = self._dedup_and_sort_edges(enriched_indirect)
@@ -223,6 +228,12 @@ class RelationshipAnalyzer:
             direct_callees_exact=exact_ce if self.graph_engine else 0,
             direct_callees_recovered=recovered_ce if self.graph_engine else 0,
             direct_callees_ambiguous=ambiguous_ce if self.graph_engine else 0,
+            truncated=budget is not None and budget.exhausted,
+            depth_reached=(
+                budget.depth_reached
+                if budget is not None and budget.exhausted
+                else None
+            ),
         )
 
     # ------------------------------------------------------------------
@@ -494,8 +505,12 @@ class RelationshipAnalyzer:
         self,
         entries: list[RelationshipEntry],
         exclude_dirs: list[str] | None,
+        budget: TraversalBudget | None = None,
     ) -> tuple[list[dict[str, Any]], int, int, int, int]:
         """Convert inbound `calls` RelationshipEntry objects to caller dicts.
+
+        With a *budget*, enrichment stops at the first entry after it expired
+        and marks it exhausted; the entries enriched so far are returned.
 
         On exact lookup miss, retries via the Tier 1→2 symbol-resolution cascade
         (_resolve_by_symbol) instead of silently discarding graph-found callers.
@@ -515,6 +530,9 @@ class RelationshipAnalyzer:
         ambiguous_count = 0
 
         for entry in entries:
+            if budget is not None and budget.expired():
+                budget.exhausted = True
+                break
             caller_id = entry.chunk_id
             # Edge-level confidence may be stored at indexing time (e.g. "ambiguous")
             edge_confidence: str | None = entry.edge_data.get("confidence")

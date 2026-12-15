@@ -107,6 +107,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`find_connections` timed out on large graphs** (`graph/graph_queries.py`,
+  `mcp_server/tools/search_handlers.py`, ADR-0008 amendment 2026-12-15) — a depth-3 call on a
+  99k-node Rust graph ran 176 s (a second one 11 min or more), past the client's 60 s, and slowed
+  every other call. Cause: the inbound traversal followed each caller's bare symbol name, so `new`
+  returned the callers of every `new` (96 % of 27,894 entries, 457 KB). Now a bare name counts for
+  a definition only when no other real definition shares it (that call, `require_route`: 10
+  entries). The analysis also runs as a background job: after
+  `MCP_FIND_CONNECTIONS_WAIT_SECONDS` (default 20) the reply is the busy reply with a `job_id`
+  (poll `get_index_status`), and `MCP_FIND_CONNECTIONS_HARD_LIMIT_SECONDS` (default 120) ends it with
+  a partial report (`truncated: true`, `depth_reached`; direct callers stay complete). Identical
+  calls share one job. The per-lookup `[GET_CALLERS]` debug lines (51k of 55k log lines in 8
+  minutes) are replaced by one `[TRAVERSE_INBOUND]` line per traversal.
 - **Jina reranker revision pinned** (`search/neural_reranker.py`) — `JinaRerankerV3` passes
   `revision=JinaRerankerV3.REVISION` (`d7d7e73b`, the Hub tip since 2026-08-10) to the `AutoConfig`
   and `AutoModel` `trust_remote_code` loads, so a vendor republish can no longer silently change

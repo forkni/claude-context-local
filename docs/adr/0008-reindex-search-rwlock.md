@@ -235,3 +235,65 @@ restarted the server, or started a second `index_directory`.
   `tests/unit/mcp_server/test_external_writer.py`, the `TestOwnerRecord` class
   in `tests/unit/search/test_index_write_lock.py`, and the
   `TestAsyncRWLockTimeout` class in `tests/unit/mcp_server/test_state.py`.
+
+## Amendment (2026-12-15): `find_connections` gets the same bounded wait
+
+**Status:** accepted, 2026-12-15.
+
+**Context.** The 2026-12-10 amendment bounded `search_code` only.
+`find_connections` awaited `asyncio.to_thread(analyze_impact)` with no limit and
+no job. On 2026-12-15 two depth-3 calls on a 99k-node Rust graph timed out at the
+client's 60 s. One thread ran 176 s, the other 11 min or more, and both slowed
+every other call (a `search_code` took 23 s instead of 4 s). A thread cannot be
+cancelled, so a call that the client has dropped runs to its end.
+
+The time went to the traversal's result, not to the traversal: 27,894 entries,
+96 % of them callers of same-named functions (`new` alone returned 13,502),
+each enriched by one metadata lookup, in a 457 KB reply.
+
+**Decision.**
+
+- `find_connections` runs as a `find_connections` job (`job_registry`, activity
+  kind `find_connections`). The call waits `MCP_FIND_CONNECTIONS_WAIT_SECONDS`
+  (default 20, below the client's 60 s) and then returns the busy reply with the
+  `job_id`. The job result is read through `get_index_status(job_id=...)`.
+  Identical calls share one job.
+- The analysis has a wall-clock budget, `MCP_FIND_CONNECTIONS_HARD_LIMIT_SECONDS`
+  (default 120). It is checked from depth 2 on, so `direct_callers` are always
+  complete. At the limit the job ends `done` with a partial report
+  (`truncated`, `depth_reached`, `truncation_message`). An error would give the
+  agent nothing and it would retry by hand.
+- The inbound traversal follows a caller's bare symbol name only when no other
+  real definition shares it. Same-name fan-out is the cause of the large result;
+  the limit only bounds the damage. The origin's own bare name follows the same
+  rule.
+
+**Considered options.**
+
+| Option | Complexity | Result quality | Reversibility |
+|---|---|---|---|
+| Time limit and job only | low | still wrong callers, just fewer in time | easy |
+| Never follow a bare name past depth 1 | low | loses callers whose edge only has the bare name, even for unique names | easy |
+| Follow a bare name only if no other definition shares it (chosen) | medium | drops same-name noise, keeps unique-name edges | easy |
+
+The deciding axis was result quality: the first option leaves the reply wrong.
+
+**Consequences.**
+
+- A real call that only an unresolved bare-name edge records, to a name that other
+  definitions share, is no longer reported (for example `self.helper.method()`
+  when no resolver resolved it). Measured by hand on 2 repos (this one and the
+  hyprzero r268 worktree): all 26 direct and 20 sampled indirect callers removed
+  on this repo, and 20 sampled direct and 20 sampled indirect callers removed on
+  r268, were false: none was a real call
+  (`evaluation/FIND_CONNECTIONS_FANOUT_AB_20261215.md`, local file). Direct-caller
+  recall on the oracle sets is unchanged.
+- `search_code`, ego-graph and multi-hop search do not use `_traverse_inbound`;
+  their rankings are unchanged (bit-identical 63q and 193q expanded runs,
+  0 movers, all non-latency aggregate metrics equal).
+- The per-lookup `[GET_CALLERS]` debug lines are gone (51k of 55k log lines in
+  8 minutes rotated the 5 MB log). One `[TRAVERSE_INBOUND]` line per traversal
+  gives the lookup count, callers returned, top fan-outs and elapsed time.
+- Tests: `tests/unit/mcp_server/test_find_connections_busy.py` and the
+  same-name and budget tests in
+  `tests/unit/graph/test_graph_queries_relationships.py`.

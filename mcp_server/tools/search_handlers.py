@@ -4,9 +4,15 @@ Handlers for code search, similarity finding, and connection analysis.
 """
 
 import asyncio
+import copy
 import logging
+import math
+import os
+import time
+from dataclasses import dataclass, field
 from typing import Any
 
+from graph.graph_queries import TraversalBudget
 from mcp_server.config_schema import arg
 from mcp_server.guidance import add_system_message
 from mcp_server.model_pool_manager import get_embedder
@@ -20,6 +26,7 @@ from mcp_server.services import get_config, get_state
 from mcp_server.storage_manager import get_project_storage_dir
 from mcp_server.tools import responses
 from mcp_server.tools.decorators import error_handler, require_indexed_project
+from mcp_server.tools.job_registry import Job, get_job_registry
 from mcp_server.tools.result_view import _format_search_results
 from mcp_server.tools.search_orchestrator import SearchOrchestrator
 from mcp_server.utils.config_helpers import temporary_ram_fallback_off
@@ -31,6 +38,7 @@ from search.graph_integration import prefer_real_language_nodes
 from search.graph_view import GraphView
 from search.metadata import MetadataStore
 from search.relationship_analyzer import RelationshipAnalyzer, filter_ambiguous_edges
+from utils.activity import get_activity
 
 
 logger = logging.getLogger(__name__)
@@ -384,6 +392,111 @@ async def handle_find_similar_code(arguments: dict[str, Any]) -> dict:
     }
 
 
+# ----------------------------------------------------------------------------
+# find_connections: bounded wait, background job and time limit
+# (ADR-0008 amendment 2026-12-15)
+# ----------------------------------------------------------------------------
+
+#: Seconds a find_connections call waits for its analysis before it returns the
+#: busy reply with a job_id. The MCP client gives up at 60 s, so 20 s leaves room
+#: for the reply. Covers only the wait; the analysis goes on as a job.
+DEFAULT_FIND_CONNECTIONS_WAIT_SECONDS = 20.0
+FIND_CONNECTIONS_WAIT_ENV = "MCP_FIND_CONNECTIONS_WAIT_SECONDS"
+#: Wall-clock limit of the analysis itself. Past it the job ends with the partial
+#: report (``truncated: true``): an abandoned call cannot run for minutes, since a
+#: thread cannot be cancelled. 2026-12-15: one call ran 176 s and another 11+ min.
+DEFAULT_FIND_CONNECTIONS_HARD_LIMIT_SECONDS = 120.0
+FIND_CONNECTIONS_HARD_LIMIT_ENV = "MCP_FIND_CONNECTIONS_HARD_LIMIT_SECONDS"
+_FIND_CONNECTIONS_RETRY_SECONDS = 10
+
+
+def _env_seconds(name: str, default: float, *, allow_zero: bool) -> float:
+    """Seconds from env var *name*, or *default* when unset or invalid."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning(f"[BUSY] ignoring invalid {name}={raw!r}")
+        return default
+    if not math.isfinite(value) or value < 0 or (value == 0 and not allow_zero):
+        logger.warning(f"[BUSY] ignoring invalid {name}={raw!r}")
+        return default
+    return value
+
+
+@dataclass
+class _FindConnectionsRun:
+    """One find_connections analysis in flight (its job and its task)."""
+
+    task: asyncio.Task | None = None
+    job_id: str | None = None
+    #: Set once ``task`` exists (or the start failed), for identical calls that
+    #: arrive while the job is being registered.
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+#: Request key -> its analysis in flight. Event-loop only; an entry is checked and
+#: added with no ``await`` in between, so identical calls share one analysis.
+_FIND_CONNECTIONS_RUNS: dict[tuple, _FindConnectionsRun] = {}
+
+
+async def _run_find_connections_job(
+    key: tuple, run: _FindConnectionsRun, job: Job, work: Any
+) -> tuple[dict | None, BaseException | None]:
+    """Body of the background ``find_connections`` job (*job* is already registered).
+
+    Returns ``(response, error)`` instead of raising, so a failure after the
+    calling request stopped waiting still lands on the job and never surfaces as
+    an unretrieved task exception.
+    """
+    registry = get_job_registry()
+    try:
+        try:
+            with get_activity().operation(
+                "find_connections", project=key[0] or None, job_id=job.job_id
+            ):
+                response = await asyncio.to_thread(work)
+        except asyncio.CancelledError:
+            await asyncio.shield(registry.mark_error(job.job_id, "cancelled"))
+            raise
+        except Exception as e:  # noqa: BLE001 - background job boundary: recorded on the job, re-raised by a caller still waiting
+            logger.error(f"[FIND_CONNECTIONS] {job.job_id} failed: {e}", exc_info=True)
+            await registry.mark_error(job.job_id, str(e))
+            return None, e
+        # A copy: the reply goes through output formatting, the job result is
+        # polled later, and neither may see the other's changes.
+        await registry.mark_done(job.job_id, copy.deepcopy(response))
+        return response, None
+    finally:
+        if _FIND_CONNECTIONS_RUNS.get(key) is run:
+            del _FIND_CONNECTIONS_RUNS[key]
+
+
+def _find_connections_busy(project: str, job_id: str | None) -> dict:
+    """Busy reply naming the running analysis (``status: busy`` is no tool error)."""
+    activity = get_activity().snapshot(project or None)
+    if job_id is not None and not any(op.get("job_id") == job_id for op in activity):
+        # The job's thread has not started yet (busy wait of 0).
+        activity.insert(
+            0,
+            {
+                "kind": "find_connections",
+                "project": project,
+                "job_id": job_id,
+                "phase": "starting",
+                "elapsed_seconds": 0.0,
+            },
+        )
+    return responses.busy(
+        project,
+        activity,
+        job_id=job_id,
+        retry_after_seconds=_FIND_CONNECTIONS_RETRY_SECONDS,
+    )
+
+
 @error_handler(
     "Impact analysis",
     error_context=lambda args: {
@@ -419,34 +532,85 @@ async def handle_find_connections(arguments: dict[str, Any]) -> dict:
         f"[FIND_CONNECTIONS] chunk_id={chunk_id}, symbol_name={symbol_name}, depth={max_depth}"
     )
 
-    # Offload blocking get_searcher + analyze_impact off the event loop.
-    def _run_find_connections():
+    project = get_state().current_project or ""
+    hard_limit = _env_seconds(
+        FIND_CONNECTIONS_HARD_LIMIT_ENV,
+        DEFAULT_FIND_CONNECTIONS_HARD_LIMIT_SECONDS,
+        allow_zero=False,
+    )
+
+    # Blocking get_searcher + analyze_impact run in a thread, as a background job
+    # with a wall-clock budget: the thread cannot be cancelled, so the budget is
+    # what ends an analysis whose client has gone.
+    def _work() -> dict:
+        budget = TraversalBudget(deadline=time.monotonic() + hard_limit)
         _searcher = get_searcher()
         _analyzer = RelationshipAnalyzer.from_searcher(_searcher)
-        return _analyzer.analyze_impact(
+        report = _analyzer.analyze_impact(
             chunk_id=chunk_id,
             symbol_name=symbol_name,
             max_depth=max_depth,
             exclude_dirs=exclude_dirs,
             relationship_types=relationship_types,
+            budget=budget,
+        )
+        response = report.to_dict()
+        if hide_ambiguous:
+            response = filter_ambiguous_edges(response)
+        return add_system_message(
+            response,
+            tool_name="find_connections",
+            total_impacted=report.total_impacted,
+            file_count=len(report.unique_files),
         )
 
-    report = await asyncio.to_thread(_run_find_connections)
-
-    # Convert to dict
-    response = report.to_dict()
-
-    if hide_ambiguous:
-        response = filter_ambiguous_edges(response)
-
-    # Add system message
-    response = add_system_message(
-        response,
-        tool_name="find_connections",
-        total_impacted=report.total_impacted,
-        file_count=len(report.unique_files),
+    key = (
+        project,
+        chunk_id,
+        symbol_name,
+        max_depth,
+        tuple(exclude_dirs or ()),
+        tuple(relationship_types or ()),
+        bool(hide_ambiguous),
     )
+    run = _FIND_CONNECTIONS_RUNS.get(key)
+    if run is None:
+        # Check and register with no await in between, so identical calls that
+        # arrive together start one analysis, not several.
+        run = _FindConnectionsRun()
+        _FIND_CONNECTIONS_RUNS[key] = run
+        registry = get_job_registry()
+        try:
+            job = await registry.create("find_connections", project or ".")
+            run.job_id = job.job_id
+            run.task = asyncio.create_task(
+                _run_find_connections_job(key, run, job, _work)
+            )
+            registry.track_background_task(run.task)
+        except BaseException:
+            del _FIND_CONNECTIONS_RUNS[key]
+            raise
+        finally:
+            run.started.set()
+    else:
+        await run.started.wait()
+        if run.task is None:
+            raise RuntimeError("The find_connections job could not be started")
 
+    wait_seconds = _env_seconds(
+        FIND_CONNECTIONS_WAIT_ENV,
+        DEFAULT_FIND_CONNECTIONS_WAIT_SECONDS,
+        allow_zero=True,
+    )
+    try:
+        # shield: a timeout or a client cancel here must not stop the analysis.
+        response, err = await asyncio.wait_for(asyncio.shield(run.task), wait_seconds)
+    except TimeoutError:
+        return _find_connections_busy(project, run.job_id)
+    if err is not None:
+        raise err
+    if response is None:  # a finished job has a response or an error, never neither
+        raise RuntimeError("The find_connections job returned no result")
     return response
 
 

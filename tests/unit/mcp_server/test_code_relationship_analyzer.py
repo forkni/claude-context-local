@@ -739,7 +739,9 @@ def test_analyze_impact_dedups_and_sorts_indirect_callers(
         ),
     ]
 
-    def _get_relationships(chunk_id, direction, relation_types=None, max_depth=1):
+    def _get_relationships(
+        chunk_id, direction, relation_types=None, max_depth=1, budget=None
+    ):
         # Both entries are `calls` edges, so they pass the caller-list filter;
         # the 1-hop typed-section query (max_depth=1) sees no depth-1 entries.
         return (

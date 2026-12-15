@@ -77,6 +77,7 @@ _KIND_LABELS = {
     "index": "Indexing",
     "auto_reindex": "Auto-reindexing",
     "model_load": "Loading a model for",
+    "find_connections": "Tracing callers and callees in",
 }
 
 
@@ -84,13 +85,16 @@ def busy(
     project: str,
     activity: list[dict[str, Any]],
     job_id: str | None = None,
+    retry_after_seconds: int | None = None,
 ) -> dict[str, Any]:
     """Busy reply: the project's index is being rewritten, so no results yet.
 
     Not a tool failure: ``"status": "busy"`` is carved out of ``isError`` in
     ``mcp_server.server._is_carved_out_error_shape``. *activity* is
     ``utils.activity`` snapshot entries for *project*; *job_id* names a
-    background job the caller can poll (an auto-reindex this call started).
+    background job the caller can poll (an auto-reindex or a find_connections
+    analysis this call started). *retry_after_seconds* replaces the value
+    derived from the operation's ETA (or the no-ETA default).
     """
     main = next((op for op in activity if op.get("kind") != "model_load"), None)
     main = main or (activity[0] if activity else None)
@@ -100,6 +104,8 @@ def busy(
         if eta is None
         else int(min(max(eta, _RETRY_MIN_SECONDS), _RETRY_MAX_SECONDS))
     )
+    if retry_after_seconds is not None:
+        retry_after = retry_after_seconds
     if main is None:
         what = f"Another index operation holds the lock for {project}."
     else:

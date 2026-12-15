@@ -427,7 +427,7 @@ WHEN TO USE:
 - After index_directory(wait=false), passing its job_id to poll progress
 
 RETURNS:
-- job_id passed: job_id, kind (index_directory / auto_reindex), target,
+- job_id passed: job_id, kind (index_directory / auto_reindex / find_connections), target,
   status ("running"/"done"/"error"), elapsed_seconds, and progress (while
   running: phase, done/total, eta_seconds), result (when done) or error
   (when failed)
@@ -796,9 +796,26 @@ uses_type, contains, docked_to, shares_tag, clones, ... — appears solely in it
 - caller_confidence / callee_confidence: breakdown (exact/recovered/ambiguous counts)
   (always pre-filter totals — unaffected by hide_ambiguous, so a hidden-edge
   count remains visible)
-- indirect_callers: multi-hop callers up to max_depth
+- indirect_callers: multi-hop callers up to max_depth. A call that names only a
+  bare symbol (`new`, `push`, `get`) counts for a definition only when no other
+  definition shares that name, so callers of every same-named function are not
+  reported as callers of this one.
 - similar_code: semantically similar implementations
 - dependency_graph: DOT-format graph for visualization
+
+BUSY REPLY (not an error): when the analysis takes longer than
+MCP_FIND_CONNECTIONS_WAIT_SECONDS (default 20), the reply is status="busy" with
+no results: message, server_activity, retry_after_seconds and job_id. The
+analysis goes on in the background; poll get_index_status(job_id=...) until
+status is "done" (result holds the usual reply). An identical call made meanwhile
+shares the same job. Do not repeat the call with other arguments, restart the
+server or re-index.
+
+TIME LIMIT: an analysis stops after MCP_FIND_CONNECTIONS_HARD_LIMIT_SECONDS
+(default 120). The reply is then partial: truncated=true, depth_reached and
+truncation_message. direct_callers are always complete; indirect_callers are
+complete only up to depth_reached. Repeat with a smaller max_depth, exclude_dirs
+or relationship_types for a complete answer.
 
 CALL-GRAPH ACCURACY:
 The call edges are produced by a layered resolver pipeline:

@@ -1097,6 +1097,7 @@ class _RecordingEngine:
         direction: str = "both",
         relation_types: list[str] | None = None,
         max_depth: int = 1,
+        budget: Any = None,
     ) -> list[Any]:
         self.calls.append(
             {

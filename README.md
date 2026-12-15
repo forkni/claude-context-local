@@ -404,6 +404,10 @@ For automation and CI/CD, settings can be overridden via environment variables. 
 - `MCP_SEARCH_BUSY_WAIT_SECONDS` (default `5`): how long `search_code` waits for a running
   index operation before it returns a busy reply with the server activity (phase, progress,
   ETA, retry hint). See [Busy Reply and Server Activity](docs/MCP_TOOLS_REFERENCE.md#busy-reply-and-server-activity-2026-12-10).
+- `MCP_FIND_CONNECTIONS_WAIT_SECONDS` (default `20`) and `MCP_FIND_CONNECTIONS_HARD_LIMIT_SECONDS`
+  (default `120`): how long `find_connections` waits before it returns a busy reply with a
+  `job_id`, and when it stops and returns a partial report (`truncated: true`). See
+  [`find_connections`: busy reply and time limit](docs/MCP_TOOLS_REFERENCE.md#find_connections-busy-reply-and-time-limit-2026-12-15).
 
 ### Model Selection
 

@@ -325,6 +325,12 @@ class ImpactReport:
     direct_callees_recovered: int = 0
     direct_callees_ambiguous: int = 0
 
+    # Set when a TraversalBudget ran out: the caller lists are incomplete past
+    # ``depth_reached`` (the deepest finished depth). Direct callers are always
+    # complete -- the budget is never checked at depth 1.
+    truncated: bool = False
+    depth_reached: int | None = None
+
     def to_dict(self) -> dict[str, Any]:
         """Convert to JSON-serializable dict, omitting empty fields."""
         result: dict[str, Any] = {
@@ -385,5 +391,15 @@ class ImpactReport:
                 "recovered": self.direct_callees_recovered,
                 "ambiguous": self.direct_callees_ambiguous,
             }
+
+        if self.truncated:
+            result["truncated"] = True
+            result["depth_reached"] = self.depth_reached
+            result["truncation_message"] = (
+                "Stopped at the time limit. Direct callers are complete; "
+                f"indirect callers are complete only up to depth {self.depth_reached} "
+                "and may be missing or partial beyond it. Repeat with a smaller "
+                "max_depth, exclude_dirs or relationship_types for a complete answer."
+            )
 
         return result

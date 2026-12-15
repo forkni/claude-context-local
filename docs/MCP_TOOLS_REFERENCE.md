@@ -682,6 +682,32 @@ What the agent does with a busy reply: wait `retry_after_seconds`, then call `se
 again, or poll `get_index_status(job_id=...)` until `status` is `done`. Do not restart the
 server and do not start `index_directory`.
 
+### `find_connections`: busy reply and time limit (2026-12-15)
+
+`find_connections` runs its analysis as a background job (`kind: find_connections`).
+
+| Setting | Default | Effect |
+|---|---|---|
+| `MCP_FIND_CONNECTIONS_WAIT_SECONDS` | `20` | How long the call waits for the analysis before it returns the busy reply. `0` = always return the busy reply with a `job_id`. An invalid or negative value uses the default. |
+| `MCP_FIND_CONNECTIONS_HARD_LIMIT_SECONDS` | `120` | Wall-clock limit of the analysis itself. An invalid, zero or negative value uses the default. |
+
+- After the wait, the reply is the busy reply (same fields as above, `retry_after_seconds`
+  10) with the `job_id`. Poll `get_index_status(job_id=...)`: when `status` is `done`, `result`
+  holds the normal `find_connections` reply.
+- An identical call (same chunk or symbol, depth, filters and `hide_ambiguous`) made while the
+  job runs shares it. A call with other arguments starts its own job.
+- The analysis stops at the hard limit. The reply then has `truncated: true`, `depth_reached`
+  and `truncation_message`. `direct_callers` are always complete, since the limit is not checked
+  at depth 1. `indirect_callers` are complete only up to `depth_reached`. Repeat with a smaller
+  `max_depth`, `exclude_dirs` or `relationship_types` for a complete answer.
+- A call that names only a bare symbol (`new`, `push`, `get`) counts for a definition only when
+  no other real definition shares that name. Before this rule, a depth-3 analysis of one Rust
+  function followed `new` and returned the callers of every `new` in the workspace (27,894
+  entries, 457 KB, 176 s, 96 % of the callers looked up). The full chunk id and the
+  `Type.method` form are always followed. A real call that only an unresolved bare-name edge
+  records (for example `self.helper.method()` with no resolver result) is no longer reported
+  when `method` is not unique.
+
 ---
 
 ## Search Configuration

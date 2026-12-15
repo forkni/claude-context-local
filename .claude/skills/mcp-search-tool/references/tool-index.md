@@ -67,6 +67,13 @@ confidence counters stay pre-filter totals; pass `false` to see unfiltered edges
 **Valid relationship types (21 enum members, only 19 route to a response field — `assigns_to`/`reads_from` don't):** see
 [parameters.md](parameters.md)
 
+**Busy reply and time limit (2026-12-15):** a call that runs longer than `MCP_FIND_CONNECTIONS_WAIT_SECONDS` (default 20) returns
+`status: "busy"` with a `job_id` (not a tool error). The analysis goes on: poll `get_index_status(job_id=...)` until `done`; `result` holds
+the usual reply. Do not repeat the call with other arguments (an identical call shares the job) and do not restart the server. After
+`MCP_FIND_CONNECTIONS_HARD_LIMIT_SECONDS` (default 120) the reply is partial: `truncated: true`, `depth_reached`, `truncation_message`;
+`direct_callers` stay complete, `indirect_callers` are complete up to `depth_reached` (retry with a smaller `max_depth` or `exclude_dirs`).
+A bare-name call (`new`, `get`) counts for a definition only when no other definition shares the name.
+
 ### code-search:find_path
 
 Find shortest path between two code entities via the relationship graph. Uses bidirectional BFS.

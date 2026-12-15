@@ -37,7 +37,7 @@ from typing import Any, Literal
 from utils.progress import estimate_remaining
 
 
-OperationKind = Literal["index", "auto_reindex", "model_load"]
+OperationKind = Literal["index", "auto_reindex", "model_load", "find_connections"]
 
 _current_op: contextvars.ContextVar[int | None] = contextvars.ContextVar(
     "code_search_current_activity_op", default=None
