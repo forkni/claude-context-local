@@ -59,7 +59,8 @@ def external_writer_activity(project: str) -> dict[str, Any] | None:
     if pid == os.getpid():
         return None
     if pid is None and any(
-        op.get("kind") != "model_load" for op in get_activity().snapshot(project)
+        op.get("kind") not in ("model_load", "find_connections")
+        for op in get_activity().snapshot(project)
     ):
         # No owner record yet, and this process runs an index operation on
         # the project: the holder is most likely this process.

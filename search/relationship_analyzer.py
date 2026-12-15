@@ -532,6 +532,9 @@ class RelationshipAnalyzer:
         for entry in entries:
             if budget is not None and budget.expired():
                 budget.exhausted = True
+                # Entries from this one on are dropped: the report is complete
+                # only for the depths before this entry's.
+                budget.depth_reached = min(budget.depth_reached, entry.depth - 1)
                 break
             caller_id = entry.chunk_id
             # Edge-level confidence may be stored at indexing time (e.g. "ambiguous")

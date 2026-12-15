@@ -570,7 +570,15 @@ class SearchOrchestrator:
                 },
             )
         if job_id is None:
-            job_id = next((op["job_id"] for op in activity if "job_id" in op), None)
+            # A find_connections job is not the work this search waits on.
+            job_id = next(
+                (
+                    op["job_id"]
+                    for op in activity
+                    if "job_id" in op and op.get("kind") != "find_connections"
+                ),
+                None,
+            )
         return responses.busy(project, activity, job_id=job_id)
 
     async def _search(
