@@ -524,24 +524,14 @@ class CodeGraphStorage:
         # Query path normalization mismatch
         normalized_chunk_id = normalize_path(chunk_id)
 
-        # Debug logging for relationship queries
-        self.logger.debug(
-            f"[GET_CALLERS] {chunk_id} → normalized: {normalized_chunk_id}"
-        )
-        self.logger.debug(
-            f"  [GET_CALLERS] Node exists: {normalized_chunk_id in self.graph}, Total nodes: {self.graph.number_of_nodes()}"
-        )
-
+        # No per-lookup logging: one depth-3 find_connections makes thousands of
+        # lookups (2026-12-15: 51k log lines in 8 minutes rotated the 5 MB log
+        # out). ``GraphQueryEngine._traverse_inbound`` logs one summary instead.
         if normalized_chunk_id not in self.graph:
-            self.logger.debug("  [GET_CALLERS] → Node not found, returning []")
             return []
 
         # In a directed graph, predecessors are callers
-        predecessors = list(self.graph.predecessors(normalized_chunk_id))
-        self.logger.debug(
-            f"  [GET_CALLERS] → Found {len(predecessors)} predecessors: {predecessors[:3] if predecessors else '[]'}..."
-        )
-        return predecessors
+        return list(self.graph.predecessors(normalized_chunk_id))
 
     def get_callees(self, chunk_id: str) -> list[str]:
         """

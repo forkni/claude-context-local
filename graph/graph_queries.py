@@ -6,6 +6,7 @@ Provides high-level query operations on code graphs.
 
 import logging
 import math
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -54,6 +55,25 @@ class RelationshipEntry:
     parallel_edges: list[dict[str, Any]] = field(default_factory=list)
 
 
+@dataclass
+class TraversalBudget:
+    """Wall-clock limit for one impact analysis; the traversal records where it stopped.
+
+    ``deadline`` is a ``time.monotonic()`` value. Depth 1 is never cut: the
+    inbound traversal checks the budget only from depth 2 on, so a stopped
+    analysis still holds every direct caller. ``depth_reached`` is the deepest
+    depth that finished; entries of the depth that was running when the budget
+    ran out are partial.
+    """
+
+    deadline: float
+    exhausted: bool = False
+    depth_reached: int = 0
+
+    def expired(self) -> bool:
+        return time.monotonic() >= self.deadline
+
+
 class GraphQueryEngine:
     """
     High-level query engine for code graphs.
@@ -70,6 +90,10 @@ class GraphQueryEngine:
         """
         self.storage = graph_storage
         self.logger = logging.getLogger(__name__)
+        # bare name -> (real definition count, capped at 2; the first one's id).
+        # Rebuilt per name on demand and dropped when the graph version moves.
+        self._definitions: dict[str, tuple[int, str | None]] = {}
+        self._definitions_version = -1
 
     def find_call_chain(
         self, start_chunk_id: str, end_chunk_id: str, max_depth: int = 10
@@ -661,6 +685,7 @@ class GraphQueryEngine:
         direction: str = "both",
         relation_types: list[str] | None = None,
         max_depth: int = 1,
+        budget: TraversalBudget | None = None,
     ) -> list[RelationshipEntry]:
         """Find all relationships for a chunk up to max_depth hops.
 
@@ -674,13 +699,17 @@ class GraphQueryEngine:
             direction: "inbound" (callers), "outbound" (callees), or "both".
             relation_types: Edge types to include; None = all types.
             max_depth: Maximum traversal depth.
+            budget: Optional wall-clock limit for the inbound traversal (see
+                ``TraversalBudget``); outbound traversal ignores it.
 
         Returns:
             Flat list of RelationshipEntry, each tagged with direction and depth.
         """
         results: list[RelationshipEntry] = []
         if direction in ("inbound", "both"):
-            results.extend(self._traverse_inbound(chunk_id, relation_types, max_depth))
+            results.extend(
+                self._traverse_inbound(chunk_id, relation_types, max_depth, budget)
+            )
         if direction in ("outbound", "both"):
             results.extend(self._traverse_outbound(chunk_id, relation_types, max_depth))
         return results
@@ -718,6 +747,13 @@ class GraphQueryEngine:
         carry full chunk ids, and the bare name would collide with any Python
         symbol node of the same name, attaching that symbol's callers to the
         operator.
+
+        The bare-name variant is a same-name fan-out hazard: ``new`` is the
+        target of every unresolved ``new`` call in the workspace, so querying
+        it returns the callers of every ``new``. It is therefore added only
+        when no other real definition shares the name
+        (``_bare_name_is_unambiguous``). The full chunk id and the qualified
+        ``Type.method`` form name one definition and are always queried.
         """
         variants = [chunk_id]
         if self._uses_full_id_edges(chunk_id):
@@ -725,11 +761,44 @@ class GraphQueryEngine:
         if ":" in chunk_id:
             symbol = chunk_id.split(":")[-1]
             if symbol and symbol != chunk_id:
-                variants.append(symbol)
                 bare = symbol.split(".")[-1]
-                if bare and bare != symbol:
+                if bare != symbol:
+                    variants.append(symbol)
+                if bare and self._bare_name_is_unambiguous(bare, chunk_id):
                     variants.append(bare)
         return variants
+
+    def _bare_name_is_unambiguous(self, name: str, chunk_id: str) -> bool:
+        """True when no *other* real definition shares the bare *name* with *chunk_id*.
+
+        Counts real chunk nodes only: phantom symbol-name nodes are no
+        definitions, and ``_FULL_ID_EDGE_LANGUAGES`` nodes never receive
+        bare-name edges. A name with no definition in the graph counts as
+        unambiguous (a chunk with no edges is absent from the graph). A name
+        with exactly one definition is unambiguous only when it is *chunk_id*
+        itself.
+        """
+        version = self.storage.version
+        if version != self._definitions_version:
+            self._definitions = {}
+            self._definitions_version = version
+        found = self._definitions.get(name)
+        if found is None:
+            nodes = self.storage.graph.nodes
+            real: list[str] = []
+            for cid in self.storage.get_nodes_by_name(
+                name, exclude_languages=self._FULL_ID_EDGE_LANGUAGES
+            ):
+                if cid in nodes and not _is_phantom_node(nodes[cid]):
+                    real.append(cid)
+                    if len(real) == 2:
+                        break
+            found = (len(real), real[0] if real else None)
+            self._definitions[name] = found
+        count, only = found
+        if count == 0:
+            return True
+        return count == 1 and only == normalize_path(chunk_id)
 
     def _uses_full_id_edges(self, chunk_id: str) -> bool:
         """True when ``chunk_id`` belongs to a language whose edges target full
@@ -792,8 +861,13 @@ class GraphQueryEngine:
         chunk_id: str,
         relation_types: list[str] | None,
         max_depth: int,
+        budget: TraversalBudget | None = None,
     ) -> list[RelationshipEntry]:
         """BFS over inbound edges with dual symbol-name lookup at each hop.
+
+        With a *budget*, the traversal stops once it has expired, checked at
+        each depth from 2 on and before each query node there. Depth 1 always
+        completes.
 
         Uses two separate sets to prevent the "visited-before-filter" bug (#23):
         - ``visited``: tracks nodes queued for BFS expansion (prevents loops).
@@ -814,19 +888,31 @@ class GraphQueryEngine:
         ``CodeGraphStorage.get_all_edge_data``), not just the primary one — see
         ``_resolve_entry_type``.
         """
+        started = time.perf_counter()
         results: list[RelationshipEntry] = []
         origin_set = set(self._node_variants(chunk_id))
         visited: set[str] = set(origin_set)  # nodes queued for BFS expansion
         reported: set[str] = set()  # nodes already in results
+        fanout: list[tuple[int, str]] = []  # (callers returned, query node) per lookup
 
         # query_nodes: the node IDs whose predecessors we will inspect at this depth
         current_query: set[str] = {v for v in origin_set if v in self.storage.graph}
 
         for depth in range(1, max_depth + 1):
+            if budget is not None and depth >= 2 and budget.expired():
+                budget.exhausted = True
+                break
             next_query: set[str] = set()
+            stopped = False
 
             for query_node in self._authority_order(current_query):
-                for pred in self.storage.get_callers(query_node):
+                if budget is not None and depth >= 2 and budget.expired():
+                    budget.exhausted = True
+                    stopped = True
+                    break
+                callers = self.storage.get_callers(query_node)
+                fanout.append((len(callers), query_node))
+                for pred in callers:
                     edge_data = self.storage.get_edge_data(pred, query_node) or {}
                     parallel_edges = self.storage.get_all_edge_data(
                         pred, query_node
@@ -860,11 +946,36 @@ class GraphQueryEngine:
                                 next_query.add(v)
                                 visited.add(v)
 
+            if stopped:
+                break
+            if budget is not None:
+                budget.depth_reached = depth
             if not next_query:
                 break
             current_query = next_query
 
+        self._log_inbound_summary(chunk_id, results, fanout, started, budget)
         return results
+
+    def _log_inbound_summary(
+        self,
+        chunk_id: str,
+        results: list[RelationshipEntry],
+        fanout: list[tuple[int, str]],
+        started: float,
+        budget: TraversalBudget | None,
+    ) -> None:
+        """One DEBUG line per inbound traversal: lookups, callers, top fan-outs."""
+        if not self.logger.isEnabledFor(logging.DEBUG):
+            return
+        top = sorted(fanout, reverse=True)[:5]
+        self.logger.debug(
+            f"[TRAVERSE_INBOUND] {chunk_id}: {len(fanout)} lookups, "
+            f"{sum(n for n, _ in fanout)} callers returned, {len(results)} reported, "
+            f"top fan-out {[(name, n) for n, name in top]}, "
+            f"{(time.perf_counter() - started) * 1000:.0f} ms"
+            f"{', stopped by budget' if budget is not None and budget.exhausted else ''}"
+        )
 
     def _traverse_outbound(
         self,

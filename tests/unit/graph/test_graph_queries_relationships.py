@@ -12,11 +12,12 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
 
-from graph.graph_queries import GraphQueryEngine
+from graph.graph_queries import GraphQueryEngine, TraversalBudget
 from graph.graph_storage import CodeGraphStorage
 from graph.schema import NODE_ATTR_IS_TARGET_NAME, NODE_ATTR_TYPE, NODE_TYPE_SYMBOL_NAME
 
@@ -512,3 +513,205 @@ def test_authority_order_ranks_real_chunk_before_phantom_both_input_orders(
         real_callee,
         phantom,
     ]
+
+
+# ---------------------------------------------------------------------------
+# Same-name fan-out (2026-12-15): a bare symbol name shared by several real
+# definitions must not be followed, or every caller of every same-named
+# function is reported as a caller of the target. A name that only one real
+# definition carries is still followed (AST-tier edges target the bare name).
+# ---------------------------------------------------------------------------
+
+
+def _add_def(storage, cid, name, kind="function"):
+    """Add a real chunk node whose ``name`` attribute is the bare name."""
+    storage.add_node(cid, name, kind, cid.split(":")[0], language="rust")
+
+
+def _call(storage, caller, callee):
+    storage.graph.add_edge(caller, callee, key="calls", type="calls", confidence=1.0)
+
+
+@pytest.fixture
+def same_name_fanout_graph(graph_storage):
+    """target <- c1 (named ``new``); three other ``new`` defs with their own callers.
+
+    c1 reaches the target by a full chunk-id edge. Each other ``new`` has a
+    caller whose edge targets the phantom bare node ``new``.
+    """
+    target = "a.rs:1-5:function:target"
+    c1 = "b.rs:1-5:function:new"
+    _add_def(graph_storage, target, "target")
+    _add_def(graph_storage, c1, "new")
+    _call(graph_storage, c1, target)
+    _add_phantom_call_target(graph_storage, "new")
+    strangers = []
+    for i in range(3):
+        other_new = f"n{i}.rs:1-5:function:new"
+        stranger = f"x{i}.rs:1-5:function:unrelated{i}"
+        _add_def(graph_storage, other_new, "new")
+        _add_def(graph_storage, stranger, f"unrelated{i}")
+        _call(graph_storage, stranger, "new")
+        strangers.append(stranger)
+    return target, c1, strangers
+
+
+def test_shared_bare_name_is_not_followed_past_depth_one(
+    query_engine, same_name_fanout_graph
+):
+    target, c1, strangers = same_name_fanout_graph
+    entries = query_engine.get_relationships(
+        target, direction="inbound", relation_types=["calls"], max_depth=3
+    )
+    assert [(e.chunk_id, e.depth) for e in entries] == [(c1, 1)]
+    assert not {e.chunk_id for e in entries} & set(strangers)
+
+
+def test_unique_bare_name_is_still_followed(graph_storage, query_engine):
+    target = "a.rs:1-5:function:target"
+    helper = "b.rs:1-5:function:helper"
+    caller = "c.rs:1-5:function:outer"
+    _add_def(graph_storage, target, "target")
+    _add_def(graph_storage, helper, "helper")
+    _add_def(graph_storage, caller, "outer")
+    _call(graph_storage, helper, target)
+    _add_phantom_call_target(graph_storage, "helper")
+    _call(graph_storage, caller, "helper")  # AST tier: edge to the bare name
+
+    entries = query_engine.get_relationships(
+        target, direction="inbound", relation_types=["calls"], max_depth=2
+    )
+    assert [(e.chunk_id, e.depth) for e in entries] == [(helper, 1), (caller, 2)]
+
+
+def test_origin_with_shared_name_does_not_pull_same_name_callers(
+    graph_storage, query_engine
+):
+    origin = "a.rs:1-5:function:new"
+    other = "b.rs:1-5:function:new"
+    stranger = "c.rs:1-5:function:unrelated"
+    _add_def(graph_storage, origin, "new")
+    _add_def(graph_storage, other, "new")
+    _add_def(graph_storage, stranger, "unrelated")
+    _add_phantom_call_target(graph_storage, "new")
+    _call(graph_storage, stranger, "new")
+
+    entries = query_engine.get_relationships(
+        origin, direction="inbound", relation_types=["calls"], max_depth=1
+    )
+    assert entries == []
+
+
+def test_qualified_variant_is_followed_when_bare_name_is_shared(
+    graph_storage, query_engine
+):
+    origin = "a.rs:1-5:method:Foo.bar"
+    other = "b.rs:1-5:method:Baz.bar"
+    via_qualified = "c.rs:1-5:function:uses_foo_bar"
+    via_bare = "d.rs:1-5:function:uses_some_bar"
+    _add_def(graph_storage, origin, "bar", kind="method")
+    _add_def(graph_storage, other, "bar", kind="method")
+    _add_def(graph_storage, via_qualified, "uses_foo_bar")
+    _add_def(graph_storage, via_bare, "uses_some_bar")
+    _add_phantom_call_target(graph_storage, "Foo.bar")
+    _add_phantom_call_target(graph_storage, "bar")
+    _call(graph_storage, via_qualified, "Foo.bar")
+    _call(graph_storage, via_bare, "bar")
+
+    entries = query_engine.get_relationships(
+        origin, direction="inbound", relation_types=["calls"], max_depth=1
+    )
+    assert [e.chunk_id for e in entries] == [via_qualified]
+
+
+@pytest.fixture
+def chain_graph(graph_storage):
+    """target <- d1 <- d2 <- d3 (full chunk-id call edges, one per depth)."""
+    ids = [f"f{i}.rs:1-5:function:chain{i}" for i in range(4)]
+    for cid in ids:
+        _add_def(graph_storage, cid, cid.split(":")[-1])
+    for callee, caller in zip(ids, ids[1:], strict=False):
+        _call(graph_storage, caller, callee)
+    return ids
+
+
+def test_expired_budget_keeps_every_direct_caller_and_stops_deeper(
+    query_engine, chain_graph
+):
+    target, d1, _d2, _d3 = chain_graph
+    budget = TraversalBudget(deadline=time.monotonic() - 1)
+
+    entries = query_engine.get_relationships(
+        target,
+        direction="inbound",
+        relation_types=["calls"],
+        max_depth=3,
+        budget=budget,
+    )
+
+    assert [(e.chunk_id, e.depth) for e in entries] == [(d1, 1)]
+    assert budget.exhausted is True
+    assert budget.depth_reached == 1
+
+
+def test_unexpired_budget_changes_nothing(query_engine, chain_graph):
+    target, d1, d2, d3 = chain_graph
+    budget = TraversalBudget(deadline=time.monotonic() + 60)
+
+    entries = query_engine.get_relationships(
+        target,
+        direction="inbound",
+        relation_types=["calls"],
+        max_depth=3,
+        budget=budget,
+    )
+
+    assert [(e.chunk_id, e.depth) for e in entries] == [(d1, 1), (d2, 2), (d3, 3)]
+    assert budget.exhausted is False
+    assert budget.depth_reached == 3
+
+
+def test_budget_expiring_between_depths_reports_the_last_finished_depth(
+    query_engine, chain_graph
+):
+    """The budget runs out after depth 2 finished: depth 3 is cut, depth 2 is whole."""
+    target, d1, d2, _d3 = chain_graph
+    budget = TraversalBudget(deadline=time.monotonic() + 60)
+    calls = {"n": 0}
+    original = query_engine.storage.get_callers
+
+    def expiring(node):
+        calls["n"] += 1
+        if calls["n"] == 3:  # the third lookup is the first one at depth 3
+            budget.deadline = time.monotonic() - 1
+        return original(node)
+
+    query_engine.storage.get_callers = expiring
+    entries = query_engine.get_relationships(
+        target,
+        direction="inbound",
+        relation_types=["calls"],
+        max_depth=3,
+        budget=budget,
+    )
+
+    assert [(e.chunk_id, e.depth) for e in entries] == [(d1, 1), (d2, 2)]
+    assert budget.exhausted is True
+    assert budget.depth_reached == 2
+
+
+def test_no_budget_is_the_unbounded_traversal(query_engine, chain_graph):
+    target, *_ = chain_graph
+    entries = query_engine.get_relationships(
+        target, direction="inbound", relation_types=["calls"], max_depth=3
+    )
+    assert [e.depth for e in entries] == [1, 2, 3]
+
+
+def test_td_operator_of_same_name_does_not_make_a_python_name_ambiguous(
+    query_engine, name_collision_graph
+):
+    """A TD operator named ``Logger`` carries full-id edges only, so it is no
+    competing definition for the Python class's bare-name edges."""
+    _, _, py_cls, _ = name_collision_graph
+    assert query_engine._node_variants(py_cls) == [py_cls, "Logger"]
