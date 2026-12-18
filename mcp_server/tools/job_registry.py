@@ -241,6 +241,9 @@ class JobRegistry:
                 self._run_job(spec, slot, run, job.job_id, work)
             )
             self.track_background_task(run.task)
+            run.task.add_done_callback(
+                lambda task: self._on_task_done(slot, run, job.job_id, task)
+            )
         except BaseException:
             self._release(slot, run)
             raise
@@ -255,6 +258,32 @@ class JobRegistry:
     def _release(self, slot: tuple[str, Hashable] | None, run: JobRun) -> None:
         if slot is not None and self._runs.get(slot) is run:
             del self._runs[slot]
+
+    def _on_task_done(
+        self,
+        slot: tuple[str, Hashable] | None,
+        run: JobRun,
+        job_id: str,
+        task: asyncio.Task,
+    ) -> None:
+        """Close out a task cancelled before ``_run_job`` took its first step.
+
+        asyncio throws the cancel into a task that has not started at the very
+        top of its coroutine, so neither the "cancelled" marking nor the
+        ``finally`` in ``_run_job`` runs: the job would read "running" for good
+        and its key would stay taken. A task cancelled later has already been
+        closed out there, so this finds nothing left to do. It runs on the
+        event loop and has no await, so it cannot interleave with the
+        lock-guarded sections.
+        """
+        if not task.cancelled():
+            return
+        self._release(slot, run)
+        job = self._jobs.get(job_id)
+        if job is not None and job.status == "running":
+            job.status = "error"
+            job.error = "cancelled"
+            job.finished_at = time.time()
 
     async def _run_job(
         self,
