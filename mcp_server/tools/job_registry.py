@@ -237,7 +237,9 @@ class JobRegistry:
         try:
             job = await self.create(spec.kind, spec.target)
             run.job_id = job.job_id
-            run.task = asyncio.create_task(self._run_job(spec, slot, run, work))
+            run.task = asyncio.create_task(
+                self._run_job(spec, slot, run, job.job_id, work)
+            )
             self.track_background_task(run.task)
         except BaseException:
             self._release(slot, run)
@@ -259,10 +261,10 @@ class JobRegistry:
         spec: JobSpec,
         slot: tuple[str, Hashable] | None,
         run: JobRun,
+        job_id: str,
         work: Callable[[], Awaitable[Any]],
     ) -> tuple[Any, BaseException | None]:
-        """Body of one background job (already registered as ``run.job_id``)."""
-        job_id = run.job_id
+        """Body of one background job (already registered as *job_id*)."""
         try:
             try:
                 with get_activity().operation(

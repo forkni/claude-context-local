@@ -70,7 +70,7 @@ def is_stale(project_path: str, max_age_minutes: float) -> bool:
     return True
 
 
-def reindex_now(project_path: str, max_age_minutes: int) -> tuple[bool, None]:
+def reindex_now(project_path: str, max_age_minutes: float) -> tuple[bool, None]:
     """Build full reindex machinery and reindex. Assumes staleness already confirmed.
 
     Callers reach this only after ``is_stale`` returned True (see
