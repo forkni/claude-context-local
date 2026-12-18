@@ -273,6 +273,80 @@ class TestStart:
         release.set()
         assert await run.wait() == (7, None)
 
+    async def test_cancel_before_the_first_step_marks_the_job_and_never_runs_it(self):
+        registry = JobRegistry()
+        calls = []
+
+        async def work():
+            calls.append(1)
+
+        run = await registry.start(_spec(), work)
+        run.task.cancel()  # the task has not taken its first step yet
+        with pytest.raises(asyncio.CancelledError):
+            await run.task
+
+        job = await registry.get(run.job_id)
+        assert (job.status, job.error) == ("error", "cancelled")
+        assert job.finished_at is not None
+        assert calls == []
+
+    async def test_cancel_before_the_first_step_frees_the_key(self):
+        registry = JobRegistry()
+        calls = []
+
+        async def work():
+            calls.append(1)
+            return "ran"
+
+        first = await registry.start(_spec(key="p"), work)
+        first.task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first.task
+
+        assert registry.running("auto_reindex", "p") is None
+        second = await registry.start(_spec(key="p"), work)
+        assert second is not first
+        assert await second.wait() == ("ran", None)
+        assert calls == [1]
+
+    async def test_cancel_during_the_work_marks_the_job_and_frees_the_key(self):
+        registry = JobRegistry()
+        started = asyncio.Event()
+
+        async def work():
+            started.set()
+            await asyncio.Event().wait()
+
+        run = await registry.start(_spec(key="p"), work)
+        await started.wait()
+        run.task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run.task
+
+        job = await registry.get(run.job_id)
+        assert (job.status, job.error) == ("error", "cancelled")
+        assert registry.running("auto_reindex", "p") is None
+
+    async def test_cancel_while_the_result_waits_for_the_lock_marks_the_job(self):
+        registry = JobRegistry()
+        finished = asyncio.Event()
+
+        async def work():
+            finished.set()
+            return "late"
+
+        run = await registry.start(_spec(key="p"), work)
+        async with registry._lock:
+            # The work is done; recording its result is now parked on the lock.
+            await finished.wait()
+            run.task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run.task
+
+        job = await registry.get(run.job_id)
+        assert (job.status, job.error) == ("error", "cancelled")
+        assert registry.running("auto_reindex", "p") is None
+
     async def test_work_runs_as_an_activity_that_names_the_job(self):
         registry = JobRegistry()
         seen = []
