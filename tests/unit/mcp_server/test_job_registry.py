@@ -206,6 +206,23 @@ class TestStart:
         job = await registry.get(run.job_id)
         assert (job.status, job.error) == ("error", "nope")
 
+    async def test_result_transform_is_skipped_when_the_value_means_failure(self):
+        registry = JobRegistry()
+
+        def build_result(value):
+            return {"reindexed": value["ok"]}  # needs a success-only field
+
+        async def work():
+            return {"error": "nope"}
+
+        run = await registry.start(
+            _spec(error=lambda v: v.get("error"), result=build_result), work
+        )
+
+        assert await run.wait() == ({"error": "nope"}, None)
+        job = await registry.get(run.job_id)
+        assert (job.status, job.error) == ("error", "nope")
+
     async def test_equal_keys_share_one_run_until_it_ends(self):
         registry = JobRegistry()
         release = asyncio.Event()

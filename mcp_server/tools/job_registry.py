@@ -274,7 +274,9 @@ class JobRegistry:
                 ):
                     value = await work()
                 failure = spec.error(value) if spec.error else None
-                stored = spec.result(value) if spec.result else value
+                stored = (
+                    spec.result(value) if spec.result and failure is None else value
+                )
             except asyncio.CancelledError:
                 # Never leave the job reading "running" forever.
                 await asyncio.shield(self.mark_error(job_id, "cancelled"))

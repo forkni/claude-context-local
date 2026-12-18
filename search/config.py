@@ -2555,7 +2555,8 @@ class SearchConfigManager:
         """
         if self._bool_from_env(os.environ.get("CLAUDE_DISABLE_PROJECT_OVERRIDES", "")):
             return None
-        storage_dir = storage_dir or get_active_project_storage_dir()
+        if storage_dir is None:
+            storage_dir = get_active_project_storage_dir()
         if not storage_dir:
             return None
         path = Path(storage_dir) / PROJECT_OVERRIDES_FILENAME

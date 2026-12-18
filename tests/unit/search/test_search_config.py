@@ -1438,6 +1438,18 @@ class TestLoadForStorage:
         assert config_module.get_active_project_storage_dir() is None
         assert manager.get_active_overrides_meta() is None
 
+    def test_empty_storage_dir_does_not_fall_back_to_the_active_project(
+        self, tmp_path, monkeypatch
+    ):
+        import search.config as config_module
+
+        active = tmp_path / "active"
+        _write_overrides(active, {"call_graph": {"rust_scip": True}})
+        monkeypatch.setattr(config_module, "_active_project_storage_dir", str(active))
+        manager = self._manager(tmp_path, {})
+
+        assert manager.load_for_storage("").call_graph.rust_scip is False
+
     def test_env_escape_hatch_disables_the_layer(self, tmp_path):
         storage = tmp_path / "storage"
         _write_overrides(storage, {"call_graph": {"rust_scip": True}})
