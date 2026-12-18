@@ -61,7 +61,7 @@ async def test_handle_search_code_does_not_mutate_config_singleton():
         # IntentClassifier lives in search_orchestrator
         patch("mcp_server.tools.search_orchestrator.IntentClassifier") as mock_ic_cls,
         patch(
-            "mcp_server.tools.search_handlers._check_auto_reindex",
+            "mcp_server.tools.auto_reindex.reindex_now",
             return_value=(False, None),
         ),
         # _assemble helpers (prevent format/subgraph code from blowing up on mock data)

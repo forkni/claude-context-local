@@ -12,24 +12,17 @@ from typing import Any
 from graph.graph_queries import TraversalBudget
 from mcp_server.config_schema import arg
 from mcp_server.guidance import add_system_message
-from mcp_server.model_pool_manager import get_embedder
 from mcp_server.search_factory import (
-    build_hybrid_searcher,
-    build_incremental_indexer,
-    get_index_manager,
     get_searcher,
 )
-from mcp_server.services import get_config, get_state
-from mcp_server.storage_manager import get_project_storage_dir
+from mcp_server.services import get_state
 from mcp_server.tools import responses
 from mcp_server.tools.decorators import error_handler, require_indexed_project
 from mcp_server.tools.job_registry import JobSpec, env_seconds, get_job_registry
 from mcp_server.tools.result_view import _format_search_results
 from mcp_server.tools.search_orchestrator import SearchOrchestrator
-from mcp_server.utils.config_helpers import temporary_ram_fallback_off
 from search.chunk_id import derive_symbol_hint
 from search.config import get_search_config
-from search.exceptions import DimensionMismatchError
 from search.filters import normalize_path_lower
 from search.graph_integration import prefer_real_language_nodes
 from search.graph_view import GraphView
@@ -43,183 +36,6 @@ logger = logging.getLogger(__name__)
 # ----------------------------------------------------------------------------
 # Search Code Helper Functions
 # ----------------------------------------------------------------------------
-
-
-def _is_index_stale(project_path: str, max_age_minutes: float) -> bool:
-    """Lock-free staleness pre-check: a Merkle root-hash diff, content only.
-
-    Needs no embedder or HybridSearcher — safe to call before acquiring the
-    project's reindex write lock (``search_orchestrator._execute``) so a
-    steady stream of fresh-index searches never contends for that lock.
-
-    Content-only, like ``compute_index_freshness`` (ADR-0058): the index is
-    stale exactly when the working tree differs from the snapshot. Snapshot
-    age is not consulted. An age gate added no staleness signal (the Merkle
-    root covers every tracked file: content hash for code, size+mtime for
-    the rest) and sent every first search after ``max_age_minutes`` idle
-    minutes down the full auto-reindex path to find no change: 1-8 s per
-    call in the 2026-12-10 server-log study.
-
-    Args:
-        project_path: Path to the project
-        max_age_minutes: Ignored; kept so the ``search_code`` argument and the
-            ``max_index_age_minutes`` setting stay accepted.
-
-    Returns:
-        True if the index needs reindexing (or no snapshot exists), False if
-        it matches the working tree.
-    """
-    from mcp_server.index_freshness import build_change_detector
-
-    del max_age_minutes  # content-only verdict; see docstring
-    change_detector, snapshot_mgr = build_change_detector(project_path)
-
-    if snapshot_mgr.has_snapshot(project_path) and not change_detector.quick_check(
-        project_path
-    ):
-        logger.debug(
-            f"[AUTO_REINDEX] Index for {project_path} matches the tree, skipping reindex"
-        )
-        return False
-
-    return True
-
-
-def _check_auto_reindex(project_path: str, max_age_minutes: int) -> tuple[bool, None]:
-    """Build full reindex machinery and reindex. Assumes staleness already confirmed.
-
-    Callers reach this only after ``_is_index_stale`` returned True (see
-    ``search_orchestrator._execute``), and only while holding the project's
-    reindex write lock — so this always proceeds straight to the heavy path.
-    ``IncrementalIndexer.auto_reindex_if_needed`` detects changes again under
-    the index write lock (inside ``incremental_index``), so a racing writer that
-    already reindexed while this call waited for the lock makes this a fast
-    no-op rather than a double reindex.
-
-    Args:
-        project_path: Path to the project
-        max_age_minutes: Forwarded; ignored since staleness is content-only
-
-    Returns:
-        Tuple of (reindexed: bool, None)
-        - reindexed: True if reindex was performed
-    """
-    # Load filters from project_info.json to ensure consistent filtering
-    import json
-
-    project_storage = get_project_storage_dir(project_path)
-    project_info_file = project_storage / "project_info.json"
-
-    include_dirs = None
-    exclude_dirs = None
-    include_exclusive = False
-    project_info = None
-    if project_info_file.exists():
-        try:
-            with open(project_info_file) as f:
-                project_info = json.load(f)
-
-            # Resolve effective filters (default + user-defined)
-            from search.filters import get_effective_filters
-
-            include_dirs, exclude_dirs, include_exclusive = get_effective_filters(
-                project_info
-            )
-            if include_dirs or exclude_dirs:
-                logger.info(
-                    f"[AUTO_REINDEX] Loaded filters: include={include_dirs}, "
-                    f"exclude={exclude_dirs}, include_exclusive={include_exclusive}"
-                )
-        except Exception as e:  # noqa: BLE001 - parse-recovery: project_info.json read, fall back to no filters
-            logger.warning(f"[AUTO_REINDEX] Failed to load filters: {e}")
-
-    logger.debug(
-        "[AUTO_REINDEX] Index is stale or missing, proceeding with full reindex check"
-    )
-
-    # Validate dimension compatibility BEFORE creating searcher
-    from search.dimension_validator import validate_embedder_index_compatibility
-
-    embedder = get_embedder()
-
-    try:
-        validate_embedder_index_compatibility(
-            embedder, project_storage, raise_on_mismatch=True
-        )
-    except DimensionMismatchError as e:
-        logger.error(
-            f"Dimension mismatch detected for index '{project_storage.name}': {e}. "
-            f"Existing index will be discarded and rebuilt."
-        )
-        # Continue - the incremental_indexer will handle reindex
-
-    config = get_config()
-    if config.search_mode.enable_hybrid:
-        state = get_state()
-        # Reuse the already-cached searcher instead of unconditionally
-        # building a second HybridSearcher. build_hybrid_searcher() maps
-        # code_vectors.mmap again in this same process; if state.searcher
-        # was already warm (the common case -- a stale-but-not-missing
-        # index) that second mapping was never closed (it was only bound
-        # back into state.searcher when it started out None, see below),
-        # and its live handle blocked the reindex's own clear()/save() from
-        # unlinking/rewriting the shared file (PermissionError [WinError 32]
-        # on Windows, invisible on POSIX). ADR-0025's stable index object
-        # identity is what makes reusing the cached searcher here safe --
-        # clear/resync mutate it in place, so later queries see the update
-        # instead of a discarded duplicate doing the work for nothing.
-        if (
-            state.searcher is not None
-            and state.current_project == project_path
-            and state.embedders.get("default") is embedder
-        ):
-            indexer = state.searcher
-        else:
-            indexer = build_hybrid_searcher(config, project_storage, embedder)
-        # Track project/model key eagerly (used by downstream get_searcher() routing).
-        # Searcher bind is deferred until after auto_reindex_if_needed so we never
-        # cache a HybridSearcher whose embedder was just nulled by clear_embedders().
-        if state.searcher is None or state.current_project != project_path:
-            state.current_project = project_path
-    else:
-        indexer = get_index_manager(project_path)
-    incremental_indexer = build_incremental_indexer(
-        project_path,
-        indexer,
-        embedder,
-        config=config,
-        include_dirs=include_dirs,
-        exclude_dirs=exclude_dirs,
-        include_exclusive=include_exclusive,
-    )
-
-    # Temporarily disable allow_ram_fallback during auto-reindex for performance
-    with temporary_ram_fallback_off():
-        reindex_result = incremental_indexer.auto_reindex_if_needed(
-            project_path, max_age_minutes=max_age_minutes
-        )
-
-    # A removal-only reindex changes the index too (its chunks are gone).
-    reindexed = (
-        reindex_result.files_modified > 0
-        or reindex_result.files_added > 0
-        or reindex_result.files_removed > 0
-    )
-
-    # Bind the local indexer as the cached searcher only if its embedder is still alive.
-    # clear_embedders() (called during needs_reindex paths) resets state.searcher=None AND
-    # replaces the pool entry with a fresh CodeEmbedder. The identity check (is embedder)
-    # confirms the pool still holds the same object we built indexer with — if clear_embedders
-    # ran, a new object will be in the pool and we skip the bind, letting get_searcher()
-    # construct a fresh HybridSearcher from the new embedder.
-    if (
-        config.search_mode.enable_hybrid
-        and get_state().searcher is None
-        and get_state().embedders.get("default") is embedder
-    ):
-        get_state().searcher = indexer
-
-    return reindexed, None
 
 
 def _chunk_id_path_for_hint(chunk_id: str) -> str:

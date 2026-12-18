@@ -58,6 +58,8 @@ def _env(state, *, stale, check, external=None):
             side_effect=external or (lambda _project: None),
         ),
         patch("mcp_server.tools.search_orchestrator.get_state", return_value=state),
+        # The job body takes the same lock the search waits on.
+        patch("mcp_server.tools.auto_reindex.get_state", return_value=state),
         patch(
             "mcp_server.tools.search_orchestrator.get_search_config",
             return_value=SearchConfig(),
@@ -71,9 +73,9 @@ def _env(state, *, stale, check, external=None):
             "mcp_server.tools.search_orchestrator.is_index_write_locked",
             return_value=False,
         ),
-        patch("mcp_server.tools.search_handlers._is_index_stale", return_value=stale),
+        patch("mcp_server.tools.auto_reindex.is_stale", return_value=stale),
         patch(
-            "mcp_server.tools.search_handlers._check_auto_reindex", side_effect=check
+            "mcp_server.tools.auto_reindex.reindex_now", side_effect=check
         ) as mock_check,
     ):
         mock_cm.return_value.get_search_mode_for_query.return_value = "hybrid"

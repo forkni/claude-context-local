@@ -589,7 +589,7 @@ class TestHandlerChunkerOwnership:
         )
 
     def test_check_auto_reindex_uses_for_project(self, tmp_path: Path) -> None:
-        """_check_auto_reindex builds its chunker via MultiLanguageChunker.for_project."""
+        """reindex_now builds its chunker via MultiLanguageChunker.for_project."""
         from unittest.mock import MagicMock, patch
 
         project_path = str(tmp_path / "myproject")
@@ -599,14 +599,12 @@ class TestHandlerChunkerOwnership:
             patch(
                 "chunking.multi_language_chunker.MultiLanguageChunker"
             ) as mock_chunker_cls,
-            patch(
-                "mcp_server.tools.search_handlers.get_project_storage_dir"
-            ) as mock_psd,
-            patch("mcp_server.tools.search_handlers.get_config") as mock_cfg,
-            patch("mcp_server.tools.search_handlers.get_embedder") as mock_emb,
-            patch("mcp_server.tools.search_handlers.get_index_manager"),
+            patch("mcp_server.tools.auto_reindex.get_project_storage_dir") as mock_psd,
+            patch("mcp_server.tools.auto_reindex.get_config") as mock_cfg,
+            patch("mcp_server.tools.auto_reindex.get_embedder") as mock_emb,
+            patch("mcp_server.tools.auto_reindex.get_index_manager"),
             patch("search.incremental_indexer.IncrementalIndexer") as mock_ii,
-            patch("mcp_server.tools.search_handlers.temporary_ram_fallback_off"),
+            patch("mcp_server.tools.auto_reindex.temporary_ram_fallback_off"),
             # validate_embedder_index_compatibility is a lazy in-function import
             patch("search.dimension_validator.validate_embedder_index_compatibility"),
             # SnapshotManager and ChangeDetector are lazy in-function imports
@@ -641,9 +639,9 @@ class TestHandlerChunkerOwnership:
             ii_inst.auto_reindex_if_needed.return_value = ii_result
             mock_ii.return_value = ii_inst
 
-            from mcp_server.tools.search_handlers import _check_auto_reindex
+            from mcp_server.tools.auto_reindex import reindex_now
 
-            _check_auto_reindex(project_path, max_age_minutes=60)
+            reindex_now(project_path, max_age_minutes=60)
 
         mock_chunker_cls.for_project.assert_called_once()
         mock_chunker_cls.assert_not_called()

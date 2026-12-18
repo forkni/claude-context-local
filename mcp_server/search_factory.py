@@ -87,7 +87,7 @@ def build_hybrid_searcher(
     """Construct a HybridSearcher from live config for a project's storage dir.
 
     Shared by ``get_searcher`` (the cached-lookup path) and
-    ``search_handlers._check_auto_reindex`` (the auto-reindex path) — both
+    ``auto_reindex.reindex_now`` (the auto-reindex path) — both
     built the identical 12-kwarg construction inline before this extraction
     (C3 of the ADR-0018 follow-on). Callers retain their own locking, caching,
     and error-handling around this call; only the construction itself is

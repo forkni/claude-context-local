@@ -17,7 +17,6 @@ import logging
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from mcp_server.config_schema import arg
@@ -25,13 +24,13 @@ from mcp_server.enricher_specs import ENRICHER_SPECS
 from mcp_server.search_factory import get_searcher
 from mcp_server.services import get_config, get_state
 from mcp_server.storage_manager import get_project_storage_dir
-from mcp_server.tools import responses, result_view
+from mcp_server.tools import auto_reindex, responses, result_view
 from mcp_server.tools.external_writer import (
     external_writer_activity,
     mark_external_write,
     take_finished_write,
 )
-from mcp_server.tools.job_registry import JobSpec, env_seconds, get_job_registry
+from mcp_server.tools.job_registry import env_seconds
 from mcp_server.tools.searcher_view import SearcherView
 from search.config import (
     OutputConfig,
@@ -333,40 +332,6 @@ def _remaining(deadline: float | None) -> float | None:
     return max(0.0, deadline - asyncio.get_running_loop().time())
 
 
-def _auto_reindex_spec(project: str) -> JobSpec:
-    """The background ``auto_reindex`` job: at most one per project (D5)."""
-    return JobSpec(
-        kind="auto_reindex",
-        target=project,
-        activity_kind="auto_reindex",
-        activity_project=project,
-        key=project,
-        result=lambda reindexed: {"project": project, "reindexed": reindexed},
-    )
-
-
-async def _auto_reindex_work(project: str, max_age_minutes: float) -> bool:
-    """Reindex *project* if it changed. Returns whether the index changed."""
-    from mcp_server.tools.search_handlers import _check_auto_reindex
-
-    # Exclusive write lock: drains readers already in _search (run under the
-    # read lock in run()) before reindexing runs, and blocks new readers until
-    # the index-file rewrite completes. _check_auto_reindex is blocking (can run
-    # a full incremental reindex + HybridSearcher construction), so offload to a
-    # thread. incremental_index re-detects changes under this lock, so a racing
-    # writer's reindex makes it a no-op.
-    async with get_state().get_reindex_rwlock(project).write():
-        get_activity().set_phase("checking for changes")
-        reindexed, _ = await asyncio.to_thread(
-            _check_auto_reindex, project, max_age_minutes
-        )
-        # Reset inside the write lock so no reader can ever grab the stale
-        # searcher between reindex and reset.
-        if reindexed:
-            get_state().reset_searcher()
-    return bool(reindexed)
-
-
 class SearchOrchestrator:
     """Orchestrates search execution and result assembly.
 
@@ -404,8 +369,6 @@ class SearchOrchestrator:
         that follows. Returns a dict for a DimensionMismatchError or the busy
         reply.
         """
-        from mcp_server.tools.search_handlers import _is_index_stale
-
         current_project = get_state().current_project
         reindexed_flag = False
         if plan.auto_reindex and current_project:
@@ -415,7 +378,7 @@ class SearchOrchestrator:
             # for the reindex write lock below.
             try:
                 stale = await asyncio.to_thread(
-                    _is_index_stale, current_project, plan.max_age_minutes
+                    auto_reindex.is_stale, current_project, plan.max_age_minutes
                 )
             except DimensionMismatchError as e:
                 return responses.dimension_mismatch(e)
@@ -436,24 +399,15 @@ class SearchOrchestrator:
                         f"[AUTO_REINDEX] skipped for {current_project} — "
                         "another process holds the index write lock"
                     )
-                elif (
-                    get_job_registry().running("auto_reindex", current_project)
-                    is not None
-                    or rwlock.writer_active
-                ):
+                elif auto_reindex.running(current_project) or rwlock.writer_active:
                     # D4: that writer refreshes the index; wait for it in run().
                     logger.info(
                         f"[AUTO_REINDEX] skipped for {current_project} — "
                         "another reindex is already running"
                     )
                 else:
-                    # start() registers the run before its first await, so two
-                    # stale searches can never start two jobs for one project.
-                    run = await get_job_registry().start(
-                        _auto_reindex_spec(current_project),
-                        partial(
-                            _auto_reindex_work, current_project, plan.max_age_minutes
-                        ),
+                    run = await auto_reindex.start(
+                        current_project, plan.max_age_minutes
                     )
                     try:
                         reindexed, err = await run.wait(_remaining(deadline))
@@ -498,9 +452,9 @@ class SearchOrchestrator:
     @staticmethod
     def _busy_reply(project: str) -> dict:
         """Busy reply for *project*, naming the auto-reindex job if one runs."""
-        run = get_job_registry().running("auto_reindex", project)
+        run = auto_reindex.running(project)
         job_id = run.job_id if run is not None else None
-        activity = responses.activity_with_job(project, job_id, "auto_reindex")
+        activity = responses.activity_with_job(project, job_id, auto_reindex.KIND)
         if job_id is None:
             # Only index work is what this search waits on.
             job_id = next(

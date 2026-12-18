@@ -53,7 +53,7 @@ def mock_get_project_storage_dir_global(tmp_path):
 
     # Patch only in modules that use get_project_storage_dir:
     # - config_handlers (switch_project)
-    # - search_handlers (_check_auto_reindex)
+    # - auto_reindex (reindex_now)
     # - index_handlers (clear_index, index_directory)
     # NOTE: status_handlers does NOT use get_project_storage_dir
     with (
@@ -62,7 +62,7 @@ def mock_get_project_storage_dir_global(tmp_path):
             return_value=mock_storage_dir,
         ),
         patch(
-            "mcp_server.tools.search_handlers.get_project_storage_dir",
+            "mcp_server.tools.auto_reindex.get_project_storage_dir",
             return_value=mock_storage_dir,
         ),
         patch(
@@ -1476,11 +1476,11 @@ async def test_handle_search_code_no_index():
         patch("mcp_server.tools.search_orchestrator.get_config"),
         patch("mcp_server.tools.search_orchestrator.IntentClassifier") as mock_ic,
         patch(
-            "mcp_server.tools.search_handlers._is_index_stale",
+            "mcp_server.tools.auto_reindex.is_stale",
             return_value=False,
         ),
         patch(
-            "mcp_server.tools.search_handlers._check_auto_reindex",
+            "mcp_server.tools.auto_reindex.reindex_now",
             return_value=(False, None),
         ),
     ):
@@ -1529,11 +1529,11 @@ async def test_handle_search_code_hybrid_searcher_ready():
         patch("mcp_server.tools.search_orchestrator.get_config") as mock_cfg,
         patch("mcp_server.tools.search_orchestrator.IntentClassifier") as mock_ic,
         patch(
-            "mcp_server.tools.search_handlers._is_index_stale",
+            "mcp_server.tools.auto_reindex.is_stale",
             return_value=False,
         ),
         patch(
-            "mcp_server.tools.search_handlers._check_auto_reindex",
+            "mcp_server.tools.auto_reindex.reindex_now",
             return_value=(False, None),
         ),
         patch(
@@ -1612,11 +1612,11 @@ async def test_handle_search_code_hybrid_searcher_not_ready():
         patch("mcp_server.tools.search_orchestrator.get_config"),
         patch("mcp_server.tools.search_orchestrator.IntentClassifier") as mock_ic,
         patch(
-            "mcp_server.tools.search_handlers._is_index_stale",
+            "mcp_server.tools.auto_reindex.is_stale",
             return_value=False,
         ),
         patch(
-            "mcp_server.tools.search_handlers._check_auto_reindex",
+            "mcp_server.tools.auto_reindex.reindex_now",
             return_value=(False, None),
         ),
     ):
