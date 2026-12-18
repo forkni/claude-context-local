@@ -2,7 +2,7 @@
 
 Defines the attribute key names used on nodes and edges of the
 ``CodeGraphStorage`` MultiDiGraph, plus the canonical forward→reverse
-relationship-type mapping.
+relationship-type mapping and the default edge-type traversal weights.
 
 Design rules
 ------------
@@ -107,6 +107,47 @@ REVERSE_RELATIONS: dict[str, str] = {
     "shares_tag": "shares_tag",
     # Clone COMP -> Clone Master (ADR-0072).
     "clones": "cloned_by",
+}
+
+
+# Edge-type weights for weighted BFS (SOG paper: data flow > control flow > effect flow)
+# Higher weight = higher priority in graph traversal
+DEFAULT_EDGE_WEIGHTS: dict[str, float] = {
+    "calls": 1.0,  # Most important for code understanding
+    "inherits": 0.9,  # Critical for class hierarchies
+    "implements": 0.9,  # Critical for interface patterns
+    "overrides": 0.85,  # Important for polymorphism
+    "uses_type": 0.7,  # Type usage
+    "instantiates": 0.7,  # Object creation
+    "decorates": 0.5,  # Moderate signal
+    "raises": 0.4,  # Exception patterns
+    "catches": 0.4,  # Exception patterns
+    "imports": 0.3,  # Low signal - most code imports many things
+    "assigns_to": 0.5,  # Assignment tracking
+    "reads_from": 0.5,  # Read tracking
+    "defines_constant": 0.4,  # Constant definitions
+    "defines_enum_member": 0.4,  # Enum members
+    "defines_class_attr": 0.5,  # Class attributes
+    "defines_field": 0.5,  # Dataclass fields
+    "uses_constant": 0.4,  # Constant usage
+    "uses_default": 0.3,  # Default parameter values
+    "uses_global": 0.3,  # Global references
+    "asserts_type": 0.4,  # Type assertions
+    "uses_context_manager": 0.4,  # Context manager usage
+    # TouchDesigner network edges (ADR-0062). Data flow first: a wire or a
+    # parent/child link is the TD equivalent of a call; a docked or scripting
+    # DAT is the operator's code; parameter references are weaker signals; a
+    # shared tag is a grouping hint only.
+    "wires_to": 0.9,
+    "contains": 0.9,
+    "docked_to": 0.8,
+    "scripted_by": 0.8,
+    "references_op": 0.7,
+    "binds_to": 0.7,
+    "exports_to": 0.7,
+    "shares_tag": 0.3,
+    "clones": 0.8,  # A clone master is the operator's definition -- same tier
+    # as docked_to/scripted_by, above the 0.7 parameter-reference tier.
 }
 
 

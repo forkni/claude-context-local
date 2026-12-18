@@ -124,11 +124,11 @@ def _patch_execute(real_sc=None, project="/test"):
                 "mcp_server.tools.search_orchestrator.get_searcher"
             ) as mock_get_searcher,
             patch(
-                "mcp_server.tools.search_handlers._is_index_stale",
+                "mcp_server.tools.auto_reindex.is_stale",
                 return_value=True,
             ),
             patch(
-                "mcp_server.tools.search_handlers._check_auto_reindex",
+                "mcp_server.tools.auto_reindex.reindex_now",
                 return_value=(False, None),
             ),
         ):
@@ -209,7 +209,7 @@ class TestExecuteDimensionMismatch:
         with (
             _patch_execute() as (_, _gs),
             patch(
-                "mcp_server.tools.search_handlers._check_auto_reindex",
+                "mcp_server.tools.auto_reindex.reindex_now",
                 side_effect=err,
             ),
         ):
@@ -310,9 +310,7 @@ class TestExecuteHappyPath:
         searcher = _make_ready_searcher()
         with (
             _patch_execute() as (_, mock_gs),
-            patch(
-                "mcp_server.tools.search_handlers._check_auto_reindex"
-            ) as mock_reindex,
+            patch("mcp_server.tools.auto_reindex.reindex_now") as mock_reindex,
         ):
             mock_gs.return_value = searcher
             await _run_execute(SearchOrchestrator(), plan)
@@ -338,9 +336,7 @@ class TestExecuteIndexWriteLockPreGate:
                 "mcp_server.tools.search_orchestrator.is_index_write_locked",
                 return_value=True,
             ),
-            patch(
-                "mcp_server.tools.search_handlers._check_auto_reindex"
-            ) as mock_reindex,
+            patch("mcp_server.tools.auto_reindex.reindex_now") as mock_reindex,
         ):
             mock_gs.return_value = searcher
             result = await _run_execute(SearchOrchestrator(), plan)
@@ -361,7 +357,7 @@ class TestExecuteIndexWriteLockPreGate:
                 return_value=False,
             ),
             patch(
-                "mcp_server.tools.search_handlers._check_auto_reindex",
+                "mcp_server.tools.auto_reindex.reindex_now",
                 return_value=(False, None),
             ) as mock_reindex,
         ):
@@ -520,6 +516,8 @@ class TestExecuteConcurrencyIntegration:
 
         with (
             patch("mcp_server.tools.search_orchestrator.get_state", return_value=state),
+            # The job body takes the same lock the searches wait on.
+            patch("mcp_server.tools.auto_reindex.get_state", return_value=state),
             patch(
                 "mcp_server.tools.search_orchestrator.get_search_config",
                 return_value=sc,
@@ -531,11 +529,11 @@ class TestExecuteConcurrencyIntegration:
                 new=lambda: searcher,
             ),
             patch(
-                "mcp_server.tools.search_handlers._is_index_stale",
+                "mcp_server.tools.auto_reindex.is_stale",
                 side_effect=fake_is_index_stale,
             ),
             patch(
-                "mcp_server.tools.search_handlers._check_auto_reindex",
+                "mcp_server.tools.auto_reindex.reindex_now",
                 side_effect=fake_check_auto_reindex,
             ),
         ):

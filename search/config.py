@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, cast
 
 # Import DEFAULT_EDGE_WEIGHTS for ego-graph weighted BFS
-from graph.graph_storage import DEFAULT_EDGE_WEIGHTS
+from graph.schema import DEFAULT_EDGE_WEIGHTS
 from search.config_paths import resolve_config_path
 from utils.atomic_io import write_json_atomic
 
@@ -2543,16 +2543,20 @@ class SearchConfigManager:
         # config. RLock because get_active_overrides_meta() re-enters load_config().
         self._lock = threading.RLock()
 
-    def _resolve_overrides_path(self) -> Path | None:
-        """Path to the active project's search_overrides.json, or None.
+    def _resolve_overrides_path(
+        self, storage_dir: str | Path | None = None
+    ) -> Path | None:
+        """Path to a project's search_overrides.json, or None.
 
-        None when no active project storage dir is set, the file does not
-        exist, or ``CLAUDE_DISABLE_PROJECT_OVERRIDES`` is truthy (escape hatch
-        checked before anything else).
+        *storage_dir* defaults to the active project's. None when there is no
+        storage dir, the file does not exist, or
+        ``CLAUDE_DISABLE_PROJECT_OVERRIDES`` is truthy (escape hatch checked
+        before anything else).
         """
         if self._bool_from_env(os.environ.get("CLAUDE_DISABLE_PROJECT_OVERRIDES", "")):
             return None
-        storage_dir = get_active_project_storage_dir()
+        if storage_dir is None:
+            storage_dir = get_active_project_storage_dir()
         if not storage_dir:
             return None
         path = Path(storage_dir) / PROJECT_OVERRIDES_FILENAME
@@ -2640,15 +2644,7 @@ class SearchConfigManager:
                     with open(_read_path) as f:
                         raw = json.load(f)
                     self.logger.info(f"Loaded search config from {_read_path}")
-                    # Normalise to nested format so env overrides can be deep-merged
-                    # without mixing flat and nested keys in a single dict.
-                    file_is_nested = any(
-                        isinstance(v, dict) and k in SearchConfig._SUBCONFIG_NAMES
-                        for k, v in raw.items()
-                    )
-                    config_dict = (
-                        raw if file_is_nested else SearchConfig._flat_to_nested(raw)
-                    )
+                    config_dict = self._nested_layer(raw)
                     # Keep only what the real file held: the template is not a
                     # file that can vanish, so it is never kept.
                     if _read_path == _config_path:
@@ -2662,46 +2658,9 @@ class SearchConfigManager:
                     config_dict, _read_path, "file missing or unreadable"
                 )
 
-            # Per-project overrides (ADR-0014): deep-merged over the global file so
-            # probe results apply only to the active project.  Env vars are merged
-            # last (below) and therefore still win — the human-in-the-loop escape.
-            # The enable flag is read from the GLOBAL layer only, so an overrides
-            # file can never re-enable itself.
-            self._active_overrides_meta = None
-            if override_path is not None and config_dict.get("performance", {}).get(
-                "enable_project_overrides", True
-            ):
-                try:
-                    with open(override_path) as f:
-                        raw_overrides = json.load(f)
-                    overrides = raw_overrides.get("overrides") or {}
-                    if not isinstance(overrides, dict):
-                        raise TypeError("'overrides' must be a JSON object")
-                    _deep_merge(config_dict, overrides)
-                    self._active_overrides_meta = {
-                        "path": str(override_path),
-                        "probe_version": raw_overrides.get("probe_version"),
-                        "generated_at": raw_overrides.get("generated_at"),
-                        "keys": _dotted_keys(overrides),
-                    }
-                    self.logger.info(
-                        f"Applied project overrides from {override_path}: "
-                        f"{', '.join(self._active_overrides_meta['keys']) or '(none)'}"
-                    )
-                except Exception as e:  # noqa: BLE001 - parse-recovery: malformed overrides file, skip the layer
-                    self.logger.warning(
-                        f"Failed to load project overrides {override_path}: {e}"
-                    )
-
-            # Translate env-var flat keys to nested and deep-merge so they apply over
-            # a nested config file (previously the update() call was a no-op for nested
-            # files because the flat env keys were never read by the nested branch).
-            env_overrides = self._load_from_environment()
-            env_nested = SearchConfig._flat_to_nested(env_overrides)
-            _deep_merge(config_dict, env_nested)
-
-            # Create config object
-            self._config = SearchConfig.from_dict(config_dict)
+            self._config, self._active_overrides_meta = self._merge_layers(
+                config_dict, override_path
+            )
 
             # Store mtimes after loading
             self._config_mtime = current_mtime
@@ -2713,6 +2672,92 @@ class SearchConfigManager:
             )
 
             return self._config
+
+    @staticmethod
+    def _nested_layer(raw: dict[str, Any]) -> dict[str, Any]:
+        """A parsed config file in nested form.
+
+        Normalised to nested format so env overrides can be deep-merged without
+        mixing flat and nested keys in a single dict.
+        """
+        file_is_nested = any(
+            isinstance(v, dict) and k in SearchConfig._SUBCONFIG_NAMES
+            for k, v in raw.items()
+        )
+        return raw if file_is_nested else SearchConfig._flat_to_nested(raw)
+
+    def _merge_layers(
+        self, config_dict: dict[str, Any], override_path: Path | None
+    ) -> tuple[SearchConfig, dict[str, Any] | None]:
+        """Merge the project overrides and the environment over *config_dict*.
+
+        Returns the config and the provenance of the applied overrides (None
+        when none applied). *config_dict* is the global file layer and is
+        changed in place.
+        """
+        # Per-project overrides (ADR-0014): deep-merged over the global file so
+        # probe results apply only to the active project.  Env vars are merged
+        # last (below) and therefore still win — the human-in-the-loop escape.
+        # The enable flag is read from the GLOBAL layer only, so an overrides
+        # file can never re-enable itself.
+        overrides_meta: dict[str, Any] | None = None
+        if override_path is not None and config_dict.get("performance", {}).get(
+            "enable_project_overrides", True
+        ):
+            try:
+                with open(override_path) as f:
+                    raw_overrides = json.load(f)
+                overrides = raw_overrides.get("overrides") or {}
+                if not isinstance(overrides, dict):
+                    raise TypeError("'overrides' must be a JSON object")
+                _deep_merge(config_dict, overrides)
+                overrides_meta = {
+                    "path": str(override_path),
+                    "probe_version": raw_overrides.get("probe_version"),
+                    "generated_at": raw_overrides.get("generated_at"),
+                    "keys": _dotted_keys(overrides),
+                }
+                self.logger.info(
+                    f"Applied project overrides from {override_path}: "
+                    f"{', '.join(overrides_meta['keys']) or '(none)'}"
+                )
+            except Exception as e:  # noqa: BLE001 - parse-recovery: malformed overrides file, skip the layer
+                self.logger.warning(
+                    f"Failed to load project overrides {override_path}: {e}"
+                )
+
+        # Translate env-var flat keys to nested and deep-merge so they apply over
+        # a nested config file (previously the update() call was a no-op for nested
+        # files because the flat env keys were never read by the nested branch).
+        env_overrides = self._load_from_environment()
+        env_nested = SearchConfig._flat_to_nested(env_overrides)
+        _deep_merge(config_dict, env_nested)
+
+        return SearchConfig.from_dict(config_dict), overrides_meta
+
+    def load_for_storage(self, storage_dir: str | Path) -> SearchConfig:
+        """The config the server would load for the project stored in *storage_dir*.
+
+        Reads the files fresh and caches nothing, and leaves the active project
+        and this manager's cache alone: for tools that look at several projects
+        (the launcher's project lists). A missing base file falls back to the
+        template, and an unreadable one to defaults, as in :meth:`load_config`.
+        """
+        path = Path(self.config_file)
+        if not path.exists():
+            path = path.with_name(path.name + ".example")
+        config_dict: dict[str, Any] = {}
+        try:
+            with open(path) as f:
+                config_dict = self._nested_layer(json.load(f))
+        except OSError:
+            pass
+        except Exception as e:  # noqa: BLE001 - parse-recovery: malformed config file, fall back to defaults
+            self.logger.warning(f"Failed to load config file {path}: {e}")
+        config, _ = self._merge_layers(
+            config_dict, self._resolve_overrides_path(storage_dir)
+        )
+        return config
 
     def _reuse_last_file_layer(
         self, config_dict: dict[str, Any], path: Path, reason: object

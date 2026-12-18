@@ -362,7 +362,7 @@ class TestUserFilterPreservation:
 
         _patches = [
             patch(
-                "mcp_server.tools.search_handlers.get_project_storage_dir",
+                "mcp_server.tools.auto_reindex.get_project_storage_dir",
                 return_value=project_dir,
             ),
             # Patch only the factory classmethod: replacing the whole class
@@ -372,17 +372,15 @@ class TestUserFilterPreservation:
                 MultiLanguageChunker, "for_project", CapturingChunker.for_project
             ),
             patch(
-                "mcp_server.tools.search_handlers.get_embedder",
+                "mcp_server.tools.auto_reindex.get_embedder",
                 return_value=MagicMock(),
             ),
             patch(
                 "search.incremental_indexer.IncrementalIndexer",
                 return_value=ii_instance,
             ),
-            patch("mcp_server.tools.search_handlers.get_config", return_value=cfg),
-            patch(
-                "mcp_server.tools.search_handlers.get_state", return_value=MagicMock()
-            ),
+            patch("mcp_server.tools.auto_reindex.get_config", return_value=cfg),
+            patch("mcp_server.tools.auto_reindex.get_state", return_value=MagicMock()),
             # SnapshotManager / ChangeDetector are locally imported inside the function
             patch(
                 "merkle.snapshot_manager.SnapshotManager", return_value=snap_instance
@@ -396,9 +394,9 @@ class TestUserFilterPreservation:
         with ExitStack() as stack:
             for p in _patches:
                 stack.enter_context(p)
-            from mcp_server.tools.search_handlers import _check_auto_reindex
+            from mcp_server.tools.auto_reindex import reindex_now
 
-            _check_auto_reindex("/fake/project", max_age_minutes=0)
+            reindex_now("/fake/project", max_age_minutes=0)
 
         assert chunker_calls, "MultiLanguageChunker was never constructed"
         args, kwargs = chunker_calls[0]

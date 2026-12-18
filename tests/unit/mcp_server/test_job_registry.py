@@ -7,7 +7,10 @@ separately in test_index_handlers.py / test_tool_handlers.py.
 
 import asyncio
 
-from mcp_server.tools.job_registry import JobRegistry, get_job_registry
+import pytest
+
+from mcp_server.tools.job_registry import JobRegistry, JobSpec, get_job_registry
+from utils.activity import get_activity
 
 
 class TestJobLifecycle:
@@ -152,3 +155,134 @@ class TestTrackBackgroundTask:
 class TestGetJobRegistrySingleton:
     def test_returns_same_instance(self):
         assert get_job_registry() is get_job_registry()
+
+
+def _spec(**overrides) -> JobSpec:
+    fields = {
+        "kind": "auto_reindex",
+        "target": "/p",
+        "activity_kind": "auto_reindex",
+        "activity_project": "/p",
+    }
+    return JobSpec(**{**fields, **overrides})
+
+
+class TestStart:
+    async def test_stores_the_built_result_and_returns_the_value(self):
+        registry = JobRegistry()
+
+        async def work():
+            return True
+
+        run = await registry.start(_spec(result=lambda v: {"reindexed": v}), work)
+
+        assert await run.wait() == (True, None)
+        job = await registry.get(run.job_id)
+        assert (job.status, job.result) == ("done", {"reindexed": True})
+
+    async def test_exception_is_returned_and_marked(self):
+        registry = JobRegistry()
+
+        async def work():
+            raise RuntimeError("disk full")
+
+        run = await registry.start(_spec(), work)
+        value, err = await run.wait()
+
+        assert value is None
+        assert str(err) == "disk full"
+        job = await registry.get(run.job_id)
+        assert (job.status, job.error) == ("error", "disk full")
+
+    async def test_value_that_means_failure_marks_the_job(self):
+        registry = JobRegistry()
+
+        async def work():
+            return {"error": "nope"}
+
+        run = await registry.start(_spec(error=lambda v: v.get("error")), work)
+
+        assert await run.wait() == ({"error": "nope"}, None)
+        job = await registry.get(run.job_id)
+        assert (job.status, job.error) == ("error", "nope")
+
+    async def test_result_transform_is_skipped_when_the_value_means_failure(self):
+        registry = JobRegistry()
+
+        def build_result(value):
+            return {"reindexed": value["ok"]}  # needs a success-only field
+
+        async def work():
+            return {"error": "nope"}
+
+        run = await registry.start(
+            _spec(error=lambda v: v.get("error"), result=build_result), work
+        )
+
+        assert await run.wait() == ({"error": "nope"}, None)
+        job = await registry.get(run.job_id)
+        assert (job.status, job.error) == ("error", "nope")
+
+    async def test_equal_keys_share_one_run_until_it_ends(self):
+        registry = JobRegistry()
+        release = asyncio.Event()
+        calls = []
+
+        async def work():
+            calls.append(1)
+            await release.wait()
+
+        first, second = await asyncio.gather(
+            registry.start(_spec(key="p"), work),
+            registry.start(_spec(key="p"), work),
+        )
+        assert first is second
+        assert registry.running("auto_reindex", "p") is first
+
+        release.set()
+        await first.wait()
+
+        assert registry.running("auto_reindex", "p") is None
+        assert calls == [1]
+
+    async def test_no_key_never_shares(self):
+        registry = JobRegistry()
+
+        async def work():
+            return None
+
+        first = await registry.start(_spec(), work)
+        second = await registry.start(_spec(), work)
+
+        assert first.job_id != second.job_id
+        await first.wait()
+        await second.wait()
+
+    async def test_wait_timeout_leaves_the_work_running(self):
+        registry = JobRegistry()
+        release = asyncio.Event()
+
+        async def work():
+            await release.wait()
+            return 7
+
+        run = await registry.start(_spec(), work)
+        with pytest.raises(TimeoutError):
+            await run.wait(0)
+
+        release.set()
+        assert await run.wait() == (7, None)
+
+    async def test_work_runs_as_an_activity_that_names_the_job(self):
+        registry = JobRegistry()
+        seen = []
+
+        async def work():
+            seen.extend(get_activity().snapshot("/p"))
+
+        run = await registry.start(_spec(), work)
+        await run.wait()
+
+        assert [(op["kind"], op["job_id"]) for op in seen] == [
+            ("auto_reindex", run.job_id)
+        ]

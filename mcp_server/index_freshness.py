@@ -14,7 +14,7 @@ answer that question directly. ``ChangeDetector`` must be built with the same
 falls off the stat-hash fast path and the comparison reports false-positive
 changes on an untouched tree -- see ``merkle.change_detector.ChangeDetector``.
 Three call sites already built this construction independently
-(``_is_index_stale``, ``_check_auto_reindex``,
+(``auto_reindex.is_stale``, ``auto_reindex.reindex_now``,
 ``IncrementalIndexer.needs_reindex``); route new callers through here instead
 of adding a fourth.
 

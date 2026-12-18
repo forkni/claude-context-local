@@ -1,4 +1,4 @@
-"""Regression tests for the search_code staleness gate (``_is_index_stale``).
+"""Regression tests for the search_code staleness gate (``is_stale``).
 
 The gate decides staleness by file content only (ADR-0058). It once also
 treated a snapshot older than ``max_age_minutes`` as stale with no diff, which
@@ -18,7 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from mcp_server.index_freshness import build_change_detector, compute_index_freshness
-from mcp_server.tools.search_handlers import _is_index_stale
+from mcp_server.tools.auto_reindex import is_stale
 from merkle.snapshot_manager import SnapshotManager
 
 
@@ -73,12 +73,12 @@ def _assert_agrees(project, stale: bool) -> None:
 
 
 def test_no_snapshot_is_stale(project):
-    assert _is_index_stale(str(project), 30) is True
+    assert is_stale(str(project), 30) is True
 
 
 def test_fresh_unchanged_is_current(project):
     _index(project)
-    assert _is_index_stale(str(project), 30) is False
+    assert is_stale(str(project), 30) is False
 
 
 @pytest.mark.parametrize("max_age_minutes", [30, 1, 0], ids=["max30m", "max1m", "max0"])
@@ -87,7 +87,7 @@ def test_old_unchanged_snapshot_is_current(project, snapshot_mgr, max_age_minute
     _index(project)
     _backdate(snapshot_mgr, project, TWO_HOURS)
 
-    assert _is_index_stale(str(project), max_age_minutes) is False
+    assert is_stale(str(project), max_age_minutes) is False
     _assert_agrees(project, stale=False)
 
 
@@ -130,5 +130,5 @@ def test_any_change_is_stale_at_any_age(project, snapshot_mgr, mutate, age_secon
         _backdate(snapshot_mgr, project, age_seconds)
     mutate(project)
 
-    assert _is_index_stale(str(project), 10_000) is True
+    assert is_stale(str(project), 10_000) is True
     _assert_agrees(project, stale=True)

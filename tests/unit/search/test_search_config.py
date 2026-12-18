@@ -1392,3 +1392,92 @@ class TestF2LLM1p7BRegistryEntry:
         config = manager.load_config()
         assert config.embedding.model_name == self.NAME
         assert config.embedding.dimension == 2048
+
+
+class TestLoadForStorage:
+    """SearchConfigManager.load_for_storage: one project's config, no global state."""
+
+    @staticmethod
+    def _manager(tmp_path, global_config=None):
+        from search.config import SearchConfigManager
+
+        config_file = tmp_path / "search_config.json"
+        if global_config is not None:
+            config_file.write_text(json.dumps(global_config))
+        return SearchConfigManager(config_file=str(config_file))
+
+    def test_applies_that_storage_dirs_overrides(self, tmp_path):
+        storage = tmp_path / "storage"
+        _write_overrides(storage, {"call_graph": {"rust_scip": True}})
+        manager = self._manager(tmp_path, {"call_graph": {"rust_scip": False}})
+
+        assert manager.load_for_storage(storage).call_graph.rust_scip is True
+
+    def test_matches_load_config_with_that_dir_active(self, tmp_path, monkeypatch):
+        import search.config as config_module
+
+        storage = tmp_path / "storage"
+        _write_overrides(storage, {"performance": {"max_chunking_workers": 12}})
+        manager = self._manager(tmp_path, {"performance": {"max_chunking_workers": 3}})
+
+        loaded = manager.load_for_storage(storage)
+        monkeypatch.setattr(config_module, "_active_project_storage_dir", str(storage))
+
+        assert loaded.to_dict() == manager.load_config().to_dict()
+
+    def test_leaves_the_active_project_alone(self, tmp_path, monkeypatch):
+        import search.config as config_module
+
+        monkeypatch.setattr(config_module, "_active_project_storage_dir", None)
+        storage = tmp_path / "storage"
+        _write_overrides(storage, {"call_graph": {"rust_scip": True}})
+        manager = self._manager(tmp_path, {})
+
+        manager.load_for_storage(storage)
+
+        assert config_module.get_active_project_storage_dir() is None
+        assert manager.get_active_overrides_meta() is None
+
+    def test_empty_storage_dir_does_not_fall_back_to_the_active_project(
+        self, tmp_path, monkeypatch
+    ):
+        import search.config as config_module
+
+        active = tmp_path / "active"
+        _write_overrides(active, {"call_graph": {"rust_scip": True}})
+        monkeypatch.setattr(config_module, "_active_project_storage_dir", str(active))
+        manager = self._manager(tmp_path, {})
+
+        assert manager.load_for_storage("").call_graph.rust_scip is False
+
+    def test_env_escape_hatch_disables_the_layer(self, tmp_path):
+        storage = tmp_path / "storage"
+        _write_overrides(storage, {"call_graph": {"rust_scip": True}})
+        manager = self._manager(tmp_path, {})
+
+        with patch.dict(os.environ, {"CLAUDE_DISABLE_PROJECT_OVERRIDES": "1"}):
+            assert manager.load_for_storage(storage).call_graph.rust_scip is False
+
+    def test_global_switch_disables_the_layer(self, tmp_path):
+        storage = tmp_path / "storage"
+        _write_overrides(storage, {"call_graph": {"rust_scip": True}})
+        manager = self._manager(
+            tmp_path, {"performance": {"enable_project_overrides": False}}
+        )
+
+        assert manager.load_for_storage(storage).call_graph.rust_scip is False
+
+    def test_missing_config_file_falls_back_to_the_template(self, tmp_path):
+        (tmp_path / "search_config.json.example").write_text(
+            json.dumps({"call_graph": {"rust_scip": True}})
+        )
+        manager = self._manager(tmp_path)
+
+        assert manager.load_for_storage(tmp_path / "none").call_graph.rust_scip is True
+
+    def test_malformed_config_file_gives_defaults(self, tmp_path):
+        config_file = tmp_path / "search_config.json"
+        config_file.write_text("{not valid json")
+        manager = self._manager(tmp_path)
+
+        assert manager.load_for_storage(tmp_path / "none").call_graph.rust_scip is False

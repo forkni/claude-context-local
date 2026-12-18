@@ -1,8 +1,9 @@
 """List indexed projects grouped by path with model details.
 
 STANDALONE VERSION - No ML imports to avoid PyTorch crash.
-Uses only Python stdlib (``--freshness`` is the exception: it loads the
-server's index check, see ``project_status.index_statuses``).
+Reads config and Merkle data through ``project_status`` (the server's own
+modules, no torch); ``--freshness`` also loads the server's index check, see
+``project_status.index_statuses``.
 
 ``--scip`` adds a ``SCIP:`` line (Rust SCIP table state) and ``--freshness``
 an ``Index:`` line per model (search index current or stale).

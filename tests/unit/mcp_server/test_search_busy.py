@@ -58,6 +58,8 @@ def _env(state, *, stale, check, external=None):
             side_effect=external or (lambda _project: None),
         ),
         patch("mcp_server.tools.search_orchestrator.get_state", return_value=state),
+        # The job body takes the same lock the search waits on.
+        patch("mcp_server.tools.auto_reindex.get_state", return_value=state),
         patch(
             "mcp_server.tools.search_orchestrator.get_search_config",
             return_value=SearchConfig(),
@@ -71,9 +73,9 @@ def _env(state, *, stale, check, external=None):
             "mcp_server.tools.search_orchestrator.is_index_write_locked",
             return_value=False,
         ),
-        patch("mcp_server.tools.search_handlers._is_index_stale", return_value=stale),
+        patch("mcp_server.tools.auto_reindex.is_stale", return_value=stale),
         patch(
-            "mcp_server.tools.search_handlers._check_auto_reindex", side_effect=check
+            "mcp_server.tools.auto_reindex.reindex_now", side_effect=check
         ) as mock_check,
     ):
         mock_cm.return_value.get_search_mode_for_query.return_value = "hybrid"
@@ -89,7 +91,7 @@ def state():
     external_writer._seen.clear()
     yield s
     external_writer._seen.clear()
-    assert so._AUTO_REINDEX_RUNS == {}
+    assert get_job_registry()._runs == {}
 
 
 @pytest.fixture
@@ -268,6 +270,34 @@ class TestBusyReply:
         assert "Indexing /busy-project: embedding 40/100" in result["message"]
 
     @pytest.mark.asyncio
+    async def test_older_find_connections_is_not_reported_as_the_blocker(
+        self, state, short_wait
+    ):
+        release = asyncio.Event()
+        entered = asyncio.Event()
+
+        async def manual_index():
+            with get_activity().operation(
+                "index", project=PROJECT, job_id="index_directory-9"
+            ):
+                async with state.get_reindex_rwlock(PROJECT).write():
+                    entered.set()
+                    await release.wait()
+
+        with get_activity().operation(
+            "find_connections", project=PROJECT, job_id="find_connections-1"
+        ):
+            holder = asyncio.create_task(manual_index())
+            await entered.wait()
+            with _env(state, stale=False, check=lambda *a: (False, None)):
+                result = await so.SearchOrchestrator().run(dict(ARGS))
+            release.set()
+            await holder
+
+        assert result["job_id"] == "index_directory-9"
+        assert result["message"].startswith("Indexing /busy-project")
+
+    @pytest.mark.asyncio
     async def test_stale_search_skips_own_reindex_while_writer_active(
         self, state, short_wait
     ):
@@ -333,7 +363,7 @@ class TestBackgroundAutoReindex:
             assert op["job_id"] == first["job_id"]
 
             done.set()
-            run = so._AUTO_REINDEX_RUNS.get(PROJECT)
+            run = get_job_registry().running("auto_reindex", PROJECT)
             if run is not None:
                 await run.task
             assert mock_check.call_count == 1
@@ -362,7 +392,7 @@ class TestBackgroundAutoReindex:
             assert result["server_activity"][0]["job_id"] == result["job_id"]
             assert "Another index operation" not in result["message"]
             release.set()
-            await so._AUTO_REINDEX_RUNS[PROJECT].task
+            await get_job_registry().running("auto_reindex", PROJECT).task
 
     @pytest.mark.asyncio
     async def test_cancelled_job_is_marked_error(self, state, monkeypatch):
@@ -377,7 +407,7 @@ class TestBackgroundAutoReindex:
 
         with _env(state, stale=True, check=slow_check):
             result = await so.SearchOrchestrator().run(dict(ARGS))
-            task = so._AUTO_REINDEX_RUNS[PROJECT].task
+            task = get_job_registry().running("auto_reindex", PROJECT).task
             assert await asyncio.to_thread(entered.wait, 5)  # task is in the thread
             task.cancel()
             with pytest.raises(asyncio.CancelledError):

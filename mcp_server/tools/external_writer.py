@@ -16,7 +16,7 @@ from typing import Any
 
 from mcp_server.storage_manager import get_project_storage_dir
 from search.index_write_lock import read_index_writer
-from utils.activity import _path_key, get_activity
+from utils.activity import INDEX_WRITE_KINDS, _path_key, get_activity
 
 
 #: Projects an external writer was seen on and not yet reported finished.
@@ -59,8 +59,7 @@ def external_writer_activity(project: str) -> dict[str, Any] | None:
     if pid == os.getpid():
         return None
     if pid is None and any(
-        op.get("kind") not in ("model_load", "find_connections")
-        for op in get_activity().snapshot(project)
+        op.get("kind") in INDEX_WRITE_KINDS for op in get_activity().snapshot(project)
     ):
         # No owner record yet, and this process runs an index operation on
         # the project: the holder is most likely this process.

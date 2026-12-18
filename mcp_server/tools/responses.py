@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from utils.activity import INDEX_WRITE_KINDS, OperationKind, get_activity
+
 
 if TYPE_CHECKING:
     from search.exceptions import DimensionMismatchError
@@ -81,6 +83,48 @@ _KIND_LABELS = {
 }
 
 
+def activity_with_job(
+    project: str, job_id: str | None, kind: OperationKind
+) -> list[dict[str, Any]]:
+    """*project*'s activity, naming *job_id* even before its task first ran."""
+    activity = get_activity().snapshot(project or None)
+    if job_id is not None and not any(op.get("job_id") == job_id for op in activity):
+        # The task has not run yet: a busy wait of 0, or an earlier check used
+        # up the budget.
+        activity.insert(
+            0,
+            {
+                "kind": kind,
+                "project": project,
+                "job_id": job_id,
+                "phase": "starting",
+                "elapsed_seconds": 0.0,
+            },
+        )
+    return activity
+
+
+def _main_operation(
+    activity: list[dict[str, Any]], job_id: str | None
+) -> dict[str, Any] | None:
+    """The operation a busy reply describes.
+
+    The one *job_id* names, else index work, else anything but a model load.
+    *activity* is oldest first, so the first entry may be a long analysis that
+    holds no index lock.
+    """
+    preferences = (
+        lambda op: job_id is not None and op.get("job_id") == job_id,
+        lambda op: op.get("kind") in INDEX_WRITE_KINDS,
+        lambda op: op.get("kind") != "model_load",
+    )
+    for matches in preferences:
+        found = next((op for op in activity if matches(op)), None)
+        if found is not None:
+            return found
+    return activity[0] if activity else None
+
+
 def busy(
     project: str,
     activity: list[dict[str, Any]],
@@ -96,8 +140,7 @@ def busy(
     analysis this call started). *retry_after_seconds* replaces the value
     derived from the operation's ETA (or the no-ETA default).
     """
-    main = next((op for op in activity if op.get("kind") != "model_load"), None)
-    main = main or (activity[0] if activity else None)
+    main = _main_operation(activity, job_id)
     eta = main.get("eta_seconds") if main else None
     retry_after = (
         _RETRY_NO_ETA_SECONDS

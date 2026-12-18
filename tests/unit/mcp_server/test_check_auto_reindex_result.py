@@ -1,4 +1,4 @@
-"""``_check_auto_reindex`` reports a reindex for every kind of file change.
+"""``reindex_now`` reports a reindex for every kind of file change.
 
 A reindex that only removed files changes the index as much as one that added
 or modified them: the search reply must say the index was refreshed, and the
@@ -35,23 +35,21 @@ def _result(added=0, modified=0, removed=0):
     ids=["no-change", "added", "modified", "removed-only"],
 )
 def test_reindexed_counts_every_change(tmp_path, result, expected):
-    from mcp_server.tools import search_handlers
+    from mcp_server.tools import auto_reindex
 
     cfg = MagicMock()
     cfg.search_mode.enable_hybrid = False
     indexer = MagicMock()
     indexer.auto_reindex_if_needed.return_value = result
     with (
-        patch.object(search_handlers, "get_project_storage_dir", return_value=tmp_path),
-        patch.object(search_handlers, "get_config", return_value=cfg),
-        patch.object(search_handlers, "get_embedder"),
-        patch.object(search_handlers, "get_index_manager"),
-        patch.object(
-            search_handlers, "build_incremental_indexer", return_value=indexer
-        ),
+        patch.object(auto_reindex, "get_project_storage_dir", return_value=tmp_path),
+        patch.object(auto_reindex, "get_config", return_value=cfg),
+        patch.object(auto_reindex, "get_embedder"),
+        patch.object(auto_reindex, "get_index_manager"),
+        patch.object(auto_reindex, "build_incremental_indexer", return_value=indexer),
         patch("search.dimension_validator.validate_embedder_index_compatibility"),
     ):
-        reindexed, _ = search_handlers._check_auto_reindex(
+        reindexed, _ = auto_reindex.reindex_now(
             str(tmp_path / "proj"), max_age_minutes=30
         )
 

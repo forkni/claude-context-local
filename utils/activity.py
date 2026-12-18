@@ -39,6 +39,9 @@ from utils.progress import estimate_remaining
 
 OperationKind = Literal["index", "auto_reindex", "model_load", "find_connections"]
 
+#: Kinds that write a project's index: what a search waits on.
+INDEX_WRITE_KINDS: frozenset[OperationKind] = frozenset({"index", "auto_reindex"})
+
 _current_op: contextvars.ContextVar[int | None] = contextvars.ContextVar(
     "code_search_current_activity_op", default=None
 )

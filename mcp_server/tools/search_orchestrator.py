@@ -15,7 +15,6 @@ import asyncio
 import contextlib
 import logging
 import math
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -25,13 +24,13 @@ from mcp_server.enricher_specs import ENRICHER_SPECS
 from mcp_server.search_factory import get_searcher
 from mcp_server.services import get_config, get_state
 from mcp_server.storage_manager import get_project_storage_dir
-from mcp_server.tools import responses, result_view
+from mcp_server.tools import auto_reindex, responses, result_view
 from mcp_server.tools.external_writer import (
     external_writer_activity,
     mark_external_write,
     take_finished_write,
 )
-from mcp_server.tools.job_registry import Job, get_job_registry
+from mcp_server.tools.job_registry import env_seconds
 from mcp_server.tools.searcher_view import SearcherView
 from search.config import (
     OutputConfig,
@@ -45,7 +44,7 @@ from search.exceptions import DimensionMismatchError
 from search.graph_scoring_stage import GraphScoringStage
 from search.index_write_lock import is_index_write_locked
 from search.intent_classifier import IntentClassifier, IntentDecision, QueryIntent
-from utils.activity import get_activity
+from utils.activity import INDEX_WRITE_KINDS, get_activity
 
 
 if TYPE_CHECKING:
@@ -323,18 +322,7 @@ BUSY_WAIT_ENV = "MCP_SEARCH_BUSY_WAIT_SECONDS"
 
 def _busy_wait_seconds() -> float:
     """``MCP_SEARCH_BUSY_WAIT_SECONDS``, or the default when unset or invalid."""
-    raw = os.environ.get(BUSY_WAIT_ENV)
-    if raw is None:
-        return DEFAULT_BUSY_WAIT_SECONDS
-    try:
-        value = float(raw)
-    except ValueError:
-        logger.warning(f"[BUSY] ignoring invalid {BUSY_WAIT_ENV}={raw!r}")
-        return DEFAULT_BUSY_WAIT_SECONDS
-    if not math.isfinite(value) or value < 0:
-        logger.warning(f"[BUSY] ignoring invalid {BUSY_WAIT_ENV}={raw!r}")
-        return DEFAULT_BUSY_WAIT_SECONDS
-    return value
+    return env_seconds(BUSY_WAIT_ENV, DEFAULT_BUSY_WAIT_SECONDS, allow_zero=True)
 
 
 def _remaining(deadline: float | None) -> float | None:
@@ -342,70 +330,6 @@ def _remaining(deadline: float | None) -> float | None:
     if deadline is None:
         return None
     return max(0.0, deadline - asyncio.get_running_loop().time())
-
-
-@dataclass
-class _AutoReindexRun:
-    """One background auto-reindex in flight for a project (D5)."""
-
-    task: asyncio.Task | None = None
-    job_id: str | None = None
-
-
-#: Project -> its auto-reindex in flight. Event-loop only; an entry is added
-#: and checked with no ``await`` in between, so a project has at most one.
-_AUTO_REINDEX_RUNS: dict[str, _AutoReindexRun] = {}
-
-
-async def _run_auto_reindex(
-    auto_run: _AutoReindexRun, project: str, max_age_minutes: float, job: Job
-) -> tuple[bool, BaseException | None]:
-    """Body of the background ``auto_reindex`` job (*job* is already registered).
-
-    Returns ``(reindexed, error)`` instead of raising, so a failure after the
-    triggering search stopped waiting still lands on the job and never
-    surfaces as an unretrieved task exception.
-    """
-    from mcp_server.tools.search_handlers import _check_auto_reindex
-
-    registry = get_job_registry()
-    try:
-        try:
-            with get_activity().operation(
-                "auto_reindex", project=project, job_id=job.job_id
-            ):
-                # Exclusive write lock: drains readers already in _search (run
-                # under the read lock in run()) before reindexing runs, and
-                # blocks new readers until the index-file rewrite completes.
-                # _check_auto_reindex is blocking (can run a full incremental
-                # reindex + HybridSearcher construction), so offload to a thread.
-                # incremental_index re-detects changes under this lock, so a
-                # racing writer's reindex makes it a no-op.
-                async with get_state().get_reindex_rwlock(project).write():
-                    get_activity().set_phase("checking for changes")
-                    reindexed, _ = await asyncio.to_thread(
-                        _check_auto_reindex, project, max_age_minutes
-                    )
-                    # Reset inside the write lock so no reader can ever grab the
-                    # stale searcher between reindex and reset.
-                    if reindexed:
-                        get_state().reset_searcher()
-        except asyncio.CancelledError:
-            # Server shutdown (JobRegistry.cancel_pending): never leave the job
-            # reading "running" forever.
-            await asyncio.shield(registry.mark_error(job.job_id, "cancelled"))
-            raise
-        except Exception as e:  # noqa: BLE001 - background job boundary: recorded on the job, re-raised by a caller still waiting
-            logger.error(f"[AUTO_REINDEX] {job.job_id} failed: {e}", exc_info=True)
-            await registry.mark_error(job.job_id, str(e))
-            return False, e
-        await registry.mark_done(
-            job.job_id, {"project": project, "reindexed": bool(reindexed)}
-        )
-        return bool(reindexed), None
-    finally:
-        if _AUTO_REINDEX_RUNS.get(project) is auto_run:
-            del _AUTO_REINDEX_RUNS[project]
 
 
 class SearchOrchestrator:
@@ -445,8 +369,6 @@ class SearchOrchestrator:
         that follows. Returns a dict for a DimensionMismatchError or the busy
         reply.
         """
-        from mcp_server.tools.search_handlers import _is_index_stale
-
         current_project = get_state().current_project
         reindexed_flag = False
         if plan.auto_reindex and current_project:
@@ -456,7 +378,7 @@ class SearchOrchestrator:
             # for the reindex write lock below.
             try:
                 stale = await asyncio.to_thread(
-                    _is_index_stale, current_project, plan.max_age_minutes
+                    auto_reindex.is_stale, current_project, plan.max_age_minutes
                 )
             except DimensionMismatchError as e:
                 return responses.dimension_mismatch(e)
@@ -477,39 +399,18 @@ class SearchOrchestrator:
                         f"[AUTO_REINDEX] skipped for {current_project} — "
                         "another process holds the index write lock"
                     )
-                elif current_project in _AUTO_REINDEX_RUNS or rwlock.writer_active:
+                elif auto_reindex.running(current_project) or rwlock.writer_active:
                     # D4: that writer refreshes the index; wait for it in run().
                     logger.info(
                         f"[AUTO_REINDEX] skipped for {current_project} — "
                         "another reindex is already running"
                     )
                 else:
-                    # Check and register with no await in between, so two stale
-                    # searches can never start two jobs for one project.
-                    auto_run = _AutoReindexRun()
-                    _AUTO_REINDEX_RUNS[current_project] = auto_run
-                    # Register the job before the task starts, so even a busy
-                    # reply sent before the task first runs can name it.
-                    try:
-                        job = await get_job_registry().create(
-                            "auto_reindex", current_project
-                        )
-                    except BaseException:
-                        del _AUTO_REINDEX_RUNS[current_project]
-                        raise
-                    auto_run.job_id = job.job_id
-                    auto_run.task = asyncio.create_task(
-                        _run_auto_reindex(
-                            auto_run, current_project, plan.max_age_minutes, job
-                        )
+                    run = await auto_reindex.start(
+                        current_project, plan.max_age_minutes
                     )
-                    get_job_registry().track_background_task(auto_run.task)
                     try:
-                        # shield: a timeout or a client cancel here must not
-                        # stop the reindex (D5).
-                        reindexed, err = await asyncio.wait_for(
-                            asyncio.shield(auto_run.task), _remaining(deadline)
-                        )
+                        reindexed, err = await run.wait(_remaining(deadline))
                     except TimeoutError:
                         return self._busy_reply(current_project)
                     if isinstance(err, DimensionMismatchError):
@@ -551,31 +452,16 @@ class SearchOrchestrator:
     @staticmethod
     def _busy_reply(project: str) -> dict:
         """Busy reply for *project*, naming the auto-reindex job if one runs."""
-        activity = get_activity().snapshot(project)
-        auto_run = _AUTO_REINDEX_RUNS.get(project)
-        job_id = auto_run.job_id if auto_run is not None else None
-        if job_id is not None and not any(
-            op.get("job_id") == job_id for op in activity
-        ):
-            # The job's task has not run yet (busy wait of 0, or the stale
-            # check used up the budget): report it as starting.
-            activity.insert(
-                0,
-                {
-                    "kind": "auto_reindex",
-                    "project": project,
-                    "job_id": job_id,
-                    "phase": "starting",
-                    "elapsed_seconds": 0.0,
-                },
-            )
+        run = auto_reindex.running(project)
+        job_id = run.job_id if run is not None else None
+        activity = responses.activity_with_job(project, job_id, auto_reindex.KIND)
         if job_id is None:
-            # A find_connections job is not the work this search waits on.
+            # Only index work is what this search waits on.
             job_id = next(
                 (
                     op["job_id"]
                     for op in activity
-                    if "job_id" in op and op.get("kind") != "find_connections"
+                    if "job_id" in op and op.get("kind") in INDEX_WRITE_KINDS
                 ),
                 None,
             )

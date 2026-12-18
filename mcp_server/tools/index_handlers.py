@@ -759,39 +759,25 @@ async def _start_index_directory_job(arguments: dict[str, Any]) -> dict:
     (status="error") instead of propagating to a caller who already
     disconnected from this request.
     """
-    from mcp_server.tools.job_registry import get_job_registry
+    from mcp_server.tools.job_registry import JobSpec, get_job_registry
 
     directory_path = str(Path(arguments["directory_path"]).resolve())
-    registry = get_job_registry()
-    job = await registry.create(kind="index_directory", target=directory_path)
-
-    async def _background() -> None:
-        try:
-            with get_activity().operation(
-                "index", project=directory_path, job_id=job.job_id
-            ):
-                result = await _run_index_directory(arguments)
-        except Exception as e:  # noqa: BLE001 - background job boundary: capture into registry, nothing left to propagate to
-            logger.error(f"[INDEX_JOB] {job.job_id} failed: {e}", exc_info=True)
-            await registry.mark_error(job.job_id, str(e))
-            return
-        if "error" in result:
-            await registry.mark_error(job.job_id, str(result["error"]))
-        else:
-            await registry.mark_done(job.job_id, result)
-
-    import asyncio
-
-    task = asyncio.create_task(_background())
-    registry.track_background_task(task)
+    spec = JobSpec(
+        kind="index_directory",
+        target=directory_path,
+        activity_kind="index",
+        activity_project=directory_path,
+        error=lambda result: str(result["error"]) if "error" in result else None,
+    )
+    run = await get_job_registry().start(spec, lambda: _run_index_directory(arguments))
 
     return responses.ok(
         success=True,
-        job_id=job.job_id,
+        job_id=run.job_id,
         status="running",
         project=directory_path,
         system_message=(
-            f"Indexing started in the background (job_id={job.job_id}). "
+            f"Indexing started in the background (job_id={run.job_id}). "
             "Poll get_index_status(job_id=...) until status is 'done' or "
             "'error' before relying on search results reflecting this run."
         ),

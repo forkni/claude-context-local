@@ -1,6 +1,6 @@
 """Turn the number(s) typed at a launcher project picker into project rows.
 
-STANDALONE - stdlib only, like ``list_projects_parseable.py``.
+Imports no ML stack, like ``list_projects_parseable.py``.
 
 ``start_mcp_server.cmd`` writes the picker list (``list_projects_parseable.py``
 output, ``index|name|path|models|scip|index_status``) to a temp file, shows it,
@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import argparse
 import locale
-import os
 import re
 import sys
 from pathlib import Path
@@ -34,8 +33,7 @@ import project_status
 EXIT_OK = 0
 EXIT_INVALID = 1
 EXIT_CANCEL = 2
-# EmbeddingConfig.model_name's dataclass default (search/config.py); used when
-# neither CLAUDE_EMBEDDING_MODEL nor the config file names a model.
+# Used when the config cannot be loaded at all.
 DEFAULT_MODEL = "BAAI/bge-m3"
 _SEPARATORS = re.compile(r"[,\s]+")
 
@@ -90,15 +88,15 @@ def parse_choice(raw: str, rows: dict[str, list[str]], *, single: bool) -> list[
 
 
 def configured_model() -> str:
-    """The embedding model the server would load, without importing ``search``."""
-    env = os.environ.get("CLAUDE_EMBEDDING_MODEL")
-    if env:
-        return env
-    paths = project_status._load("_launcher_config_paths", "search/config_paths.py")
-    if paths is None:
+    """The embedding model the server would load (``SearchConfigManager.load_config``)."""
+    try:
+        project_status._use_repo_modules()
+        from search.config import SearchConfigManager
+
+        model = SearchConfigManager().load_config().embedding.model_name
+    except Exception:  # noqa: BLE001 - optional display: any config failure -> default
         return DEFAULT_MODEL
-    config = project_status._read_json(Path(paths.resolve_config_path())) or {}
-    return str((config.get("embedding") or {}).get("model_name") or DEFAULT_MODEL)
+    return str(model or DEFAULT_MODEL)
 
 
 def rust_scip_for(project_path: str, projects: dict[str, dict], model: str) -> bool:

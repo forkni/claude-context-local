@@ -28,6 +28,8 @@ flag and confidence rather than the raw edge dict.
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from graph.schema import DEFAULT_EDGE_WEIGHTS
+
 
 if TYPE_CHECKING:  # pragma: no mutate
     from search.config import EgoGraphConfig, GraphEnhancedConfig
@@ -108,9 +110,6 @@ class TraversalPolicy:
         is always weighted (calls 1.0 > imports 0.3), never level-order BFS.
         """
         if edge_weights is None:
-            # Local import: graph_storage imports this module at load time.
-            from graph.graph_storage import DEFAULT_EDGE_WEIGHTS
-
             edge_weights = DEFAULT_EDGE_WEIGHTS
         min_confidence, confidence_weighting, drop_ambiguous = cls._gates(
             graph_enhanced

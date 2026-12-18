@@ -17,7 +17,11 @@ from unittest.mock import Mock, patch
 import pytest
 
 from mcp_server.tools import search_handlers as sh
-from mcp_server.tools.job_registry import get_job_registry, reset_job_registry
+from mcp_server.tools.job_registry import (
+    env_seconds,
+    get_job_registry,
+    reset_job_registry,
+)
 from search.types import ImpactReport
 
 
@@ -61,8 +65,9 @@ def _handler_env(analyze_impact):
 def _isolated_jobs():
     reset_job_registry()
     yield
+    registry = get_job_registry()
     reset_job_registry()
-    assert sh._FIND_CONNECTIONS_RUNS == {}
+    assert registry._runs == {}
 
 
 @pytest.fixture
@@ -116,9 +121,7 @@ class TestWaitSetting:
             monkeypatch.delenv("FC_TEST_SECONDS", raising=False)
         else:
             monkeypatch.setenv("FC_TEST_SECONDS", raw)
-        assert (
-            sh._env_seconds("FC_TEST_SECONDS", 7.0, allow_zero=allow_zero) == expected
-        )
+        assert env_seconds("FC_TEST_SECONDS", 7.0, allow_zero=allow_zero) == expected
 
     def test_defaults(self):
         assert sh.DEFAULT_FIND_CONNECTIONS_WAIT_SECONDS == 20.0
@@ -133,7 +136,6 @@ async def test_fast_analysis_returns_the_result_and_records_a_done_job():
     assert [e["chunk_id"] for e in result["direct_callers"]] == ["a.py:1-2:function:a"]
     assert "status" not in result
     job = await get_job_registry().latest_for_target(PROJECT)
-    assert job is not None
     assert job.kind == "find_connections"
     assert job.status == "done"
     assert job.result is not None
@@ -163,7 +165,6 @@ async def test_slow_analysis_returns_busy_reply_then_the_job_holds_the_result(
         assert await _job_status(reply["job_id"]) == "done"
 
     job = await get_job_registry().get(reply["job_id"])
-    assert job is not None
     assert job.result is not None
     assert [e["chunk_id"] for e in job.result["direct_callers"]] == [
         "a.py:1-2:function:a"
@@ -247,6 +248,5 @@ async def test_failing_analysis_surfaces_the_error_and_marks_the_job():
     assert "error" in result
     assert "boom" in str(result)
     job = await get_job_registry().latest_for_target(PROJECT)
-    assert job is not None
     assert job.status == "error"
     assert job.error == "boom"
