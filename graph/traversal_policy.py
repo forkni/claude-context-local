@@ -109,7 +109,7 @@ class TraversalPolicy:
         """
         if edge_weights is None:
             # Local import: graph_storage imports this module at load time.
-            from graph.graph_storage import DEFAULT_EDGE_WEIGHTS
+            from graph.schema import DEFAULT_EDGE_WEIGHTS
 
             edge_weights = DEFAULT_EDGE_WEIGHTS
         min_confidence, confidence_weighting, drop_ambiguous = cls._gates(

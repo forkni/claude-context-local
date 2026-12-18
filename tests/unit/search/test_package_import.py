@@ -30,6 +30,26 @@ def test_index_freshness_import_leaves_torch_unloaded() -> None:
     assert out == "False"
 
 
+def test_config_import_leaves_networkx_unloaded() -> None:
+    """The launcher reads config and Merkle files: networkx (0.6 s) is not needed."""
+    out = _run(
+        "import sys; import search.config, merkle.snapshot_manager;"
+        " print('networkx' in sys.modules)"
+    )
+    assert out == "False"
+
+
+def test_graph_names_still_import_from_the_package_root() -> None:
+    out = _run(
+        "import graph\n"
+        "from graph import CallEdge, CodeGraphStorage, GraphQueryEngine\n"
+        "from graph.graph_storage import CodeGraphStorage as S\n"
+        "from graph.graph_queries import GraphQueryEngine as Q\n"
+        "print(CodeGraphStorage is S, GraphQueryEngine is Q, set(graph.__all__) <= set(dir(graph)), CallEdge.__name__)"
+    )
+    assert out == "True True True CallEdge"
+
+
 def test_heavy_names_still_import_from_the_package_root() -> None:
     out = _run(
         "import search\n"

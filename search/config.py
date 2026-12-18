@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, cast
 
 # Import DEFAULT_EDGE_WEIGHTS for ego-graph weighted BFS
-from graph.graph_storage import DEFAULT_EDGE_WEIGHTS
+from graph.schema import DEFAULT_EDGE_WEIGHTS
 from search.config_paths import resolve_config_path
 from utils.atomic_io import write_json_atomic
 
