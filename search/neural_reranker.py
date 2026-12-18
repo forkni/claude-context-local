@@ -1367,42 +1367,47 @@ class JinaRerankerV3(BaseReranker):
                 "If this persists, verify model compatibility with your transformers version."
             )
 
-        # Pre-load tokenizer now to consolidate all HuggingFace Hub API calls
-        # into this init window. Jina loads the tokenizer lazily on the first
-        # rerank() call via _ensure_tokenizer(), which triggers a second round
-        # of network requests (config.json, tokenizer_config.json, model tree)
-        # after the model is already on GPU, adding ~1s to first-query latency.
-        if hasattr(self._model, "_ensure_tokenizer"):
-            try:
-                self._model._ensure_tokenizer()
-            except Exception as e:  # noqa: BLE001 - resilience: tokenizer pre-load optional, retried on first rerank
-                self._logger.warning(
-                    f"Tokenizer pre-load failed (will retry on first rerank): {e}"
-                )
-            else:
-                # The vendor _ensure_tokenizer loads from name_or_path with no
-                # revision argument, so it resolves the Hub's "main" ref, not
-                # the pin. Warn (do not fail) when the two diverge: tokenizer
-                # files have been byte-identical across every published
-                # snapshot so far, but a future republish could change them.
-                # An unpinned model has nothing to diverge from.
-                if revision is not None:
-                    tok_rev = self._tokenizer_snapshot_revision()
-                    if tok_rev is not None and tok_rev != revision:
-                        self._logger.warning(
-                            "Jina tokenizer resolved snapshot %s but the model "
-                            "is pinned to %s (vendor tokenizer load is "
-                            "unpinnable); verify tokenizer files match before "
-                            "trusting scores.",
-                            tok_rev[:8],
-                            revision[:8],
-                        )
+        self._preload_tokenizer(revision)
 
         self._logger.info(f"Jina reranker loaded on {self.device}")
         self._log_attention_backend_verdict()
         # Clean up offline env vars after load to avoid side effects on other code
         os.environ.pop("HF_HUB_OFFLINE", None)
         os.environ.pop("TRANSFORMERS_OFFLINE", None)
+
+    def _preload_tokenizer(self, revision: str | None) -> None:
+        """Load the vendor tokenizer now, and warn if it diverges from the model pin."""
+        # Pre-load tokenizer now to consolidate all HuggingFace Hub API calls
+        # into this init window. Jina loads the tokenizer lazily on the first
+        # rerank() call via _ensure_tokenizer(), which triggers a second round
+        # of network requests (config.json, tokenizer_config.json, model tree)
+        # after the model is already on GPU, adding ~1s to first-query latency.
+        if not hasattr(self._model, "_ensure_tokenizer"):
+            return
+        try:
+            self._model._ensure_tokenizer()
+        except Exception as e:  # noqa: BLE001 - resilience: tokenizer pre-load optional, retried on first rerank
+            self._logger.warning(
+                f"Tokenizer pre-load failed (will retry on first rerank): {e}"
+            )
+            return
+        # The vendor _ensure_tokenizer loads from name_or_path with no
+        # revision argument, so it resolves the Hub's "main" ref, not
+        # the pin. Warn (do not fail) when the two diverge: tokenizer
+        # files have been byte-identical across every published
+        # snapshot so far, but a future republish could change them.
+        # An unpinned model has nothing to diverge from.
+        if revision is not None:
+            tok_rev = self._tokenizer_snapshot_revision()
+            if tok_rev is not None and tok_rev != revision:
+                self._logger.warning(
+                    "Jina tokenizer resolved snapshot %s but the model "
+                    "is pinned to %s (vendor tokenizer load is "
+                    "unpinnable); verify tokenizer files match before "
+                    "trusting scores.",
+                    tok_rev[:8],
+                    revision[:8],
+                )
 
     def _revision(self) -> str | None:
         """Pinned Hub revision for ``model_name``, or None to load ``main``."""
