@@ -759,6 +759,8 @@ async def _start_index_directory_job(arguments: dict[str, Any]) -> dict:
     (status="error") instead of propagating to a caller who already
     disconnected from this request.
     """
+    import asyncio
+
     from mcp_server.tools.job_registry import get_job_registry
 
     directory_path = str(Path(arguments["directory_path"]).resolve())
@@ -771,6 +773,9 @@ async def _start_index_directory_job(arguments: dict[str, Any]) -> dict:
                 "index", project=directory_path, job_id=job.job_id
             ):
                 result = await _run_index_directory(arguments)
+        except asyncio.CancelledError:
+            await asyncio.shield(registry.mark_error(job.job_id, "cancelled"))
+            raise
         except Exception as e:  # noqa: BLE001 - background job boundary: capture into registry, nothing left to propagate to
             logger.error(f"[INDEX_JOB] {job.job_id} failed: {e}", exc_info=True)
             await registry.mark_error(job.job_id, str(e))
@@ -779,8 +784,6 @@ async def _start_index_directory_job(arguments: dict[str, Any]) -> dict:
             await registry.mark_error(job.job_id, str(result["error"]))
         else:
             await registry.mark_done(job.job_id, result)
-
-    import asyncio
 
     task = asyncio.create_task(_background())
     registry.track_background_task(task)

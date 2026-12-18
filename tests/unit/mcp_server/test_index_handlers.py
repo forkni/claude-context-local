@@ -1,5 +1,6 @@
 """Unit tests for index_handlers — file accessibility + pre-clear path guard."""
 
+import asyncio
 import shutil
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -983,6 +984,43 @@ class TestIndexDirectoryAsyncJob:
         job = await get_job_registry().get(result["job_id"])
         assert job.status == "error"
         assert "disk full" in job.error
+
+    async def test_wait_false_job_marks_error_on_cancel(self, tmp_path):
+        from mcp_server.tools import index_handlers
+        from mcp_server.tools.job_registry import (
+            JobRegistry,
+            get_job_registry,
+        )
+
+        captured_tasks = []
+        original_track = JobRegistry.track_background_task
+        entered = asyncio.Event()
+
+        def _capture(self, task):
+            captured_tasks.append(task)
+            return original_track(self, task)
+
+        async def _fake_run(_arguments):
+            entered.set()
+            await asyncio.Event().wait()
+
+        project_dir = tmp_path / "proj"
+        project_dir.mkdir()
+
+        with (
+            patch.object(index_handlers, "_run_index_directory", _fake_run),
+            patch.object(JobRegistry, "track_background_task", _capture),
+        ):
+            result = await index_handlers.handle_index_directory(
+                {"directory_path": str(project_dir), "wait": False}
+            )
+            await entered.wait()
+            captured_tasks[0].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await captured_tasks[0]
+
+        job = await get_job_registry().get(result["job_id"])
+        assert (job.status, job.error) == ("error", "cancelled")
 
     async def test_wait_false_job_marks_error_on_error_response(self, tmp_path):
         """A non-raising error dict (responses.error(...)) also lands as job error."""
