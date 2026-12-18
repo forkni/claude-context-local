@@ -89,7 +89,7 @@ def state():
     external_writer._seen.clear()
     yield s
     external_writer._seen.clear()
-    assert so._AUTO_REINDEX_RUNS == {}
+    assert get_job_registry()._runs == {}
 
 
 @pytest.fixture
@@ -361,7 +361,7 @@ class TestBackgroundAutoReindex:
             assert op["job_id"] == first["job_id"]
 
             done.set()
-            run = so._AUTO_REINDEX_RUNS.get(PROJECT)
+            run = get_job_registry().running("auto_reindex", PROJECT)
             if run is not None:
                 await run.task
             assert mock_check.call_count == 1
@@ -390,7 +390,7 @@ class TestBackgroundAutoReindex:
             assert result["server_activity"][0]["job_id"] == result["job_id"]
             assert "Another index operation" not in result["message"]
             release.set()
-            await so._AUTO_REINDEX_RUNS[PROJECT].task
+            await get_job_registry().running("auto_reindex", PROJECT).task
 
     @pytest.mark.asyncio
     async def test_cancelled_job_is_marked_error(self, state, monkeypatch):
@@ -405,7 +405,7 @@ class TestBackgroundAutoReindex:
 
         with _env(state, stale=True, check=slow_check):
             result = await so.SearchOrchestrator().run(dict(ARGS))
-            task = so._AUTO_REINDEX_RUNS[PROJECT].task
+            task = get_job_registry().running("auto_reindex", PROJECT).task
             assert await asyncio.to_thread(entered.wait, 5)  # task is in the thread
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
