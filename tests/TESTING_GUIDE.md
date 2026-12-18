@@ -3258,7 +3258,5 @@ None is a flake risk, so no test was edited.
 
 - The CI hang above: needs a Linux reproduction, or `faulthandler.dump_traceback_later` in the CI job.
 - Re-run the other mutation targets and `search/hybrid_searcher.py` (Phase 19 items 9 and 10).
-- A job task cancelled before its first loop step leaves its `JobRegistry` job `running` and its
-  single-flight slot held (found by the agy review of PR 112, reproduced; pre-existing, low impact).
 - `MerkleDAG.get_stats` (complexity 6) and `utils.debug_utils.snoop_decorator` are the only other
   0%-covered functions at complexity 6 or more.
