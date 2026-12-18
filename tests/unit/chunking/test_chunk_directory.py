@@ -129,7 +129,9 @@ class TestParallelAndSequentialAgree:
 
 
 class TestOneBadFileDoesNotAbortTheScan:
-    @pytest.mark.parametrize("enable_parallel", [True, False])
+    @pytest.mark.parametrize(
+        "enable_parallel", [True, False], ids=["parallel", "sequential"]
+    )
     def test_other_files_still_chunked(self, project, caplog, enable_parallel):
         chunker = MultiLanguageChunker(str(project))
         real_chunk_file = chunker.chunk_file
