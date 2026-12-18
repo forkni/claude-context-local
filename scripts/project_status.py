@@ -3,9 +3,10 @@
 Used by ``list_projects_parseable.py`` (project pickers in ``start_mcp_server.cmd``)
 and ``list_projects_display.py`` (Project Management > List Indexed Projects).
 
-The SCIP part is stdlib only: it loads ``search/scip_refs.py`` and
-``search/config_paths.py`` by file path, so ``search/__init__.py`` (which imports
-torch) never runs. The index part (:func:`index_statuses`) imports
+The SCIP part reads config and Merkle data through the server's own modules
+(``search.config``, ``merkle.snapshot_manager``, ``search.scip_refs``). They
+import without torch, numpy or networkx (about 0.1 s), so the launcher never
+starts the ML stack. The index part (:func:`index_statuses`) imports
 ``mcp_server.index_freshness`` lazily (about 0.3 s, torch-free), so only the
 ``--freshness`` flag pays for it.
 """
@@ -13,8 +14,6 @@ torch) never runs. The index part (:func:`index_statuses`) imports
 from __future__ import annotations
 
 import contextlib
-import functools
-import importlib.util
 import json
 import os
 import re
@@ -23,7 +22,6 @@ import sys
 from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
-from types import ModuleType
 from typing import Any, TextIO
 
 
@@ -32,22 +30,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # takes the last 8-hex segment that still leaves a "<slug>_<dim>d" tail.
 _MODEL_DIR = re.compile(r"\A.*_([0-9a-f]{8})_(.+?_\d+d)\Z")
 INDEX_WORKERS = 4
-
-
-@functools.cache
-def _load(name: str, relative: str) -> ModuleType | None:
-    """Import ``REPO_ROOT/relative`` as ``name`` without its package; None on failure."""
-    try:
-        spec = importlib.util.spec_from_file_location(name, REPO_ROOT / relative)
-        if spec is None or spec.loader is None:
-            return None
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
-    except (ImportError, OSError, SyntaxError):
-        sys.modules.pop(name, None)
-        return None
-    return module
 
 
 def _same_path(a: str, b: str) -> bool:
@@ -194,7 +176,7 @@ def indexed_rust_files(
     return frozenset(found)
 
 
-def _manifest_created(model_dir: Path, scip_refs: ModuleType) -> str:
+def _manifest_created(model_dir: Path, scip_refs: Any) -> str:
     manifest = _read_json(model_dir / scip_refs.SCIP_DIRNAME / scip_refs.MANIFEST_NAME)
     return str((manifest or {}).get("created", ""))
 
@@ -209,8 +191,10 @@ def scip_text(
     dirs = list(model_dirs)
     if not dirs or not os.path.isdir(project_path):
         return None
-    scip_refs = _load("_launcher_scip_refs", "search/scip_refs.py")
-    if scip_refs is None:
+    try:
+        _use_repo_modules()
+        from search import scip_refs
+    except ImportError:
         return None
     chosen = max(dirs, key=lambda d: _manifest_created(d, scip_refs))
     try:

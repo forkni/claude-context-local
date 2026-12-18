@@ -1,8 +1,9 @@
 """List indexed projects in selection format for batch scripts.
 
 STANDALONE VERSION - No ML imports to avoid PyTorch crash.
-Uses only Python stdlib (``--freshness`` is the exception: it loads the
-server's index check, see ``project_status.index_statuses``).
+Reads config and Merkle data through ``project_status`` (the server's own
+modules, no torch); ``--freshness`` also loads the server's index check, see
+``project_status.index_statuses``.
 
 Output format: index|project_name|project_path|models_list|scip|index_status
 Example: 1|myproject|F:/Projects/MyProject|bge-m3 (1024d)|CURRENT (made ...)|-
