@@ -471,6 +471,35 @@ class TestJinaRerankerV3:
         )
         assert warned is (not matches)
 
+    @patch("transformers.AutoModel.from_pretrained")
+    @patch("transformers.AutoConfig.from_pretrained")
+    def test_failed_tokenizer_preload_skips_the_pin_check(
+        self, mock_config_class, mock_model_class, caplog
+    ):
+        """A tokenizer pre-load that raises is logged, and the snapshot comparison
+        (which only makes sense once the tokenizer loaded) is not attempted."""
+        mock_config_class.return_value = MagicMock()
+        model = MagicMock()
+        model.to.return_value = model
+        model._ensure_tokenizer.side_effect = RuntimeError("hub down")
+        mock_model_class.return_value = model
+
+        reranker = JinaRerankerV3()
+        with (
+            patch.object(
+                JinaRerankerV3, "_tokenizer_snapshot_revision", return_value="f" * 40
+            ) as snapshot,
+            caplog.at_level("WARNING", logger="search.neural_reranker"),
+        ):
+            _ = reranker.model
+
+        snapshot.assert_not_called()
+        messages = [rec.getMessage() for rec in caplog.records]
+        assert any(
+            "Tokenizer pre-load failed" in m and "hub down" in m for m in messages
+        )
+        assert not any("tokenizer resolved snapshot" in m for m in messages)
+
     def test_device_auto_detection(self):
         """Device should be auto-detected when not specified."""
         reranker = JinaRerankerV3()
