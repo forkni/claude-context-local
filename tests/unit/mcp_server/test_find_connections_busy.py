@@ -136,7 +136,6 @@ async def test_fast_analysis_returns_the_result_and_records_a_done_job():
     assert [e["chunk_id"] for e in result["direct_callers"]] == ["a.py:1-2:function:a"]
     assert "status" not in result
     job = await get_job_registry().latest_for_target(PROJECT)
-    assert job is not None
     assert job.kind == "find_connections"
     assert job.status == "done"
     assert job.result is not None
@@ -166,7 +165,6 @@ async def test_slow_analysis_returns_busy_reply_then_the_job_holds_the_result(
         assert await _job_status(reply["job_id"]) == "done"
 
     job = await get_job_registry().get(reply["job_id"])
-    assert job is not None
     assert job.result is not None
     assert [e["chunk_id"] for e in job.result["direct_callers"]] == [
         "a.py:1-2:function:a"
@@ -250,6 +248,5 @@ async def test_failing_analysis_surfaces_the_error_and_marks_the_job():
     assert "error" in result
     assert "boom" in str(result)
     job = await get_job_registry().latest_for_target(PROJECT)
-    assert job is not None
     assert job.status == "error"
     assert job.error == "boom"
