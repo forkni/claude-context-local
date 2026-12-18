@@ -17,7 +17,11 @@ from unittest.mock import Mock, patch
 import pytest
 
 from mcp_server.tools import search_handlers as sh
-from mcp_server.tools.job_registry import get_job_registry, reset_job_registry
+from mcp_server.tools.job_registry import (
+    env_seconds,
+    get_job_registry,
+    reset_job_registry,
+)
 from search.types import ImpactReport
 
 
@@ -61,8 +65,9 @@ def _handler_env(analyze_impact):
 def _isolated_jobs():
     reset_job_registry()
     yield
+    registry = get_job_registry()
     reset_job_registry()
-    assert sh._FIND_CONNECTIONS_RUNS == {}
+    assert registry._runs == {}
 
 
 @pytest.fixture
@@ -116,9 +121,7 @@ class TestWaitSetting:
             monkeypatch.delenv("FC_TEST_SECONDS", raising=False)
         else:
             monkeypatch.setenv("FC_TEST_SECONDS", raw)
-        assert (
-            sh._env_seconds("FC_TEST_SECONDS", 7.0, allow_zero=allow_zero) == expected
-        )
+        assert env_seconds("FC_TEST_SECONDS", 7.0, allow_zero=allow_zero) == expected
 
     def test_defaults(self):
         assert sh.DEFAULT_FIND_CONNECTIONS_WAIT_SECONDS == 20.0
