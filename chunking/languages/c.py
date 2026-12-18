@@ -59,36 +59,9 @@ class CChunker(_CFamilyChunker):
 
         # Extract typedef name
         elif node.type == "type_definition":
-            # Look for the last identifier which is the new type name. The
-            # new type name is a `type_identifier` node (e.g.
-            # `typedef struct {...} Color;` -> Color), not a plain
-            # `identifier` -- the bare-`identifier` check alone always
-            # missed it, silently leaving every anonymous-struct/enum
-            # typedef nameless. Mirrors the struct/union/enum branch above,
-            # which already checks both kinds. Found via the C++ chunking
-            # parity plan's live gate verification for calculator.c.
-            identifiers = []
-            for child in node.children:
-                if child.type in ("identifier", "type_identifier"):
-                    identifiers.append(self.get_node_text(child, source))
-            if identifiers:
-                metadata["name"] = identifiers[-1]
-            else:
-                # Direct-child scan finds nothing for a nested-declarator
-                # typedef, e.g. `typedef void (*Callback)(int);` -- the name
-                # is `type_identifier` inside a
-                # function_declarator/parenthesized_declarator/
-                # pointer_declarator chain, not a direct child. Falls back to
-                # the shared unwrap, widening the terminal set to
-                # `type_identifier` since that's the typedef's name terminal
-                # (not its type, as `type_identifier` reads elsewhere).
-                name = unwrap_declarator_name(
-                    node.child_by_field_name("declarator"),
-                    lambda n: self.get_node_text(n, source),
-                    extra_terminals=frozenset({"type_identifier"}),
-                )
-                if name is not None:
-                    metadata["name"] = name
+            name = self._typedef_name(node, source)
+            if name is not None:
+                metadata["name"] = name
 
         elif node.type == "preproc_include":
             extract_include_metadata(node, get_text, metadata)
@@ -106,3 +79,33 @@ class CChunker(_CFamilyChunker):
             metadata["docstring"] = docstring
 
         return metadata
+
+    def _typedef_name(self, node: Any, source: bytes) -> str | None:
+        """The new type name of a ``type_definition`` node, or None."""
+        # Look for the last identifier which is the new type name. The
+        # new type name is a `type_identifier` node (e.g.
+        # `typedef struct {...} Color;` -> Color), not a plain
+        # `identifier` -- the bare-`identifier` check alone always
+        # missed it, silently leaving every anonymous-struct/enum
+        # typedef nameless. Mirrors the struct/union/enum branch above,
+        # which already checks both kinds. Found via the C++ chunking
+        # parity plan's live gate verification for calculator.c.
+        identifiers = []
+        for child in node.children:
+            if child.type in ("identifier", "type_identifier"):
+                identifiers.append(self.get_node_text(child, source))
+        if identifiers:
+            return identifiers[-1]
+        # Direct-child scan finds nothing for a nested-declarator
+        # typedef, e.g. `typedef void (*Callback)(int);` -- the name
+        # is `type_identifier` inside a
+        # function_declarator/parenthesized_declarator/
+        # pointer_declarator chain, not a direct child. Falls back to
+        # the shared unwrap, widening the terminal set to
+        # `type_identifier` since that's the typedef's name terminal
+        # (not its type, as `type_identifier` reads elsewhere).
+        return unwrap_declarator_name(
+            node.child_by_field_name("declarator"),
+            lambda n: self.get_node_text(n, source),
+            extra_terminals=frozenset({"type_identifier"}),
+        )

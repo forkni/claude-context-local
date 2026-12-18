@@ -379,6 +379,10 @@ _EDGE_FILES = {
         #[cfg(windows)]
         use crate::config::open;
         use log::log;
+        #[cfg(unix)]
+        use crate::util::f;
+        #[cfg(windows)]
+        use crate::util::f;
 
         pub fn calls() {
             x(); // MARK self-import
@@ -388,6 +392,7 @@ _EDGE_FILES = {
             core::mix(); // MARK core-crate
             y::why(); // MARK path-comment
             open(); // MARK cfg-twin
+            f(); // MARK same-twin
         }
     """,
     "crates/app/src/x.rs": "pub fn x() {}\npub fn open() {}\n",
@@ -496,6 +501,11 @@ def test_comment_between_path_attribute_and_mod_keeps_the_path(edge_ws) -> None:
 
 def test_cfg_twin_imports_of_one_name_are_unknown(edge_ws) -> None:
     assert _resolve(edge_ws, APP_LIB, "cfg-twin", ["open"]).kind == "unknown"
+
+
+def test_cfg_twin_imports_of_the_same_target_are_not_a_conflict(edge_ws) -> None:
+    r = _resolve(edge_ws, APP_LIB, "same-twin", ["f"])
+    assert (r.kind, r.module, r.item) == ("internal", ("util",), "f")
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows path case only")

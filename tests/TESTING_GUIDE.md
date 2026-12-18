@@ -3161,3 +3161,104 @@ Five findings, all confirmed against the code and fixed test first:
 - §2.3 (Windows-only checks: the real-handle lock test, `uv.lock` regeneration, coverage),
   §2.4 (coverage and complexity debt) and §2.5 items 18-21 (real-clock tests, `rank_failures.py`
   input, `replay_fixes.py` error verdicts, more properties).
+
+### Phase 20: live uncovered code, dead code, complexity (2026-12-18)
+
+Scope: items 14, 15 and 18 of `docs/plans/TEST_HARDENING_PHASE18_FOLLOWUP_20261118.md`, run from the
+merged PR 112 state of `development`. Measured on Windows 11, Python 3.11, the project `.venv`, with the
+CI-shaped command (`--parallel`, `--ignore=tests/slow_integration/`, `-m "not slow"`, `--cov --cov-branch`).
+Each new test was written from the documented behaviour, passes under `pytest-randomly` seeds 1, 2 and 3,
+and fails under a hand mutation of the line it covers.
+
+#### Before / after
+
+| Metric | Phase 20 start | Phase 20 end |
+| --- | --- | --- |
+| Tests (CI-shaped, not slow) | 6,186 passed, 2 skipped | 6,243 passed, 2 skipped |
+| Full-suite seeds 1, 2, 3 | 3 / 3 clean | not repeated after the phase; each new file was run under seeds 1-3 |
+| Branch coverage (23,616 -> 23,583 statements) | 88.82% | 89.56% |
+| `fail_under` | 87 | 88 (own commit) |
+| Functions with no covered line | 125 (10 at complexity 6 or more) | 116 (3 at complexity 6 or more) |
+| Functions over `max-complexity = 15` | 4 | 0 |
+| Smell total / `real-clock` | 307 / 16 | 307 / 16 |
+| Test functions scanned | 5,742 | 5,790 |
+
+#### A. Dead code deleted: three `GraphQueryEngine` methods
+
+`find_all_callers`, `find_all_callees` and `find_related_functions` had no caller in code, tests or tool
+handlers (ADR 0027 had already named `find_related_functions` as dead code). They were 0% covered and two sat
+above the CRAP gate. They are deleted, not tested: a test for code nothing calls only moves the number.
+
+#### B. Tests for live uncovered functions
+
+57 new tests. Hand mutations: 48 killed, 3 equivalent (listed), 0 left alive.
+
+| Function | Tests | Mutants killed |
+| --- | --- | --- |
+| `MultiLanguageChunker.chunk_directory` (complexity 12) | 12 | 5 (+1 equivalent) |
+| `SearchOrchestrator._handle_chunk_id_lookup` | 7 | 6 |
+| `RelationshipAnalyzer._filter_by_types` | 7 | 4 |
+| `pytest_callgraph._check_guards` | 13 | 8 |
+| `TraceCollector._on_call` (existing tests, +1 new) | 1 | 7 |
+| C `typedef` name lookup | 5 | 3 |
+| Jina tokenizer pre-load | 1 | 4 |
+| libcst edge recording | 10 | 6 |
+| Rust `use` / item recording | 1 | 5 (+2 equivalent) |
+
+- **`TraceCollector._on_call` was never untested.** It runs inside a `sys.setprofile` handler, where
+  `coverage.py` cannot trace, so it reports 0% while about 20 collector tests drive it. Five of six hand
+  mutations already failed; the sixth (a test-dir function recorded as a callee) survived and is now pinned.
+  Treat its 0% as a measurement artifact.
+- **Equivalent mutants:** skipping the `& SUPPORTED_EXTENSIONS` intersection in `chunk_directory`
+  (`chunk_file` rejects unsupported files itself); a later `use` replacing an earlier one in the Rust index
+  (a differing re-import is a conflict and is never read); a `use` declaration without an argument (the
+  grammar always has one).
+- **Survivors that became tests:** the tokenizer pin check after a failed pre-load, identical cfg-twin
+  imports in the Rust index, and the method-depth, unknown-line and unmappable-caller rules of the libcst
+  edge recording. Each was invisible to the existing suite.
+
+#### C. The four functions over the complexity limit
+
+`c.extract_metadata`, `NeuralReranker._load_or_fetch`, `LibCSTResolver.resolve` and
+`RustModuleIndex._fill` each lose a named branch to an extracted method (`_typedef_name`,
+`_preload_tokenizer`, `_record_edges`, `_record_use` / `_record_item`). In every case the test that pins the
+moved code was committed first, then the extraction, so the hand mutations ran against the moved lines.
+`_load_or_fetch` and `resolve` still exceed the statement limit (PLR0915), as before; no file ends with more
+violations than it started with.
+
+#### D. The 16 `real-clock` findings: triaged, none changed
+
+None is a flake risk, so no test was edited.
+
+- Three real-subprocess watchdog tests in `test_lsp_call_graph_subprocess.py` bound a hang at 10 s, or
+  budget plus 3 s: wide margins on a real child process, which is the point of those tests.
+- Three marker-file polling loops in `test_index_write_lock.py` already wait on an event with a deadline.
+- Four absolute micro-benchmarks (`test_symbol_cache.py`, `test_reranker.py`) have at least 30x headroom:
+  lookup 0.0008 ms against 0.1 ms, hash 0.31 us against 10 us.
+- The lookup-growth ratio in `test_phase_implementations.py` measured 0.95 against a bound of 8 in three runs.
+- The rest are a bracketed `before + 30 <= deadline <= now + 30` check, a bound that already allows for
+  coverage tracing, a 15 s bound against a 30 s poll, and an always-true `>= 0`.
+
+#### E. Findings outside the plan
+
+- **An intermittent 20-minute hang in CI.** The `development` push run after the PR 112 merge (run
+  50213262710, seed 709364200, 2 workers, `--dist loadfile`) went silent at 6% on `gw0` and hit the job's
+  20-minute limit; the per-test `timeout = 300` (thread method) never fired. The re-run of the same commit
+  passed. Replaying the in-file order for that seed names the stalled test as
+  `test_incremental_indexer.py::TestFullIndexOrphanSelfHeal::test_prune_guard_declines_when_faiss_side_also_broken`
+  (it builds a real FAISS index). It did not reproduce on Windows in serial (95 passed in 36 s). Open: a hang
+  that the thread timeout cannot break points to native code holding the process.
+- **`agy-pr-review` exports the PR tree into its output directory.** An `-o` directory inside the repo puts a
+  second copy of every module under `logs/`, and the ownership tests that scan the tree then fail
+  ("Stray `SearchResult` class definitions"). Use a scratchpad path for `-o`.
+- **The smell ratchet failed on `development` itself** (`overprotective` 111 -> 114 since the
+  `find_connections` commits) until PR 112 removed three redundant `job is not None` guards.
+
+#### Still open
+
+- The CI hang above: needs a Linux reproduction, or `faulthandler.dump_traceback_later` in the CI job.
+- Re-run the other mutation targets and `search/hybrid_searcher.py` (Phase 19 items 9 and 10).
+- A job task cancelled before its first loop step leaves its `JobRegistry` job `running` and its
+  single-flight slot held (found by the agy review of PR 112, reproduced; pre-existing, low impact).
+- `MerkleDAG.get_stats` (complexity 6) and `utils.debug_utils.snoop_decorator` are the only other
+  0%-covered functions at complexity 6 or more.

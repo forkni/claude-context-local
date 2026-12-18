@@ -236,6 +236,45 @@ class LibCSTResolver:
         """Return True if libcst was successfully imported at module load time."""
         return _LIBCST_AVAILABLE
 
+    @staticmethod
+    def _record_edges(
+        edges: list[tuple[str, str, int]],
+        raw_line_map: dict[str, list[tuple[int, int, str]]],
+        project_root: Path,
+        raw_edges: dict[tuple[str, str, bool], int],
+    ) -> int:
+        """Map one file's FQN call edges onto chunk ids and add them to *raw_edges*.
+
+        Returns how many edges were skipped (an endpoint without a chunk, or a
+        self-loop).
+        """
+        skipped = 0
+        for caller_fqn, callee_fqn, lineno in edges:
+            caller_id = chunk_id_from_fqn(caller_fqn, raw_line_map, project_root)
+            if caller_id is None:
+                skipped += 1
+                continue
+
+            callee_id = chunk_id_from_fqn(callee_fqn, raw_line_map, project_root)
+            if callee_id is None:
+                skipped += 1
+                continue
+
+            if caller_id == callee_id:
+                skipped += 1
+                continue  # skip self-loops
+
+            # Infer whether the caller is a method from its FQN depth.
+            is_method = caller_fqn.count(".") >= 2
+
+            # One edge per pair: keep the first call site, as
+            # the merge keys on (caller, callee) anyway.
+            pair = (caller_id, callee_id, is_method)
+            prev = raw_edges.get(pair)
+            if prev is None or 0 < lineno < prev:
+                raw_edges[pair] = lineno
+        return skipped
+
     def resolve(
         self,
         project_root: Path,
@@ -358,34 +397,9 @@ class LibCSTResolver:
                         skipped += 1
                         continue
 
-                    for caller_fqn, callee_fqn, lineno in visitor.edges:
-                        caller_id = chunk_id_from_fqn(
-                            caller_fqn, raw_line_map, project_root
-                        )
-                        if caller_id is None:
-                            skipped += 1
-                            continue
-
-                        callee_id = chunk_id_from_fqn(
-                            callee_fqn, raw_line_map, project_root
-                        )
-                        if callee_id is None:
-                            skipped += 1
-                            continue
-
-                        if caller_id == callee_id:
-                            skipped += 1
-                            continue  # skip self-loops
-
-                        # Infer whether the caller is a method from its FQN depth.
-                        is_method = caller_fqn.count(".") >= 2
-
-                        # One edge per pair: keep the first call site, as
-                        # the merge keys on (caller, callee) anyway.
-                        pair = (caller_id, callee_id, is_method)
-                        prev = raw_edges.get(pair)
-                        if prev is None or 0 < lineno < prev:
-                            raw_edges[pair] = lineno
+                    skipped += self._record_edges(
+                        visitor.edges, raw_line_map, project_root, raw_edges
+                    )
                 finally:
                     tick()
 

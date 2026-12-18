@@ -227,6 +227,21 @@ def test_module_frames_are_transparent(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_functions_in_test_dirs_are_never_recorded_as_callees() -> None:
+    """A call into a test-dir function is not a project call: no hit, no edge."""
+    root = FIXTURES_ROOT.parent  # tests/
+    collector = TraceCollector(root, test_dirs=("fixtures",), record_test_callers=True)
+    collector.install()
+    try:
+        basic.plain_caller(1)
+    finally:
+        collector.uninstall()
+
+    assert collector.hits == {}
+    assert collector.edges == {}
+    assert collector.test_edges == {}
+
+
 def test_record_test_callers_flag() -> None:
     root = FIXTURES_ROOT.parent  # tests/
     off = TraceCollector(root, test_dirs=("unit",))
