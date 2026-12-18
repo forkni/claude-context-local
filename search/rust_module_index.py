@@ -818,23 +818,9 @@ class RustModuleIndex:
                     module, node, src, pending_path, file_level, stack, holes
                 )
             elif kind == "use_declaration":
-                argument = node.child_by_field_name("argument")
-                if argument is not None:
-                    found: dict[str, Segs] = {}
-                    _flatten_use(argument, src, (), found, module.globs)
-                    for name, target in found.items():
-                        previous = module.imports.get(name)
-                        if previous is not None and previous != target:
-                            module.conflicts.add(name)
-                        module.imports[name] = target
+                self._record_use(module, node, src)
             elif kind in _ITEM_NODES:
-                name_node = node.child_by_field_name("name")
-                if name_node is not None:
-                    module.items.add(_text(name_node, src))
-                if kind == "type_item":
-                    target = _type_path(node.child_by_field_name("type"), src)
-                    if target and name_node is not None:
-                        module.aliases[_text(name_node, src)] = target
+                self._record_item(module, node, kind, src)
             elif kind == "foreign_mod_item":
                 for sig in _descendants(node, "function_signature_item"):
                     name_node = sig.child_by_field_name("name")
@@ -842,6 +828,31 @@ class RustModuleIndex:
                         module.items.add(_text(name_node, src))
             pending_path = None
         return holes
+
+    @staticmethod
+    def _record_use(module: _Module, node: Any, src: bytes) -> None:
+        """Add one `use` declaration's names to the module's imports."""
+        argument = node.child_by_field_name("argument")
+        if argument is None:
+            return
+        found: dict[str, Segs] = {}
+        _flatten_use(argument, src, (), found, module.globs)
+        for name, target in found.items():
+            previous = module.imports.get(name)
+            if previous is not None and previous != target:
+                module.conflicts.add(name)
+            module.imports[name] = target
+
+    @staticmethod
+    def _record_item(module: _Module, node: Any, kind: str, src: bytes) -> None:
+        """Add one named item (and a `type` alias target) to the module."""
+        name_node = node.child_by_field_name("name")
+        if name_node is not None:
+            module.items.add(_text(name_node, src))
+        if kind == "type_item":
+            target = _type_path(node.child_by_field_name("type"), src)
+            if target and name_node is not None:
+                module.aliases[_text(name_node, src)] = target
 
     def _child_module(
         self,
