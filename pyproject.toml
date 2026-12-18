@@ -912,7 +912,7 @@ source = [
 
 [tool.coverage.report]
 show_missing = true
-fail_under = 87  # Ratchet 2026-10-09 (Phase 16.4): bumped 86 -> 87 following clean baseline audit (88.06% measured across 20,894 statements)
+fail_under = 88  # Ratchet 2026-12-18 (Phase 20): bumped 87 -> 88 after a clean run measured 89.56% (23,583 statements, 6,243 passed); earlier: 2026-10-09 (Phase 16.4) 86 -> 87 at 88.06%
 # Re-scoped 2026-08-20 (Phase 13.1): "tools" dropped from [tool.coverage.run]
 # source= above (see that comment). This is a pure denominator correction, not an earned ratchet
 # -- the same code is tested to exactly the same degree before and after; only the statement
