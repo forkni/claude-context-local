@@ -267,11 +267,12 @@ class LibCSTResolver:
             # Infer whether the caller is a method from its FQN depth.
             is_method = caller_fqn.count(".") >= 2
 
-            # One edge per pair: keep the first call site, as
-            # the merge keys on (caller, callee) anyway.
+            # One edge per pair, at its earliest real call site. Line 0 means
+            # "unknown": it is kept only while nothing better has been seen, and
+            # any real line replaces it. The merge keys on (caller, callee) anyway.
             pair = (caller_id, callee_id, is_method)
             prev = raw_edges.get(pair)
-            if prev is None or 0 < lineno < prev:
+            if prev is None or (lineno > 0 and (prev == 0 or lineno < prev)):
                 raw_edges[pair] = lineno
         return skipped
 

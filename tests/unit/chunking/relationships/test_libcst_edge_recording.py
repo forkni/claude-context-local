@@ -57,6 +57,29 @@ class TestMappedEdges:
 
         assert raw == {(CALLER, HELPER, False): 7}
 
+    def test_a_real_call_site_replaces_an_unknown_line_seen_first(self):
+        raw, _ = _record(
+            [("mod.caller", "mod.helper", 0), ("mod.caller", "mod.helper", 7)]
+        )
+
+        assert raw == {(CALLER, HELPER, False): 7}
+
+    def test_an_unknown_line_alone_is_kept_as_unknown(self):
+        raw, _ = _record([("mod.caller", "mod.helper", 0)])
+
+        assert raw == {(CALLER, HELPER, False): 0}
+
+    def test_the_earliest_real_call_site_wins_after_an_unknown_line(self):
+        raw, _ = _record(
+            [
+                ("mod.caller", "mod.helper", 12),
+                ("mod.caller", "mod.helper", 0),
+                ("mod.caller", "mod.helper", 7),
+            ]
+        )
+
+        assert raw == {(CALLER, HELPER, False): 7}
+
     def test_the_same_pair_from_a_function_and_a_method_stays_separate(self):
         raw, _ = _record(
             [("mod.caller", "mod.helper", 7), ("mod.Svc.run", "mod.helper", 14)]
