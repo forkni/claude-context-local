@@ -45,7 +45,7 @@ from search.exceptions import DimensionMismatchError
 from search.graph_scoring_stage import GraphScoringStage
 from search.index_write_lock import is_index_write_locked
 from search.intent_classifier import IntentClassifier, IntentDecision, QueryIntent
-from utils.activity import get_activity
+from utils.activity import INDEX_WRITE_KINDS, get_activity
 
 
 if TYPE_CHECKING:
@@ -498,31 +498,16 @@ class SearchOrchestrator:
     @staticmethod
     def _busy_reply(project: str) -> dict:
         """Busy reply for *project*, naming the auto-reindex job if one runs."""
-        activity = get_activity().snapshot(project)
         run = get_job_registry().running("auto_reindex", project)
         job_id = run.job_id if run is not None else None
-        if job_id is not None and not any(
-            op.get("job_id") == job_id for op in activity
-        ):
-            # The job's task has not run yet (busy wait of 0, or the stale
-            # check used up the budget): report it as starting.
-            activity.insert(
-                0,
-                {
-                    "kind": "auto_reindex",
-                    "project": project,
-                    "job_id": job_id,
-                    "phase": "starting",
-                    "elapsed_seconds": 0.0,
-                },
-            )
+        activity = responses.activity_with_job(project, job_id, "auto_reindex")
         if job_id is None:
-            # A find_connections job is not the work this search waits on.
+            # Only index work is what this search waits on.
             job_id = next(
                 (
                     op["job_id"]
                     for op in activity
-                    if "job_id" in op and op.get("kind") != "find_connections"
+                    if "job_id" in op and op.get("kind") in INDEX_WRITE_KINDS
                 ),
                 None,
             )

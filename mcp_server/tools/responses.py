@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from utils.activity import INDEX_WRITE_KINDS
+from utils.activity import INDEX_WRITE_KINDS, OperationKind, get_activity
 
 
 if TYPE_CHECKING:
@@ -81,6 +81,27 @@ _KIND_LABELS = {
     "model_load": "Loading a model for",
     "find_connections": "Tracing callers and callees in",
 }
+
+
+def activity_with_job(
+    project: str, job_id: str | None, kind: OperationKind
+) -> list[dict[str, Any]]:
+    """*project*'s activity, naming *job_id* even before its task first ran."""
+    activity = get_activity().snapshot(project or None)
+    if job_id is not None and not any(op.get("job_id") == job_id for op in activity):
+        # The task has not run yet: a busy wait of 0, or an earlier check used
+        # up the budget.
+        activity.insert(
+            0,
+            {
+                "kind": kind,
+                "project": project,
+                "job_id": job_id,
+                "phase": "starting",
+                "elapsed_seconds": 0.0,
+            },
+        )
+    return activity
 
 
 def _main_operation(

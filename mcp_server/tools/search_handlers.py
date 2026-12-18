@@ -35,7 +35,6 @@ from search.graph_integration import prefer_real_language_nodes
 from search.graph_view import GraphView
 from search.metadata import MetadataStore
 from search.relationship_analyzer import RelationshipAnalyzer, filter_ambiguous_edges
-from utils.activity import get_activity
 
 
 logger = logging.getLogger(__name__)
@@ -409,22 +408,9 @@ _FIND_CONNECTIONS_RETRY_SECONDS = 10
 
 def _find_connections_busy(project: str, job_id: str | None) -> dict:
     """Busy reply naming the running analysis (``status: busy`` is no tool error)."""
-    activity = get_activity().snapshot(project or None)
-    if job_id is not None and not any(op.get("job_id") == job_id for op in activity):
-        # The job's thread has not started yet (busy wait of 0).
-        activity.insert(
-            0,
-            {
-                "kind": "find_connections",
-                "project": project,
-                "job_id": job_id,
-                "phase": "starting",
-                "elapsed_seconds": 0.0,
-            },
-        )
     return responses.busy(
         project,
-        activity,
+        responses.activity_with_job(project, job_id, "find_connections"),
         job_id=job_id,
         retry_after_seconds=_FIND_CONNECTIONS_RETRY_SECONDS,
     )
