@@ -432,6 +432,50 @@ def _redirect_test_storage(
     mp.undo()
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _provision_nltk_stopwords() -> None:
+    """Fetch the NLTK ``stopwords`` corpus once, before any test runs the network guard.
+
+    search/bm25_index.py downloads the corpus at import time if it is missing.
+    Inside a test that download hits _block_real_network and fails with
+    "Blocked outbound network connection". The full suite only got past it
+    because some other module imported bm25_index at collection time, so a
+    subset of the suite (one file, a fresh CI runner or a new machine) failed
+    wherever a test was the first to import it
+    (test_consistency_target_resolves_through_hybrid_searcher_shaped_indexer).
+
+    A session-scoped fixture is set up before the function-scoped
+    _block_real_network, so the one download this suite needs happens here,
+    explicitly, whichever tests are selected. Under pytest-xdist every worker
+    runs it, so a file lock keeps them from writing the same files at once.
+    When the machine is offline the download fails quietly here, and the first
+    test that needs the corpus reports it.
+    """
+    try:
+        import nltk
+        from filelock import FileLock
+    except ImportError:
+        return
+
+    def _present() -> bool:
+        try:
+            nltk.data.find("corpora/stopwords")
+        except LookupError:
+            return False
+        return True
+
+    if _present():
+        return
+    lock_path = Path(tempfile.gettempdir()) / "claude-context-local-nltk-stopwords.lock"
+    try:
+        with FileLock(str(lock_path), timeout=180):
+            if not _present():
+                nltk.download("stopwords", quiet=True)
+    except OSError:
+        # Offline, or the lock timed out (filelock.Timeout is a TimeoutError).
+        return
+
+
 # Real (unpatched) home directory, captured at module-import time — i.e.
 # before any test/fixture has a chance to monkeypatch Path.home(). All
 # comparisons below use this frozen value, never a live Path.home() call, so a

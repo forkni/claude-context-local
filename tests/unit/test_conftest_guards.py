@@ -58,5 +58,26 @@ def test_write_ledger_still_records_real_path_writes(tmp_path, monkeypatch):
     conftest_module._real_storage_write_ledger.clear()
 
 
+def test_nltk_stopwords_are_there_before_the_network_guard_runs():
+    """A test that imports search.bm25_index first must not need the network.
+
+    search/bm25_index.py downloads the NLTK ``stopwords`` corpus the first time
+    it is imported, if the corpus is missing. The per-test network guard turns
+    that download into "Blocked outbound network connection". The full suite
+    only got past it because some other module imported bm25_index at
+    collection time, before the guard exists. A subset of the suite on a clean
+    machine (one file, a fresh CI runner) imported it inside a test and failed:
+    test_consistency_target_resolves_through_hybrid_searcher_shaped_indexer in
+    tests/unit/search/test_incremental_indexer.py. The session fixture
+    _provision_nltk_stopwords now fetches the corpus at session start; this test
+    runs with the guard active and fails if it did not.
+    """
+    nltk = pytest.importorskip("nltk")
+
+    found = nltk.data.find("corpora/stopwords")
+
+    assert "stopwords" in str(found)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
