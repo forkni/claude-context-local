@@ -31,7 +31,10 @@ def _searcher(result=None, *, graph_storage=None, raises: Exception | None = Non
     def get_by_chunk_id(chunk_id: str):
         if raises is not None:
             raise raises
-        return result
+        # Keyed on the id, so a lookup that asks for the wrong chunk finds nothing.
+        if result is not None and chunk_id == result.chunk_id:
+            return result
+        return None
 
     return SimpleNamespace(
         get_by_chunk_id=get_by_chunk_id,
@@ -69,16 +72,21 @@ class TestFound:
     def test_attaches_graph_data_when_the_index_has_a_graph(
         self, use_searcher, monkeypatch
     ):
-        use_searcher(_searcher(_result(), graph_storage=object()))
-        monkeypatch.setattr(
-            result_view,
-            "_get_graph_data_for_chunk",
-            lambda index_manager, chunk_id: {"callers": ["x.py:1-2:function:x"]},
-        )
+        searcher = _searcher(_result(), graph_storage=object())
+        use_searcher(searcher)
+        callers = {"callers": ["x.py:1-2:function:x"]}
+
+        def graph_for(index_manager, chunk_id):
+            # Only the searcher's own index and the requested chunk have data.
+            if index_manager is searcher.index_manager and chunk_id == CHUNK_ID:
+                return callers
+            return {}
+
+        monkeypatch.setattr(result_view, "_get_graph_data_for_chunk", graph_for)
 
         response = SearchOrchestrator._handle_chunk_id_lookup(CHUNK_ID)
 
-        assert response["results"][0]["graph"] == {"callers": ["x.py:1-2:function:x"]}
+        assert response["results"][0]["graph"] == callers
 
     def test_leaves_graph_out_when_the_chunk_has_no_graph_data(
         self, use_searcher, monkeypatch
