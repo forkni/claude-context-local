@@ -211,6 +211,30 @@ class TestResponseEnvelopeOwnership:
             "Indexing /p: chunking 1/4, 3 s elapsed."
         )
 
+    def test_busy_prefers_index_work_over_older_find_connections(self) -> None:
+        """The snapshot is oldest first: an older analysis is not the lock holder."""
+        from mcp_server.tools import responses
+
+        activity = [
+            {"kind": "find_connections", "job_id": "fc-1", "elapsed_seconds": 90.0},
+            {"kind": "index", "phase": "chunking", "elapsed_seconds": 3.0},
+        ]
+        assert responses.busy("/p", activity)["message"].startswith(
+            "Indexing /p: chunking, 3 s elapsed."
+        )
+
+    def test_busy_describes_the_job_it_names(self) -> None:
+        from mcp_server.tools import responses
+
+        activity = [
+            {"kind": "index", "job_id": "index-1", "elapsed_seconds": 90.0},
+            {"kind": "find_connections", "job_id": "fc-2", "elapsed_seconds": 3.0},
+        ]
+        result = responses.busy("/p", activity, job_id="fc-2")
+        assert result["message"].startswith(
+            "Tracing callers and callees in /p, 3 s elapsed."
+        )
+
     def test_dimension_mismatch_delegates_to_exception(self) -> None:
         """dimension_mismatch() round-trips through DimensionMismatchError.to_response()."""
         from mcp_server.tools import responses

@@ -268,6 +268,34 @@ class TestBusyReply:
         assert "Indexing /busy-project: embedding 40/100" in result["message"]
 
     @pytest.mark.asyncio
+    async def test_older_find_connections_is_not_reported_as_the_blocker(
+        self, state, short_wait
+    ):
+        release = asyncio.Event()
+        entered = asyncio.Event()
+
+        async def manual_index():
+            with get_activity().operation(
+                "index", project=PROJECT, job_id="index_directory-9"
+            ):
+                async with state.get_reindex_rwlock(PROJECT).write():
+                    entered.set()
+                    await release.wait()
+
+        with get_activity().operation(
+            "find_connections", project=PROJECT, job_id="find_connections-1"
+        ):
+            holder = asyncio.create_task(manual_index())
+            await entered.wait()
+            with _env(state, stale=False, check=lambda *a: (False, None)):
+                result = await so.SearchOrchestrator().run(dict(ARGS))
+            release.set()
+            await holder
+
+        assert result["job_id"] == "index_directory-9"
+        assert result["message"].startswith("Indexing /busy-project")
+
+    @pytest.mark.asyncio
     async def test_stale_search_skips_own_reindex_while_writer_active(
         self, state, short_wait
     ):
