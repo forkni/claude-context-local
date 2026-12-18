@@ -190,12 +190,17 @@ jobs:
           uv run --no-sync pytest tests/ -m smoke -q --no-cov
 
       - name: Run tests with coverage
+        # faulthandler_timeout: a test that runs over 120 s dumps the stack of every thread
+        # (native ones too) into this log. The slowest healthy test takes about 6 s. Without it a
+        # hung xdist worker leaves no trace and the job idles to the 20-minute cap
+        # (PR 86 on 2026-10-20, run 50213262710 on 2026-12-18).
         run: |
           mkdir -p test-results
           uv run --no-sync pytest tests/ -v --tb=short --maxfail=20 -rs \
             --ignore=tests/slow_integration/ \
             -m "not slow and not quarantine" \
             -n auto --dist loadfile \
+            -o faulthandler_timeout=120 \
             --junitxml=test-results/junit.xml \
             --cov --cov-branch --cov-report=term-missing --cov-report=xml
 
