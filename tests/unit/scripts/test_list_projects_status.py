@@ -47,13 +47,37 @@ def storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
+def _project_id(project: Path) -> str:
+    """The 32-hex id the server gives *project* (names its Merkle files)."""
+    from search.filters import compute_drive_agnostic_hash
+
+    return compute_drive_agnostic_hash(str(project), length=32)
+
+
+def _merkle_file(
+    storage: Path, project: Path, kind: str, slug: str = "test-model", dim: int = 8
+) -> Path:
+    return storage / "merkle" / f"{_project_id(project)}_{slug}_{dim}d_{kind}.json"
+
+
+def _node(path: str, *, is_file: bool, children: list | None = None) -> dict:
+    return {
+        "path": path,
+        "hash": "h",
+        "is_file": is_file,
+        "size": 0,
+        "children": children or [],
+    }
+
+
 def _add_project(storage: Path, project: Path, name: str = "proj") -> Path:
-    model_dir = storage / "projects" / f"{name}_1a2b3c4d_test-model_8d"
+    short_hash = _project_id(project)[:8]
+    model_dir = storage / "projects" / f"{name}_{short_hash}_test-model_8d"
     model_dir.mkdir(parents=True)
     info = {
         "project_name": name,
         "project_path": str(project),
-        "project_hash": "1a2b3c4d",
+        "project_hash": short_hash,
         "embedding_model": "org/Test-Model",
         "model_dimension": 8,
     }
@@ -314,10 +338,7 @@ class TestScipHintInputs:
         self, scripts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> Path:
         config = tmp_path / "search_config.json"
-        paths = scripts["status"]._load(
-            "_launcher_config_paths", "search/config_paths.py"
-        )
-        monkeypatch.setattr(paths, "resolve_config_path", lambda: str(config))
+        monkeypatch.setattr("search.config.resolve_config_path", lambda: str(config))
         return config
 
     def test_rust_scip_from_the_base_config(
@@ -349,11 +370,7 @@ class TestScipHintInputs:
         project = tmp_path / "rs_project"
         project.mkdir()
         model_dir = _add_project(storage, project)
-        meta = (
-            storage
-            / "merkle"
-            / "1a2b3c4d000000000000000000000000_test-model_8d_metadata.json"
-        )
+        meta = _merkle_file(storage, project, "metadata")
         meta.write_text(
             json.dumps(
                 {"project_path": str(project), "last_snapshot": "2026-11-27T15:40:00"}
@@ -370,11 +387,7 @@ class TestScipHintInputs:
         project = tmp_path / "rs_project"
         project.mkdir()
         model_dir = _add_project(storage, project)
-        meta = (
-            storage
-            / "merkle"
-            / "1a2b3c4d000000000000000000000000_test-model_8d_metadata.json"
-        )
+        meta = _merkle_file(storage, project, "metadata")
         meta.write_text(
             json.dumps(
                 {
@@ -392,17 +405,14 @@ class TestScipHintInputs:
         """An 8-hex project-name segment and an ``_`` in the slug do not mislead it."""
         project = tmp_path / "rs_project"
         project.mkdir()
-        model_dir = storage / "projects" / "my_deadbeef_app_ab12cd34_odd_slug_8d"
+        short_hash = _project_id(project)[:8]
+        model_dir = storage / "projects" / f"my_deadbeef_app_{short_hash}_odd_slug_8d"
         model_dir.mkdir(parents=True)
         (model_dir / "project_info.json").write_text(
-            json.dumps({"project_path": str(project), "project_hash": "ab12cd34"}),
+            json.dumps({"project_path": str(project), "project_hash": short_hash}),
             encoding="utf-8",
         )
-        meta = (
-            storage
-            / "merkle"
-            / "ab12cd34000000000000000000000000_odd_slug_8d_metadata.json"
-        )
+        meta = _merkle_file(storage, project, "metadata", slug="odd_slug")
         meta.write_text(
             json.dumps(
                 {"project_path": str(project), "last_snapshot": "2026-11-27T15:40:00"}
@@ -419,25 +429,21 @@ class TestScipHintInputs:
         project = tmp_path / "rs_project"
         project.mkdir()
         model_dir = _add_project(storage, project)
-        tree = {
-            "path": "",
-            "is_file": False,
-            "children": [
-                {
-                    "path": "src",
-                    "is_file": False,
-                    "children": [
-                        {"path": "src\\lib.rs", "is_file": True, "children": []},
-                        {"path": "src\\notes.md", "is_file": True, "children": []},
+        tree = _node(
+            "",
+            is_file=False,
+            children=[
+                _node(
+                    "src",
+                    is_file=False,
+                    children=[
+                        _node("src\\lib.rs", is_file=True),
+                        _node("src\\notes.md", is_file=True),
                     ],
-                },
+                ),
             ],
-        }
-        snap = (
-            storage
-            / "merkle"
-            / "1a2b3c4d000000000000000000000000_test-model_8d_snapshot.json"
         )
+        snap = _merkle_file(storage, project, "snapshot")
         snap.write_text(
             json.dumps({"dag": {"root_path": str(project), "root_node": tree}}),
             encoding="utf-8",
@@ -447,7 +453,7 @@ class TestScipHintInputs:
         ) == frozenset({"src/lib.rs"})
 
     def _snapshot(self, storage: Path, project: Path, tree: dict) -> None:
-        snap = storage / "merkle" / f"1a2b3c4d{'0' * 24}_test-model_8d_snapshot.json"
+        snap = _merkle_file(storage, project, "snapshot")
         snap.write_text(
             json.dumps({"dag": {"root_path": str(project), "root_node": tree}}),
             encoding="utf-8",
@@ -467,19 +473,17 @@ class TestScipHintInputs:
         self._snapshot(
             storage,
             project,
-            {
-                "path": ".",
-                "is_file": False,
-                "children": [
-                    {
-                        "path": "src",
-                        "is_file": False,
-                        "children": [
-                            {"path": "src\\lib.rs", "is_file": True, "children": []}
-                        ],
-                    }
+            _node(
+                ".",
+                is_file=False,
+                children=[
+                    _node(
+                        "src",
+                        is_file=False,
+                        children=[_node("src\\lib.rs", is_file=True)],
+                    )
                 ],
-            },
+            ),
         )
         assert scripts["status"].indexed_rust_files(
             storage, model_dir, str(project)
@@ -492,7 +496,7 @@ class TestScipHintInputs:
         project = tmp_path / "rs_project"
         project.mkdir()
         model_dir = _add_project(storage, project)
-        other = storage / "merkle" / f"1a2b3c4d{'0' * 24}_x_test-model_8d_metadata.json"
+        other = _merkle_file(storage, project, "metadata", slug="x_test-model")
         other.write_text(
             json.dumps(
                 {"project_path": str(project), "last_snapshot": "2026-11-27T15:40:00"}
@@ -508,7 +512,7 @@ class TestScipHintInputs:
         project.mkdir()
         model_dir = _add_project(storage, project)
         (model_dir / "project_info.json").unlink()
-        meta = storage / "merkle" / f"1a2b3c4d{'0' * 24}_test-model_8d_metadata.json"
+        meta = _merkle_file(storage, project, "metadata")
         meta.write_text(
             json.dumps(
                 {"project_path": str(project), "last_snapshot": "2026-11-27T15:40:00"}

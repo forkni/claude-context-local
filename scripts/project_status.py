@@ -24,16 +24,13 @@ from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
-from typing import TextIO
+from typing import Any, TextIO
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-_OVERRIDES_NAME = "search_overrides.json"
 # Fallback parse of <project>_<hash8>_<model slug>_<dim>d: the greedy prefix
 # takes the last 8-hex segment that still leaves a "<slug>_<dim>d" tail.
 _MODEL_DIR = re.compile(r"\A.*_([0-9a-f]{8})_(.+?_\d+d)\Z")
-# Merkle file ids are 32 hex chars (merkle/snapshot_manager.py get_project_id).
-_MERKLE_ID_LEN = 32
 INDEX_WORKERS = 4
 
 
@@ -67,32 +64,29 @@ def _read_json(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _use_repo_modules() -> None:
+    """Make the repo's own packages (``search``, ``merkle``) importable."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+
+
 def rust_scip_enabled(model_dir: Path) -> bool:
     """``call_graph.rust_scip`` as the server would see it for this project.
 
-    The base config (the file ``search/config_paths.py`` resolves), then the
-    project's ``search_overrides.json`` (unless ``CLAUDE_DISABLE_PROJECT_OVERRIDES``
-    is set or the base config has ``performance.enable_project_overrides`` false,
-    the same gates ``SearchConfigManager.load_config`` applies). A missing file
-    or key gives False, the dataclass default.
+    Asks ``SearchConfigManager.load_for_storage`` for the config of the project
+    stored in *model_dir*: the base config file, then the folder's
+    ``search_overrides.json`` (the same gates as the server). Any failure gives
+    False, the dataclass default.
     """
-    value = False
-    overrides_on = True
-    paths = _load("_launcher_config_paths", "search/config_paths.py")
-    if paths is not None:
-        config = _read_json(Path(paths.resolve_config_path())) or {}
-        value = bool((config.get("call_graph") or {}).get("rust_scip", value))
-        overrides_on = bool(
-            (config.get("performance") or {}).get("enable_project_overrides", True)
+    try:
+        _use_repo_modules()
+        from search.config import SearchConfigManager
+
+        return bool(
+            SearchConfigManager().load_for_storage(model_dir).call_graph.rust_scip
         )
-    # No strip(): SearchConfigManager._bool_from_env does not strip either.
-    disabled = os.environ.get("CLAUDE_DISABLE_PROJECT_OVERRIDES", "").lower()
-    if overrides_on and disabled not in ("1", "true", "yes", "on", "enabled"):
-        overrides = (_read_json(model_dir / _OVERRIDES_NAME) or {}).get("overrides")
-        call_graph = (overrides or {}).get("call_graph") or {}
-        if "rust_scip" in call_graph:
-            value = bool(call_graph["rust_scip"])
-    return value
+    except Exception:  # noqa: BLE001 - optional display: any config failure -> default
+        return False
 
 
 def _hash_and_model_tail(model_dir: Path) -> tuple[str, str] | None:
@@ -112,31 +106,43 @@ def _hash_and_model_tail(model_dir: Path) -> tuple[str, str] | None:
     return (match.group(1), match.group(2)) if match else None
 
 
-def _merkle_files(storage: Path, model_dir: Path, kind: str) -> list[Path]:
-    """``<storage>/merkle/<32-hex id>_<slug>_<dim>d_<kind>.json`` files for a model folder.
+def _snapshot_source(storage: Path, model_dir: Path) -> tuple[Any, str, int] | None:
+    """``(SnapshotManager, model slug, dimension)`` for a model folder, or None.
 
-    The id is matched at its exact length, so another model whose slug ends in
-    this one's (``x_bge-m3`` vs ``bge-m3``) cannot match.
+    None when the folder name has no ``<slug>_<dim>d`` tail, or there is no
+    ``merkle`` folder (``SnapshotManager`` would create one).
     """
     parts = _hash_and_model_tail(model_dir)
-    if parts is None:
-        return []
-    short_hash, model_tail = parts
-    id_pattern = short_hash + "[0-9a-f]" * (_MERKLE_ID_LEN - len(short_hash))
-    return sorted((storage / "merkle").glob(f"{id_pattern}_{model_tail}_{kind}.json"))
+    if parts is None or not (storage / "merkle").is_dir():
+        return None
+    slug, _, dim = parts[1].rpartition("_")
+    try:
+        _use_repo_modules()
+        from merkle.snapshot_manager import SnapshotManager
+
+        return SnapshotManager(storage / "merkle"), slug, int(dim.removesuffix("d"))
+    except (ImportError, OSError, ValueError):
+        return None
 
 
 def last_indexed(storage: Path, model_dir: Path, project_path: str) -> datetime | None:
     """``last_snapshot`` from the project's Merkle metadata (naive local time), or None."""
-    for meta_file in _merkle_files(storage, model_dir, "metadata"):
-        meta = _read_json(meta_file)
-        if not meta or not _same_path(str(meta.get("project_path", "")), project_path):
-            continue
-        try:
-            return datetime.fromisoformat(meta["last_snapshot"])
-        except (KeyError, TypeError, ValueError):
-            return None
-    return None
+    source = _snapshot_source(storage, model_dir)
+    if source is None:
+        return None
+    manager, slug, dim = source
+    try:
+        meta = manager.load_metadata(project_path, dim, slug)
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(meta, dict) or not _same_path(
+        str(meta.get("project_path", "")), project_path
+    ):
+        return None
+    try:
+        return datetime.fromisoformat(meta["last_snapshot"])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def indexed_rust_files(
@@ -153,42 +159,39 @@ def indexed_rust_files(
     out until the next reindex. None when there is no snapshot (never indexed,
     or a reindex is running).
     """
-    for snap_file in _merkle_files(storage, model_dir, "snapshot"):
-        dag = (_read_json(snap_file) or {}).get("dag")
-        if not isinstance(dag, dict) or not _same_path(
-            str(dag.get("root_path", "")), project_path
+    source = _snapshot_source(storage, model_dir)
+    if source is None:
+        return None
+    manager, slug, dim = source
+    try:
+        dag = manager.load_snapshot(project_path, dim, slug)
+        if dag is None or not _same_path(
+            str(dag.root_path), str(Path(project_path).resolve())
         ):
-            continue
+            return None
         found: set[str] = set()
         folders: list[str] = []
-        stack = [dag.get("root_node")]
-        while stack:
-            node = stack.pop()
-            if not isinstance(node, dict):
-                continue
-            path = str(node.get("path", "")).replace("\\", "/")
-            if node.get("is_file"):
-                if path.endswith(".rs"):
-                    found.add(path)
-            else:
+        for node in dag.nodes.values():
+            path = node.path.replace("\\", "/")
+            if not node.is_file:
                 folders.append(path)
-            children = node.get("children")
-            if isinstance(children, list):
-                stack.extend(children)
-        root = Path(project_path)
-        for folder in folders:
-            prefix = "" if folder in ("", ".") else folder + "/"
-            try:
-                with os.scandir(root / folder) as entries:
-                    found.update(
-                        prefix + e.name
-                        for e in entries
-                        if e.name.endswith(".rs") and e.is_file()
-                    )
-            except OSError:
-                continue
-        return frozenset(found)
-    return None
+            elif path.endswith(".rs"):
+                found.add(path)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    root = Path(project_path)
+    for folder in folders:
+        prefix = "" if folder in ("", ".") else folder + "/"
+        try:
+            with os.scandir(root / folder) as entries:
+                found.update(
+                    prefix + e.name
+                    for e in entries
+                    if e.name.endswith(".rs") and e.is_file()
+                )
+        except OSError:
+            continue
+    return frozenset(found)
 
 
 def _manifest_created(model_dir: Path, scip_refs: ModuleType) -> str:
