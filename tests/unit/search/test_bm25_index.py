@@ -1122,3 +1122,153 @@ class TestBM25FileRemovalAndConsistency:
         is_valid, issues = self.index.validate_index_consistency()
         assert is_valid is False
         assert any("Missing metadata" in issue for issue in issues)
+
+
+class _MissingCorpus:
+    """Stands in for ``nltk.corpus.stopwords`` on a machine that never got the corpus."""
+
+    @staticmethod
+    def words(language):
+        raise LookupError("Resource 'stopwords' not found.")
+
+
+class TestStopwordsFlagDescribesWhatWasDone:
+    """The saved ``use_stopwords`` flag must say how the documents were tokenized.
+
+    TextPreprocessor switches stopword filtering off, with a warning, when the
+    NLTK corpus cannot be loaded (a first run on a machine that is offline).
+    The index used to save the *requested* setting, so an index built without
+    filtering was labelled "stopwords on", and the mismatch warning at load time
+    could never fire for it.
+    """
+
+    DOCS = ["the cat is on the mat", "a dog is in the yard"]
+    IDS = ["doc-a", "doc-b"]
+
+    @staticmethod
+    def _saved_flag(index_dir):
+        import json
+
+        return json.loads((Path(index_dir) / "bm25_metadata.json").read_text())[
+            "use_stopwords"
+        ]
+
+    def _build(self, index_dir, monkeypatch=None, *, corpus_missing):
+        if corpus_missing:
+            monkeypatch.setattr("search.bm25_index.stopwords", _MissingCorpus)
+        index = BM25Index(str(index_dir), use_stopwords=True, use_stemming=False)
+        index.index_documents(self.DOCS, self.IDS)
+        index.save()
+        return index
+
+    def test_flag_is_false_when_the_corpus_was_missing_at_build_time(
+        self, tmp_path, monkeypatch
+    ):
+        index = self._build(tmp_path, monkeypatch, corpus_missing=True)
+
+        # Stopwords were kept, so the label must not claim they were removed.
+        assert index.preprocessor.tokenize(self.DOCS[0])[:2] == ["the", "cat"]
+        assert self._saved_flag(tmp_path) is False
+
+    def test_flag_is_true_when_stopwords_were_removed(self, tmp_path):
+        index = self._build(tmp_path, corpus_missing=False)
+
+        assert index.preprocessor.tokenize(self.DOCS[0]) == ["cat", "mat"]
+        assert self._saved_flag(tmp_path) is True
+
+    def test_loading_warns_when_the_index_was_built_without_stopword_filtering(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        self._build(tmp_path, monkeypatch, corpus_missing=True)
+        monkeypatch.undo()  # the corpus is available again
+        fresh = BM25Index(str(tmp_path), use_stopwords=True, use_stemming=False)
+
+        with caplog.at_level("WARNING", logger="search.bm25_index"):
+            assert fresh.load()
+
+        assert "Stopwords config mismatch" in caplog.text
+
+    def test_loading_warns_when_the_corpus_is_missing_for_an_index_built_with_it(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        self._build(tmp_path, corpus_missing=False)
+        monkeypatch.setattr("search.bm25_index.stopwords", _MissingCorpus)
+        fresh = BM25Index(str(tmp_path), use_stopwords=True, use_stemming=False)
+
+        with caplog.at_level("WARNING", logger="search.bm25_index"):
+            assert fresh.load()
+
+        assert "Stopwords config mismatch" in caplog.text
+
+    def test_loading_does_not_warn_when_both_sides_filter_stopwords(
+        self, tmp_path, caplog
+    ):
+        self._build(tmp_path, corpus_missing=False)
+        fresh = BM25Index(str(tmp_path), use_stopwords=True, use_stemming=False)
+
+        with caplog.at_level("WARNING", logger="search.bm25_index"):
+            assert fresh.load()
+
+        assert "Stopwords config mismatch" not in caplog.text
+
+
+class _BrokenStemmer:
+    """Stands in for ``SnowballStemmer`` when the stemmer cannot start."""
+
+    def __init__(self, language):
+        raise LookupError("stemmer data missing")
+
+
+class TestStemmingFlagDescribesWhatWasDone:
+    """Same rule as the stopwords flag: the saved ``use_stemming`` says what happened."""
+
+    @staticmethod
+    def _saved_flag(index_dir):
+        import json
+
+        return json.loads((Path(index_dir) / "bm25_metadata.json").read_text())[
+            "use_stemming"
+        ]
+
+    def test_flag_is_false_when_the_stemmer_could_not_start(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("search.bm25_index.SnowballStemmer", _BrokenStemmer)
+        index = BM25Index(str(tmp_path), use_stopwords=False, use_stemming=True)
+        index.index_documents(["indexing managed projects"], ["doc-a"])
+        index.save()
+
+        assert index.preprocessor.tokenize("indexing managed") == [
+            "indexing",
+            "managed",
+        ]  # not stemmed
+        assert self._saved_flag(tmp_path) is False
+
+    def test_loading_warns_when_the_index_was_built_without_stemming(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        monkeypatch.setattr("search.bm25_index.SnowballStemmer", _BrokenStemmer)
+        broken = BM25Index(str(tmp_path), use_stopwords=False, use_stemming=True)
+        broken.index_documents(["indexing managed projects"], ["doc-a"])
+        broken.save()
+        monkeypatch.undo()  # the stemmer works again
+        fresh = BM25Index(str(tmp_path), use_stopwords=False, use_stemming=True)
+
+        with caplog.at_level("WARNING", logger="search.bm25_index"):
+            assert fresh.load()
+
+        assert "configuration mismatch" in caplog.text
+
+    def test_loading_warns_when_the_stemmer_is_missing_for_an_index_built_with_it(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        built = BM25Index(str(tmp_path), use_stopwords=False, use_stemming=True)
+        built.index_documents(["indexing managed projects"], ["doc-a"])
+        built.save()
+        monkeypatch.setattr("search.bm25_index.SnowballStemmer", _BrokenStemmer)
+        fresh = BM25Index(str(tmp_path), use_stopwords=False, use_stemming=True)
+
+        with caplog.at_level("WARNING", logger="search.bm25_index"):
+            assert fresh.load()
+
+        assert "configuration mismatch" in caplog.text

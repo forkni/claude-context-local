@@ -703,8 +703,11 @@ class BM25Index:
             metadata = {
                 "index_version": self.INDEX_VERSION,
                 "size": self.size,
-                "use_stopwords": self.use_stopwords,
-                "use_stemming": self.use_stemming,
+                # What the preprocessor really did: it turns filtering and
+                # stemming off when the NLTK corpus or stemmer cannot be loaded,
+                # whatever was requested.
+                "use_stopwords": self.preprocessor.use_stopwords,
+                "use_stemming": self.preprocessor.use_stemming,
                 "tokenizer": self.tokenizer,
                 "k1": self.k1,
                 "b": self.b,
@@ -781,17 +784,18 @@ class BM25Index:
                         f"   Re-index the project to rebuild with the configured tokenizer."
                     )
 
-                if saved_stemming != self.use_stemming:
+                if saved_stemming != self.preprocessor.use_stemming:
                     self._logger.warning(
                         f"⚠️  BM25 index configuration mismatch detected!\n"
-                        f"   Index built with stemming={saved_stemming}, current config={self.use_stemming}\n"
+                        f"   Index built with stemming={saved_stemming}, current config={self.preprocessor.use_stemming}\n"
                         f"   Search quality may be degraded. Recommendation: Re-index project for optimal results.\n"
                         f"   Run: 'Re-index Existing Project (Incremental)' from start_mcp_server.cmd"
                     )
 
-                if saved_stopwords != self.use_stopwords:
+                if saved_stopwords != self.preprocessor.use_stopwords:
                     self._logger.warning(
-                        f"⚠️  Stopwords config mismatch: index={saved_stopwords}, current={self.use_stopwords}"
+                        f"⚠️  Stopwords config mismatch: index={saved_stopwords}, "
+                        f"current={self.preprocessor.use_stopwords}"
                     )
 
                 # k1/b are read once here at index load (and again at build/
