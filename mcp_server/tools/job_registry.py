@@ -7,6 +7,10 @@ the handler launches the work as a background asyncio task, returns a
 ``job_id`` immediately, and the caller polls a status tool
 (``get_index_status``) until the job reaches a terminal state.
 
+``JobRegistry.start`` owns the body every background tool job shares: the
+server-activity entry, the done/error/cancelled marking, the bounded wait and
+single flight for equal keys.
+
 Process-local and in-memory by design — jobs do not survive a server
 restart and are not shared across worker processes. That is an acceptable
 trade-off for this server (a single long-lived stdio/HTTP process).
@@ -16,9 +20,18 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import logging
+import math
+import os
 import time
+from collections.abc import Awaitable, Callable, Hashable
 from dataclasses import dataclass, field
 from typing import Any, Literal
+
+from utils.activity import OperationKind, get_activity
+
+
+logger = logging.getLogger(__name__)
 
 
 JobStatus = Literal["running", "done", "error"]
@@ -63,14 +76,64 @@ class Job:
 
 def _progress_for(job_id: str) -> dict[str, Any] | None:
     """The server-activity entry of a running job: phase, done/total, ETA."""
-    from utils.activity import get_activity
-
     for op in get_activity().snapshot():
         if op.get("job_id") == job_id:
             return {
                 k: v for k, v in op.items() if k not in ("kind", "project", "job_id")
             }
     return None
+
+
+def env_seconds(name: str, default: float, *, allow_zero: bool) -> float:
+    """Seconds from env var *name*, or *default* when unset or invalid."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning(f"[BUSY] ignoring invalid {name}={raw!r}")
+        return default
+    if not math.isfinite(value) or value < 0 or (value == 0 and not allow_zero):
+        logger.warning(f"[BUSY] ignoring invalid {name}={raw!r}")
+        return default
+    return value
+
+
+@dataclass(frozen=True)
+class JobSpec:
+    """What a background job is and how its outcome is recorded."""
+
+    kind: str
+    target: str
+    activity_kind: OperationKind
+    activity_project: str | None = None
+    #: Jobs of one kind with an equal key share a run; None = never shared.
+    key: Hashable | None = None
+    #: Builds the stored job result from the work's value (default: the value).
+    result: Callable[[Any], Any] | None = None
+    #: Error text when a returned value means failure, else None.
+    error: Callable[[Any], str | None] | None = None
+
+
+@dataclass
+class JobRun:
+    """One background job in flight: its job id and its task."""
+
+    job_id: str | None = None
+    task: asyncio.Task | None = None
+    #: Set once ``task`` exists or the start failed, for identical calls that
+    #: arrive while the job is being registered.
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def wait(
+        self, timeout: float | None = None
+    ) -> tuple[Any, BaseException | None]:
+        """``(value, error)`` of the work. A TimeoutError leaves it running."""
+        if self.task is None:
+            raise RuntimeError("The background job was not started")
+        # shield: a timeout or a client cancel here must not stop the work.
+        return await asyncio.wait_for(asyncio.shield(self.task), timeout)
 
 
 class JobRegistry:
@@ -85,6 +148,8 @@ class JobRegistry:
         # before it finishes — a well-documented asyncio pitfall. Tracking
         # tasks here (and dropping them on completion) prevents that.
         self._background_tasks: set[asyncio.Task] = set()
+        # (kind, key) -> run in flight. Event-loop only.
+        self._runs: dict[tuple[str, Hashable], JobRun] = {}
 
     def _new_job_id(self, kind: str) -> str:
         return f"{kind}-{next(self._counter)}-{int(time.time())}"
@@ -148,6 +213,83 @@ class JobRegistry:
         """
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
+
+    async def start(self, spec: JobSpec, work: Callable[[], Awaitable[Any]]) -> JobRun:
+        """Run *work* as a tracked background job, or join the run with its key.
+
+        The returned run has its ``job_id`` and task. The work's exception is
+        returned by ``JobRun.wait`` and recorded on the job, so a failure after
+        the caller stopped waiting never surfaces as an unretrieved task
+        exception.
+        """
+        slot = None if spec.key is None else (spec.kind, spec.key)
+        shared = None if slot is None else self._runs.get(slot)
+        if shared is not None:
+            await shared.started.wait()
+            if shared.task is None:
+                raise RuntimeError(f"The {spec.kind} job could not be started")
+            return shared
+        # Check and register with no await in between, so identical calls that
+        # arrive together start one run, not several.
+        run = JobRun()
+        if slot is not None:
+            self._runs[slot] = run
+        try:
+            job = await self.create(spec.kind, spec.target)
+            run.job_id = job.job_id
+            run.task = asyncio.create_task(self._run_job(spec, slot, run, work))
+            self.track_background_task(run.task)
+        except BaseException:
+            self._release(slot, run)
+            raise
+        finally:
+            run.started.set()
+        return run
+
+    def running(self, kind: str, key: Hashable) -> JobRun | None:
+        """The run of *kind* in flight under *key*, or None."""
+        return self._runs.get((kind, key))
+
+    def _release(self, slot: tuple[str, Hashable] | None, run: JobRun) -> None:
+        if slot is not None and self._runs.get(slot) is run:
+            del self._runs[slot]
+
+    async def _run_job(
+        self,
+        spec: JobSpec,
+        slot: tuple[str, Hashable] | None,
+        run: JobRun,
+        work: Callable[[], Awaitable[Any]],
+    ) -> tuple[Any, BaseException | None]:
+        """Body of one background job (already registered as ``run.job_id``)."""
+        job_id = run.job_id
+        try:
+            try:
+                with get_activity().operation(
+                    spec.activity_kind,
+                    project=spec.activity_project,
+                    job_id=job_id,
+                ):
+                    value = await work()
+                failure = spec.error(value) if spec.error else None
+                stored = spec.result(value) if spec.result else value
+            except asyncio.CancelledError:
+                # Never leave the job reading "running" forever.
+                await asyncio.shield(self.mark_error(job_id, "cancelled"))
+                raise
+            except Exception as e:  # noqa: BLE001 - background job boundary: recorded on the job, re-raised by a caller still waiting
+                logger.error(
+                    f"[{spec.kind.upper()}] {job_id} failed: {e}", exc_info=True
+                )
+                await self.mark_error(job_id, str(e))
+                return None, e
+            if failure is not None:
+                await self.mark_error(job_id, failure)
+            else:
+                await self.mark_done(job_id, stored)
+            return value, None
+        finally:
+            self._release(slot, run)
 
     def cancel_pending(self) -> None:
         """Cancel every still-running tracked task.
