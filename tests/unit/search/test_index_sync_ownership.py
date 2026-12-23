@@ -9,8 +9,9 @@ HybridSearcher delegate).
 """
 
 import ast
-import glob
 from pathlib import Path
+
+from tests.helpers.source_files import production_py_files
 
 
 class TestBM25SyncOwnership:
@@ -26,9 +27,7 @@ class TestBM25SyncOwnership:
     def test_no_bm25_sync_manager_class(self):
         """BM25SyncManager class must not be defined anywhere in the non-test tree."""
         stray: list[str] = []
-        for fpath in glob.glob("**/*.py", recursive=True):
-            if fpath.startswith(".venv") or fpath.startswith("tests"):
-                continue
+        for fpath in production_py_files():
             try:
                 tree = ast.parse(Path(fpath).read_text(encoding="utf-8"))
             except (SyntaxError, OSError):
@@ -45,9 +44,7 @@ class TestBM25SyncOwnership:
     def test_sync_if_needed_not_defined_outside_owner(self):
         """sync_if_needed must not be defined outside search/index_sync.py (it was deleted)."""
         stray: list[str] = []
-        for fpath in glob.glob("**/*.py", recursive=True):
-            if fpath.startswith(".venv") or fpath.startswith("tests"):
-                continue
+        for fpath in production_py_files():
             norm = fpath.replace("\\", "/")
             if norm == "search/index_sync.py":
                 continue  # owner allowed (though it doesn't define sync_if_needed either)
@@ -70,9 +67,7 @@ class TestBM25SyncOwnership:
     def test_desync_threshold_defined_only_in_index_sync(self):
         """DESYNC_THRESHOLD constant must live only in search/index_sync.py."""
         stray: list[str] = []
-        for fpath in glob.glob("**/*.py", recursive=True):
-            if fpath.startswith(".venv") or fpath.startswith("tests"):
-                continue
+        for fpath in production_py_files():
             norm = fpath.replace("\\", "/")
             if norm == "search/index_sync.py":
                 continue
@@ -94,13 +89,10 @@ class TestBM25SyncOwnership:
 
 
 def _iter_production_trees():
-    """Yield (path, parsed AST) for every parseable non-test, non-venv .py file."""
-    for fpath in glob.glob("**/*.py", recursive=True):
-        norm = fpath.replace("\\", "/")
-        if norm.startswith((".", "tests/", "_archive/")):
-            continue
+    """Yield (path, parsed AST) for every parseable non-test .py file git does not ignore."""
+    for norm in production_py_files():
         try:
-            tree = ast.parse(Path(fpath).read_text(encoding="utf-8"))
+            tree = ast.parse(Path(norm).read_text(encoding="utf-8"))
         except (SyntaxError, OSError):
             continue
         yield norm, tree

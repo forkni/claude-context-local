@@ -264,13 +264,12 @@ class TestNormalizePathOwnership:
     def test_normalize_path_defined_only_in_path_utils(self):
         """Only utils/path_utils.py should define normalize_path."""
         import ast
-        import glob
         from pathlib import Path
 
+        from tests.helpers.source_files import production_py_files
+
         stray: list[str] = []
-        for fpath in glob.glob("**/*.py", recursive=True):
-            if fpath.startswith(".venv") or fpath.startswith("tests"):
-                continue
+        for fpath in production_py_files():
             if fpath.replace("\\", "/") == "utils/path_utils.py":
                 continue
             try:
@@ -299,8 +298,9 @@ class TestNormalizePathOwnership:
         Any new normalize_chunk_id elsewhere should use search.chunk_id.normalize.
         """
         import ast
-        import glob
         from pathlib import Path
+
+        from tests.helpers.source_files import production_py_files
 
         allowed = {
             "evaluation/metrics.py",
@@ -311,9 +311,7 @@ class TestNormalizePathOwnership:
         }
 
         stray: list[str] = []
-        for fpath in glob.glob("**/*.py", recursive=True):
-            if fpath.startswith(".venv") or fpath.startswith("tests"):
-                continue
+        for fpath in production_py_files():
             norm = fpath.replace("\\", "/")
             if any(norm.endswith(a) for a in allowed):
                 continue
@@ -348,13 +346,12 @@ class TestSearchResultOwnership:
     def test_search_result_defined_only_in_reranker(self):
         """Only search/reranker.py should define a SearchResult dataclass."""
         import ast
-        import glob
         from pathlib import Path
 
+        from tests.helpers.source_files import production_py_files
+
         stray: list[str] = []
-        for fpath in glob.glob("**/*.py", recursive=True):
-            if fpath.startswith(".venv") or fpath.startswith("tests"):
-                continue
+        for fpath in production_py_files():
             norm = fpath.replace("\\", "/")
             if norm == "search/reranker.py":
                 continue

@@ -12,7 +12,6 @@ Two coverage areas:
 from __future__ import annotations
 
 import ast
-import glob
 from pathlib import Path
 
 from search.tokenization import (
@@ -26,6 +25,7 @@ from search.tokenization import (
     normalize_to_tokens,
     tokenize_dotted_identifiers,
 )
+from tests.helpers.source_files import production_py_files
 
 
 # ---------------------------------------------------------------------------
@@ -309,15 +309,7 @@ class TestTokenizationOwnership:
     _OWNER = "search/tokenization.py"
 
     def _source_files(self) -> list[str]:
-        files = []
-        for fpath in glob.glob("**/*.py", recursive=True):
-            norm = fpath.replace("\\", "/")
-            if any(
-                norm.startswith(prefix) for prefix in (".venv", "tests", "__pycache__")
-            ):
-                continue
-            files.append(fpath)
-        return files
+        return production_py_files()
 
     # Files exempt from the camel-split regex gate because they use the regex for
     # a different purpose (BM25 string pre-processing, not token scoring).
