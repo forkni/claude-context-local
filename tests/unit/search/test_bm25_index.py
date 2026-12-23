@@ -1348,7 +1348,7 @@ class TestBM25PostingsCache:
         index.index_documents(["def rotate_secret(): pass"], ["e.py:1"])
         assert index.search("rotate_secret", k=1)[0][0] == "e.py:1"
 
-    @pytest.mark.parametrize("remove", ["documents", "files"])
+    @pytest.mark.parametrize("remove", ["documents", "files"], ids=str)
     def test_rebuilt_after_removal(self, tmp_path, remove):
         index = self._built(tmp_path)
         index.search("password", k=1)
@@ -1366,7 +1366,7 @@ class TestBM25PostingsCache:
         index.clear()
         assert index.search("password", k=1) == []
 
-    @pytest.mark.parametrize("change", ["add", "documents", "files", "clear"])
+    @pytest.mark.parametrize("change", ["add", "documents", "files", "clear"], ids=str)
     def test_released_when_the_corpus_changes(self, tmp_path, change):
         """Stale postings would keep the whole old corpus in memory."""
         index = self._built(tmp_path)
