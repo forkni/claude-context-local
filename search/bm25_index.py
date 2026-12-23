@@ -436,6 +436,7 @@ class BM25Index:
                 raise ValueError("[BM25_INDEX] All tokenized documents are empty")
 
             try:
+                self._postings = None  # Free the old corpus before the rebuild
                 self._bm25 = BM25Okapi(self._tokenized_docs, k1=self.k1, b=self.b)
 
                 # Verify the BM25 index was created successfully
@@ -480,6 +481,7 @@ class BM25Index:
         state from this instead, per ADR-0025's index-identity invariant.
         """
         self._bm25 = None
+        self._postings = None
         self._documents = []
         self._doc_ids = []
         self._tokenized_docs = []
@@ -585,6 +587,7 @@ class BM25Index:
 
         # Rebuild BM25 index if we removed anything
         if removed_count > 0:
+            self._postings = None
             if self._tokenized_docs:
                 self._bm25 = BM25Okapi(self._tokenized_docs, k1=self.k1, b=self.b)
             else:
@@ -945,6 +948,7 @@ class BM25Index:
                 if doc_id in self._metadata:
                     del self._metadata[doc_id]
 
+            self._postings = None
             if self._tokenized_docs:
                 self._bm25 = BM25Okapi(self._tokenized_docs, k1=self.k1, b=self.b)
                 self._logger.info(

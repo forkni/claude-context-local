@@ -2,7 +2,9 @@
 
 ``rank_bm25.BM25Okapi.get_scores`` visits every document in Python once per
 query token. ``BM25Postings`` keeps, per token, only the documents that hold it,
-and returns the same float64 array bit for bit.
+and returns the same float64 array bit for bit. The one difference: where
+``rank_bm25`` computes 0/0 (an empty document at ``b=1``, or ``k1=0``) and
+returns NaN, the score here is 0.
 """
 
 import numpy as np

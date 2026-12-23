@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **BM25 scoring reads only the chunks that hold a query word** — `rank_bm25` visited every
   chunk for every query word. On a 112K-chunk project the BM25 leg drops from 163 ms to 4.6 ms.
-  Scores and result order are bit-identical. The lookup is built at the first BM25 search
+  Scores and result order are bit-identical (except that the 0/0 cases, `b=1` with an empty
+  document or `k1=0`, now score 0 instead of NaN). The lookup is built at the first BM25 search
   (about 1.8 s and 49 MB on that project). No reindex.
 - **Smaller BM25 metadata** — `calls` and `relationships` are no longer copied into
   `bm25_metadata.json` (the dense store keeps them). On the same project the file drops from

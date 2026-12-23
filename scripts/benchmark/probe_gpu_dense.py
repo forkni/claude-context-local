@@ -124,9 +124,14 @@ class _RerankLoad:
             raise RuntimeError("reranker thread died before the first call")
         return self
 
-    def __exit__(self, *_exc: object) -> None:
+    def __exit__(self, exc_type: object, *_exc: object) -> None:
+        # The thread stops only on the event or on an error, so a dead thread
+        # here means that some timings ran without the load.
+        died = not self._thread.is_alive()
         self._stop.set()
         self._thread.join(timeout=60)
+        if died and exc_type is None:
+            raise RuntimeError("reranker thread died during the measurement")
 
 
 def _rerank_candidates(index_path: Path) -> list[SearchResult]:
@@ -279,8 +284,11 @@ def main() -> None:
     selected: list[tuple[str, Path]] = []
     for wanted in args.project:
         matches = [name for name in stored if name.startswith(wanted)]
-        if not matches:
-            parser.error(f"no stored index starts with {wanted!r}")
+        if len(matches) != 1:
+            parser.error(
+                f"{len(matches)} stored indexes start with {wanted!r}, need one: "
+                f"{matches}"
+            )
         selected.append((wanted, stored[matches[0]]))
 
     reranker = create_reranker(get_search_config().reranker)

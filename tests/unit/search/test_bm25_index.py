@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 from rank_bm25 import BM25Okapi
 
@@ -1290,7 +1290,7 @@ _DOCS = st.builds(
 
 
 class TestBM25Postings:
-    """BM25Postings must return BM25Okapi.get_scores bit for bit."""
+    """BM25Postings must return BM25Okapi.get_scores bit for bit, NaN aside."""
 
     @given(
         corpus=_DOCS,
@@ -1298,11 +1298,14 @@ class TestBM25Postings:
         k1=st.floats(min_value=0.1, max_value=3.0),
         b=st.floats(min_value=0.0, max_value=1.0),
     )
+    @example(corpus=[["alpha"], []], query=["alpha"], k1=1.5, b=1.0)
     def test_scores_are_bit_identical(self, corpus, query, k1, b):
         bm25 = BM25Okapi(corpus, k1=k1, b=b)
-        np.testing.assert_array_equal(
-            BM25Postings(bm25).get_scores(query), bm25.get_scores(query)
-        )
+        # rank_bm25 computes 0/0 (NaN) for an empty document at b=1. That
+        # document holds no query word, so the postings score it 0.
+        with np.errstate(invalid="ignore"):
+            expected = np.nan_to_num(bm25.get_scores(query))
+        np.testing.assert_array_equal(BM25Postings(bm25).get_scores(query), expected)
 
     def test_reads_scoring_params_at_call_time(self):
         """load() overwrites k1/b on an existing object; the postings follow."""
@@ -1362,6 +1365,21 @@ class TestBM25PostingsCache:
         index.search("password", k=1)
         index.clear()
         assert index.search("password", k=1) == []
+
+    @pytest.mark.parametrize("change", ["add", "documents", "files", "clear"])
+    def test_released_when_the_corpus_changes(self, tmp_path, change):
+        """Stale postings would keep the whole old corpus in memory."""
+        index = self._built(tmp_path)
+        index.search("password", k=1)
+        if change == "add":
+            index.index_documents(["def rotate_secret(): pass"], ["e.py:1"])
+        elif change == "documents":
+            index.remove_documents(["a.py:1"])
+        elif change == "files":
+            index.remove_files({"a.py"})
+        else:
+            index.clear()
+        assert index._postings is None
 
 
 class TestBM25UnstoredMetadata:
