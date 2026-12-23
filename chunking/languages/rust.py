@@ -83,8 +83,57 @@ class RustChunker(LanguageChunker):
         {"impl_item", "trait_item", "mod_item"}
     )
 
+    #: Siblings above an item that can belong to it (`_leading_item_nodes`).
+    _LEADING_TYPES: frozenset[str] = frozenset(
+        {"attribute_item", "line_comment", "block_comment"}
+    )
+
     def __init__(self, language: Language | None = None) -> None:
         super().__init__("rust", language)
+
+    def get_line_numbers(self, node: Any) -> tuple[int, int]:
+        """Lines of a node, without the newline a `///` or `//!` node owns."""
+        start, end = super().get_line_numbers(node)
+        if node.type == "line_comment" and node.end_point[1] == 0 and end > start:
+            end -= 1
+        return start, end
+
+    def _leading_item_nodes(self, node: Any) -> list[Any]:
+        """The attributes and comments above an item (ADR-0095).
+
+        The grammar makes `#[test]`, `#[derive(..)]` and `///` siblings of
+        the item. Every attribute above it is taken, with what lies between
+        (Rust binds an attribute across blank lines and comments). Comments
+        on top of those are taken while no blank line separates them. Inner
+        docs (`//!`, `/*!`) belong to the enclosing file or module, and a
+        comment on the line where another item ends belongs to that item.
+        """
+        above: list[Any] = []  # nearest first
+        previous = node.prev_sibling
+        while previous is not None and previous.type in self._LEADING_TYPES:
+            if any(c.type == "inner_doc_comment_marker" for c in previous.children):
+                break
+            above.append(previous)
+            previous = previous.prev_sibling
+        while (
+            previous is not None
+            and above
+            and above[-1].type != "attribute_item"
+            and above[-1].start_point[0] == self._last_row(previous)
+        ):
+            above.pop()
+
+        taken = max(
+            (i + 1 for i, n in enumerate(above) if n.type == "attribute_item"),
+            default=0,
+        )
+        first_row = (above[taken - 1] if taken else node).start_point[0]
+        for comment in above[taken:]:
+            if self._last_row(comment) < first_row - 1:
+                break
+            first_row = comment.start_point[0]
+            taken += 1
+        return above[:taken][::-1]
 
     def _extra_metadata(
         self, node: Any, source: bytes, metadata: dict[str, Any]

@@ -209,6 +209,16 @@ class LanguageChunker(ABC):  # noqa: B024 — abstract by documentation; _extra_
             return node
         return None
 
+    def _leading_item_nodes(self, node: Any) -> list[Any]:
+        """Siblings directly above `node` that belong to its chunk, top first.
+
+        For grammars that put an item's attributes and doc comments beside it
+        instead of inside it (Rust, ADR-0095). The chunk then starts at the
+        first of these nodes, and they leave the preamble run above it.
+        Default: none, so a chunk starts at its own node.
+        """
+        return []
+
     @property
     def function_node_types(self) -> frozenset[str]:
         """AST node types that represent a measurable function/method.
@@ -885,6 +895,14 @@ class LanguageChunker(ABC):  # noqa: B024 — abstract by documentation; _extra_
                         return  # Don't create regular chunk or traverse children
 
                 content = self.get_node_text(node, source_bytes)
+                chunk_start_byte = node.start_byte
+                leading = self._leading_item_nodes(node)
+                if leading:
+                    start_line = self.get_line_numbers(leading[0])[0]
+                    chunk_start_byte = leading[0].start_byte
+                    content = source_bytes[chunk_start_byte : node.end_byte].decode(
+                        "utf-8"
+                    )
                 metadata = self.extract_metadata(node, source_bytes)
                 self._apply_complexity_score(node, metadata)
 
@@ -931,7 +949,7 @@ class LanguageChunker(ABC):  # noqa: B024 — abstract by documentation; _extra_
                         parent_class=parent_class_name,
                     )
                     chunks.append(chunk)
-                    first_of_id[id_key] = (chunk, node.start_byte, node.end_byte)
+                    first_of_id[id_key] = (chunk, chunk_start_byte, node.end_byte)
 
                 # For containers (classes and, in overriding leaves,
                 # namespaces/structs/unions), continue traversing to find
@@ -1074,6 +1092,10 @@ class LanguageChunker(ABC):  # noqa: B024 — abstract by documentation; _extra_
         the one orphan case with no other owner, without changing chunk
         counts for the many-comments-mid-file shape.
 
+        Nodes that `_leading_item_nodes` gives to the next chunk leave the run
+        after it is classified: a section comment kept only because of the
+        attribute below it must not become droppable when that attribute goes.
+
         Args:
             root_node: The tree-sitter root node (whole file).
             source_bytes: UTF-8-encoded source, for verbatim byte-range slicing.
@@ -1127,6 +1149,12 @@ class LanguageChunker(ABC):  # noqa: B024 — abstract by documentation; _extra_
                 (not seen_chunk and self._is_comment_only_run(trimmed))
                 or not self._is_boilerplate_run(trimmed)
             ):
+                if next_node is not None and self.should_chunk_node(next_node):
+                    claimed = {n.id for n in self._leading_item_nodes(next_node)}
+                    trimmed = [n for n in trimmed if n.id not in claimed]
+                    if not trimmed:
+                        run_nodes.clear()
+                        return
                 for group in self._preamble_groups(trimmed, source_bytes, config):
                     emit(group)
             run_nodes.clear()

@@ -50,6 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Rust chunks start at the item's attributes and doc comments (ADR-0095)** — `#[test]`,
+  `#[derive(..)]` and `///` were stored apart from their item, or not at all. On a 5,372-file Rust
+  project this removes 16% of the chunks (those that held only attributes) and stores 7,200 comment
+  lines that no chunk had. Result line ranges now include them. Rust projects need one full reindex
+  (`incremental=False`); other languages are unchanged.
 - **Auto-reindex looks at file content only, not index age** — `search_code` treated an index
   older than `max_index_age_minutes` (30) as stale without checking any files. The first search
   after 30 idle minutes then loaded the model and walked the tree three times, only to find no

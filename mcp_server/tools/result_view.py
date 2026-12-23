@@ -217,6 +217,31 @@ def _reorder_by_source_position(results: list[dict]) -> list[dict]:
     return reordered
 
 
+def _skip_leading_attributes(lines: list[str]) -> list[str]:
+    """Drop the comments and `#[..]` attributes above a Rust item.
+
+    Rust chunks start at them (ADR-0095). Brackets are counted without regard
+    to string literals; when nothing would be left, all lines are returned.
+    """
+    depth = 0
+    in_block = False
+    for i, line in enumerate(lines):
+        text = line.strip()
+        if in_block:
+            in_block = "*/" not in text
+        elif depth > 0:
+            depth += text.count("[") - text.count("]")
+        elif text.startswith("/*"):
+            in_block = "*/" not in text
+        elif text.startswith("#["):
+            depth = text.count("[") - text.count("]")
+            if depth <= 0 and not text.endswith("]"):
+                return lines[i:]  # `#[inline] fn f()`: the item is on this line
+        elif text and not text.startswith("//"):
+            return lines[i:]
+    return lines
+
+
 def _extract_signature_estimate(
     text: str,
     max_lines: int = 15,
@@ -237,7 +262,8 @@ def _extract_signature_estimate(
     1. When no anchor is seen within ``max_lines`` — non-Python chunks, whose
        grammars don't share Python's ``def``/``class`` keywords, and
        ``module_preamble``/``module`` chunks with no anchor at all — only the
-       first ``no_anchor_lines`` lines are returned instead of the full
+       first ``no_anchor_lines`` lines after any leading comments and
+       ``#[..]`` attributes are returned instead of the full
        15-line body. Without this, an un-anchored chunk would silently
        degenerate from a signature into an arbitrary body excerpt.
     2. The result is truncated to ``max_chars``. The line caps bound *line
@@ -270,7 +296,7 @@ def _extract_signature_estimate(
         if seen_start and stripped.endswith(":"):
             break
     if not seen_start:
-        sig_lines = lines[:no_anchor_lines]
+        sig_lines = _skip_leading_attributes(lines)[:no_anchor_lines]
     return "\n".join(sig_lines)[:max_chars]
 
 

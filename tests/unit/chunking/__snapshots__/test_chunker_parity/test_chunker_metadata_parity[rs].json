@@ -68,7 +68,7 @@
     "type": "function_item"
   },
   {
-    "content": "impl Default for Point {\n    fn default() -> Self {\n        Point { x: 0.0, y: 0.0 }\n    }\n}",
+    "content": "// Trait impl -- exercises the impl-naming fix: must be named \"Point\" (the\n// Self type), not \"Default\" (the trait), and must carry `impl_trait`.\nimpl Default for Point {\n    fn default() -> Self {\n        Point { x: 0.0, y: 0.0 }\n    }\n}",
     "end_line": 24,
     "language": "rust",
     "metadata": {
@@ -85,7 +85,7 @@
         }
       ]
     },
-    "start_line": 20,
+    "start_line": 18,
     "type": "impl_item"
   },
   {
@@ -111,7 +111,7 @@
     "type": "function_item"
   },
   {
-    "content": "trait Shape {\n    fn area(&self) -> f64;\n}",
+    "content": "// Trait definition -- container node, chunked with its own method surfaced.\ntrait Shape {\n    fn area(&self) -> f64;\n}",
     "end_line": 29,
     "language": "rust",
     "metadata": {
@@ -119,11 +119,11 @@
       "node_type": "trait_item",
       "relationships": []
     },
-    "start_line": 27,
+    "start_line": 26,
     "type": "trait_item"
   },
   {
-    "content": "mod geometry {\n    pub fn unit_length() -> f64 {\n        1.0\n    }\n\n    pub struct Line {\n        pub length: f64,\n    }\n\n    impl Line {\n        pub fn new(length: f64) -> Self {\n            Line { length }\n        }\n    }\n}",
+    "content": "// Nested module -- exercises mod_item container traversal (children surface\n// as their own chunks) and the namespace parent_type fix (a free fn directly\n// inside a mod must not be promoted to chunk_type \"method\").\nmod geometry {\n    pub fn unit_length() -> f64 {\n        1.0\n    }\n\n    pub struct Line {\n        pub length: f64,\n    }\n\n    impl Line {\n        pub fn new(length: f64) -> Self {\n            Line { length }\n        }\n    }\n}",
     "end_line": 48,
     "language": "rust",
     "metadata": {
@@ -131,7 +131,7 @@
       "node_type": "mod_item",
       "relationships": []
     },
-    "start_line": 34,
+    "start_line": 31,
     "type": "mod_item"
   },
   {

@@ -169,13 +169,18 @@ class _RustUsePass:
         return resolution, unique[: self.fanout_cap]
 
     def _in_spans(self, chunk: tuple[str, int, int, str], spans) -> bool:
+        """Whether the chunk is a direct member of one of the module spans.
+
+        Tests the end line: a chunk starts at its attributes and comments
+        (ADR-0095), so an inline `mod` chunk starts above its own hole.
+        """
         file = self.index.normalize(chunk[0])
-        start = chunk[1]
+        line = chunk[2]
         for span in spans:
             if (
                 span.file == file
-                and span.start <= start <= span.end
-                and not any(lo <= start <= hi for lo, hi in span.holes)
+                and span.start <= line <= span.end
+                and not any(lo <= line <= hi for lo, hi in span.holes)
             ):
                 return True
         return False

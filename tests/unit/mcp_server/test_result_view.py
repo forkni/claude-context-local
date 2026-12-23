@@ -57,6 +57,33 @@ class TestExtractSignatureEstimate:
         assert result == "func Foo(a int, b int) int {\n\tsum := a + b\n\tsum *= 2"
         assert result.count("\n") == 2  # 3 lines, not the full 5-line body
 
+    def test_rust_chunk_skips_leading_comments_and_attributes(self):
+        """Rust chunks start at them (ADR-0095); the signature is below."""
+        text = (
+            "/// Doc one.\n"
+            "/** Block\n"
+            "    doc. */\n"
+            "#[cfg(any(\n"
+            "    unix,\n"
+            "))]\n"
+            "\n"
+            "#[inline]\n"
+            "pub fn foo(\n"
+            "    a: u8,\n"
+            ") -> u8 {\n"
+            "    a\n"
+            "}\n"
+        )
+        assert _extract_signature_estimate(text) == "pub fn foo(\n    a: u8,\n) -> u8 {"
+
+    def test_attribute_on_the_item_line_is_kept(self):
+        text = "#[inline] fn foo() {}\n"
+        assert _extract_signature_estimate(text) == text
+
+    def test_comment_only_chunk_falls_back_to_first_lines(self):
+        text = "// one\n// two\n// three\n// four"
+        assert _extract_signature_estimate(text) == "// one\n// two\n// three"
+
     def test_module_preamble_chunk_uses_no_anchor_cap(self):
         text = 'import (\n\t"fmt"\n\t"os"\n)\n\nvar x = 1\n'
         result = _extract_signature_estimate(text)
