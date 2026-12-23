@@ -93,9 +93,10 @@ ENRICHER_SPECS: tuple[EnricherSpec, ...] = (
             "the default compact format's payload size) — a hint, not a "
             "guarantee: module/module_preamble chunks are skipped (no "
             "callable contract to summarize); on non-Python chunks (no "
-            "def/class anchor recognized) it degrades to the first 3 raw "
-            "lines, capped at 600 characters. Never touches scoring, "
-            "ordering, or the reranker."
+            "def/class anchor recognized) it degrades to the first 3 "
+            "lines after any leading comments and #[..] attributes, capped "
+            "at 600 characters. Never touches scoring, ordering, or the "
+            "reranker."
         ),
         rationale=(
             "request-scoped display opt-in — no config field; the planner "

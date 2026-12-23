@@ -346,7 +346,7 @@ Parent chunks are marked in results with:
 |-----------|------|---------|-------------|
 | `include_top_callers` | boolean | false | Attach `top_callers` (≤2 entries) to each search result |
 | `include_top_callees` | boolean | false | Attach `top_callees` (≤2 entries) to each search result (added 2026-09-02) |
-| `include_signatures` | boolean | false | Attach a signature-only `signature` string to each result (~687 tokens/query overhead, ~36% over the compact payload; module chunks skipped; non-Python degrades to the first 3 raw lines, ≤600 chars). Never touches scoring or ordering |
+| `include_signatures` | boolean | false | Attach a signature-only `signature` string to each result (~687 tokens/query overhead, ~36% over the compact payload; module chunks skipped; non-Python degrades to the first 3 lines after any leading comments and `#[..]` attributes, ≤600 chars). Never touches scoring or ordering |
 
 ### Behavior
 
