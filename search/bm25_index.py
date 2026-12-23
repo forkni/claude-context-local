@@ -10,6 +10,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from search.bm25_postings import BM25Postings
 from utils.path_utils import normalize_path, path_matches
 
 
@@ -40,6 +41,12 @@ except ImportError:
     stopwords = None
     word_tokenize = None
     SnowballStemmer = None
+
+
+# Chunk metadata BM25 does not keep. The graph builder and BM25 resync read these
+# from the dense store, and no search result path reads them. They were about 60%
+# of bm25_metadata.json.
+_UNSTORED_METADATA = ("calls", "relationships")
 
 
 class TextPreprocessor:
@@ -330,6 +337,7 @@ class BM25Index:
         # Components
         self.preprocessor = TextPreprocessor(use_stopwords, use_stemming, tokenizer)
         self._bm25 = None
+        self._postings: BM25Postings | None = None  # Built at first search
         self._documents = []  # Original documents
         self._doc_ids = []  # Document IDs
         self._tokenized_docs = []  # Tokenized documents
@@ -399,7 +407,11 @@ class BM25Index:
 
                 # Store metadata with deep copy to avoid reference issues
                 for doc_id, meta in metadata.items():
-                    self._metadata[doc_id] = dict(meta)
+                    self._metadata[doc_id] = {
+                        key: value
+                        for key, value in meta.items()
+                        if key not in _UNSTORED_METADATA
+                    }
 
             # Preprocess and tokenize documents
             self._logger.debug(f"[BM25_INDEX] Tokenizing {len(documents)} documents")
@@ -495,7 +507,7 @@ class BM25Index:
             return []
 
         # Get BM25 scores
-        scores = self._bm25.get_scores(query_tokens)
+        scores = self._get_postings().get_scores(query_tokens)
 
         # Get top-k results
         top_indices = scores.argsort()[-k:][::-1]
@@ -524,6 +536,20 @@ class BM25Index:
         )
 
         return results
+
+    def _get_postings(self) -> BM25Postings:
+        """Return the postings of the current ``BM25Okapi``, building if needed.
+
+        Every corpus change replaces ``self._bm25``, so object identity is the
+        staleness test. One assignment publishes the result, so two first
+        searches at the same time are safe.
+        """
+        bm25 = self._bm25
+        postings = self._postings
+        if postings is None or postings.source is not bm25:
+            postings = BM25Postings(bm25)
+            self._postings = postings
+        return postings
 
     def get_document_by_id(self, doc_id: str) -> str | None:
         """Get original document by ID."""
@@ -755,6 +781,10 @@ class BM25Index:
             with open(self.metadata_path, encoding="utf-8") as f:
                 metadata = json.load(f)
                 self._metadata = metadata.get("doc_metadata", {})
+                # Files written before these fields were left out still hold them.
+                for meta in self._metadata.values():
+                    for key in _UNSTORED_METADATA:
+                        meta.pop(key, None)
 
                 # Check index version and configuration
                 index_version = metadata.get(

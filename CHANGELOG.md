@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+
+- **BM25 scoring reads only the chunks that hold a query word** — `rank_bm25` visited every
+  chunk for every query word. On a 112K-chunk project the BM25 leg drops from 163 ms to 4.6 ms.
+  Scores and result order are bit-identical. The lookup is built at the first BM25 search
+  (about 1.8 s and 49 MB on that project). No reindex.
+- **Smaller BM25 metadata** — `calls` and `relationships` are no longer copied into
+  `bm25_metadata.json` (the dense store keeps them). On the same project the file drops from
+  512 MB to 202 MB and the BM25 load from 11.2 s to 7.0 s, from the index's next save. No
+  reindex.
+
 ### Added
 
 - **Launcher: chain re-index and SCIP runs over several projects** — Project Management

@@ -1,12 +1,18 @@
 """Tests for BM25 sparse index implementation."""
 
+import json
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+from rank_bm25 import BM25Okapi
 
 from search.bm25_index import BM25Index, TextPreprocessor
+from search.bm25_postings import BM25Postings
 
 
 class TestTextPreprocessor:
@@ -1272,3 +1278,124 @@ class TestStemmingFlagDescribesWhatWasDone:
             assert fresh.load()
 
         assert "configuration mismatch" in caplog.text
+
+
+_WORDS = ["alpha", "beta", "gamma", "delta", "common", "rare"]
+# The first document is never empty: BM25Okapi needs at least one token.
+_DOCS = st.builds(
+    lambda word, docs: [[word], *docs],
+    st.sampled_from(_WORDS),
+    st.lists(st.lists(st.sampled_from(_WORDS), max_size=8), max_size=10),
+)
+
+
+class TestBM25Postings:
+    """BM25Postings must return BM25Okapi.get_scores bit for bit."""
+
+    @given(
+        corpus=_DOCS,
+        query=st.lists(st.sampled_from([*_WORDS, "unknown"]), max_size=10),
+        k1=st.floats(min_value=0.1, max_value=3.0),
+        b=st.floats(min_value=0.0, max_value=1.0),
+    )
+    def test_scores_are_bit_identical(self, corpus, query, k1, b):
+        bm25 = BM25Okapi(corpus, k1=k1, b=b)
+        np.testing.assert_array_equal(
+            BM25Postings(bm25).get_scores(query), bm25.get_scores(query)
+        )
+
+    def test_reads_scoring_params_at_call_time(self):
+        """load() overwrites k1/b on an existing object; the postings follow."""
+        bm25 = BM25Okapi([["alpha", "beta"], ["alpha"], ["gamma"] * 9, ["delta"]])
+        postings = BM25Postings(bm25)
+        bm25.k1, bm25.b = 0.4, 0.1
+        np.testing.assert_array_equal(
+            postings.get_scores(["alpha"]), bm25.get_scores(["alpha"])
+        )
+
+
+class TestBM25PostingsCache:
+    """The postings cache follows the BM25Okapi object it was built from."""
+
+    DOCS = [
+        "def authenticate_user(username, password): pass",
+        "class DatabaseConnection: pass",
+        "def send_notification(recipient, message): pass",
+        "def close_connection(handle): pass",
+    ]
+    IDS = ["a.py:1", "b.py:1", "c.py:1", "d.py:1"]
+
+    def _built(self, tmp_path):
+        index = BM25Index(str(tmp_path), tokenizer="whole")
+        index.index_documents(self.DOCS, self.IDS)
+        return index
+
+    def test_built_at_first_search_only(self, tmp_path):
+        self._built(tmp_path).save()
+        loaded = BM25Index(str(tmp_path), tokenizer="whole")
+        assert loaded.load()
+        assert loaded._postings is None
+        assert loaded.search("password", k=1)[0][0] == "a.py:1"
+        assert loaded._postings is not None
+        assert loaded._postings.source is loaded._bm25
+
+    def test_rebuilt_after_add(self, tmp_path):
+        index = self._built(tmp_path)
+        index.search("password", k=1)
+        index.index_documents(["def rotate_secret(): pass"], ["e.py:1"])
+        assert index.search("rotate_secret", k=1)[0][0] == "e.py:1"
+
+    @pytest.mark.parametrize("remove", ["documents", "files"])
+    def test_rebuilt_after_removal(self, tmp_path, remove):
+        index = self._built(tmp_path)
+        index.search("password", k=1)
+        if remove == "documents":
+            index.remove_documents(["a.py:1"])
+        else:
+            index.remove_files({"a.py"})
+        found = [doc_id for doc_id, _, _ in index.search("password pass", k=4)]
+        assert "a.py:1" not in found
+        assert index._postings.source is index._bm25
+
+    def test_clear_leaves_no_results(self, tmp_path):
+        index = self._built(tmp_path)
+        index.search("password", k=1)
+        index.clear()
+        assert index.search("password", k=1) == []
+
+
+class TestBM25UnstoredMetadata:
+    """calls/relationships stay in the dense store, not in BM25 metadata."""
+
+    META = {
+        "relative_path": "a.py",
+        "chunk_type": "function",
+        "bm25_text": "def f(): g()",
+        "calls": [{"callee_name": "g", "line_number": 1}],
+        "relationships": [{"target_name": "g"}],
+    }
+    KEPT = {"relative_path", "chunk_type", "bm25_text"}
+
+    def test_not_stored_and_caller_dict_untouched(self, tmp_path):
+        meta = dict(self.META)
+        index = BM25Index(str(tmp_path))
+        index.index_documents(["def f(): g()"], ["a.py:1"], {"a.py:1": meta})
+        assert set(index._metadata["a.py:1"]) == self.KEPT
+        assert meta == self.META
+
+    def test_dropped_from_an_old_format_file(self, tmp_path):
+        index = BM25Index(str(tmp_path))
+        index.index_documents(["def f(): g()"], ["a.py:1"], {"a.py:1": self.META})
+        index.save()
+        stored = json.loads(index.metadata_path.read_text(encoding="utf-8"))
+        stored["doc_metadata"]["a.py:1"] = self.META
+        index.metadata_path.write_text(json.dumps(stored), encoding="utf-8")
+
+        loaded = BM25Index(str(tmp_path))
+        assert loaded.load()
+        assert set(loaded._metadata["a.py:1"]) == self.KEPT
+        loaded.save()
+        saved = json.loads(loaded.metadata_path.read_text(encoding="utf-8"))
+        assert saved["doc_metadata"]["a.py:1"] == {
+            key: self.META[key] for key in self.KEPT
+        }
