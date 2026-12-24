@@ -836,6 +836,8 @@ if __name__ == "__main__":
             from starlette.responses import JSONResponse
             from starlette.routing import Route
 
+            from mcp_server.host_origin_guard import HostOriginGuard
+
             # Create StreamableHTTP session manager (stateless: one transport per request,
             # no mcp-session-id bookkeeping; json_response: plain JSON body, no SSE framing)
             session_manager = StreamableHTTPSessionManager(
@@ -1089,7 +1091,8 @@ if __name__ == "__main__":
 
             # Uvicorn config (explicit asyncio loop, not uvloop)
             config = uvicorn.Config(
-                asgi_app,
+                # Every route, SDK transports included, sits behind the guard.
+                HostOriginGuard(asgi_app, args.host),
                 host=args.host,
                 port=args.port,
                 timeout_keep_alive=120,  # 2 minutes (default: 5s)

@@ -111,6 +111,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The HTTP server refuses requests with a foreign `Host` or `Origin` header**
+  (`mcp_server/host_origin_guard.py`) — a web page could reach the local server through DNS
+  rebinding, read indexed source code and call the tools. Every route now accepts only
+  `localhost`, `127.0.0.1`, `[::1]` and the `--host` value, on any port: a foreign `Host` gets
+  421, a foreign `Origin` gets 403. Requests without `Origin` (Claude Code, curl,
+  `tools/notify_server.py`) work as before. With `--host 0.0.0.0`, other machines are now
+  refused: set `--host` to the address or name that they use.
 - **aiohttp floor raised `>=3.14.3` -> `>=3.14.4`**, `uv.lock` relocked to 3.14.5 — clears the
   eight advisories pip-audit reported against 3.14.3 (CVE-2026-111063..111066,
   CVE-2026-111748..111750, GHSA-2g87-pp6c-29x5; pure-Python-parser request smuggling and
