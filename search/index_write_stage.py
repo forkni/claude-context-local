@@ -209,7 +209,8 @@ class IndexWriteStage:
     ) -> int:
         """Add embedding results to the index; return the count added.
 
-        Owns the single ``add_embeddings`` write for both index passes: the
+        Owns the single ``add_embeddings`` write, and the call resolution that
+        follows it (:meth:`resolve_call_edges`), for both index passes: the
         full path (:meth:`run`) and the incremental path
         (``IncrementalIndexer._add_new_chunks``). The empty-input warning is
         full-path semantics — an incremental pass with nothing new to add
@@ -235,6 +236,7 @@ class IndexWriteStage:
             )
             self._indexer.add_embeddings(embedding_results)
             logger.info(f"{log_prefix}Successfully added embeddings to index")
+            self.resolve_call_edges(embedding_results)
         else:
             logger.warning(f"{log_prefix}No embedding results to add to index")
         return len(embedding_results)
@@ -382,6 +384,23 @@ class IndexWriteStage:
         return resolve_chunk_cache(
             self._indexer.storage_dir, self._embedder, self._indexer
         )
+
+    def resolve_call_edges(self, embedding_results: list[Any]) -> None:
+        """Resolve the calls of the chunks just written and add the call edges.
+
+        Delegates to ``GraphIntegration.resolve_call_edges``. Runs after
+        ``add_embeddings`` (each chunk's node and bare-name call edges exist)
+        and before :meth:`inject_call_edges` (the resolver tiers upgrade these
+        edges). It is here, not in an ``add_embeddings`` adapter, so that the
+        dense-only index gets resolved calls too.
+        """
+        graph_integration = self._indexer.graph_integration
+        if graph_integration is None:
+            return
+        with phase_spinner("Building graph..."):
+            graph_integration.resolve_call_edges(
+                (r.chunk_id, r.metadata) for r in embedding_results
+            )
 
     def inject_call_edges(self, project_path: str) -> InjectionStats:
         """Resolve this run's collaborators and run the resolver pipeline.

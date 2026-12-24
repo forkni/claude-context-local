@@ -787,6 +787,9 @@ class TestRetargetTdScriptEdges:
         embed_result.metadata = {}
         stage, _, indexer, _, _, _, dag = _make_stage(embed_results=[embed_result])
         indexer.add_embeddings.side_effect = lambda *a, **kw: call_order.append("add")
+        indexer.graph_integration.resolve_call_edges.side_effect = lambda *a: (
+            call_order.append("resolve")
+        )
 
         with (
             patch.object(
@@ -813,7 +816,7 @@ class TestRetargetTdScriptEdges:
                 project_path="/fake/project",
             )
 
-        assert call_order == ["add", "retarget", "inject"]
+        assert call_order == ["add", "resolve", "retarget", "inject"]
 
 
 # ---------------------------------------------------------------------------
@@ -1345,6 +1348,22 @@ class TestAddToIndexDuplicateChunkIds:
 
         indexer.add_embeddings.assert_called_once_with(results)
         assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+    def test_calls_are_resolved_for_the_written_chunks_only(self):
+        stage, _, indexer, *_ = _make_stage()
+        first = self._result("a.h:1-1:function_definition:f", 1)
+        dup = self._result("a.h:1-1:function_definition:f", 2)
+
+        stage.add_to_index([first, dup])
+
+        (chunks,) = indexer.graph_integration.resolve_call_edges.call_args.args
+        assert list(chunks) == [(first.chunk_id, first.metadata)]
+
+    def test_index_without_a_graph_still_adds(self):
+        stage, _, indexer, *_ = _make_stage()
+        indexer.graph_integration = None
+
+        assert stage.add_to_index([self._result("a.h:1-1:x", 1)]) == 1
 
     def test_full_index_with_a_duplicate_passes_position_validation(self, tmp_path):
         from search.indexer import CodeIndexManager

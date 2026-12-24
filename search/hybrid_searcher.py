@@ -28,7 +28,6 @@ from graph.traversal_policy import TraversalPolicy
 from search.config import SearchMode, get_search_config
 from search.graph_integration import GraphIntegration
 from search.metadata import MetadataStore
-from utils.console import phase_spinner
 from utils.observability import traced_block
 from utils.otel_attributes import (
     ATTR_CAPTURE_QUERY,
@@ -1248,13 +1247,6 @@ class HybridSearcher(BaseSearcher):
             )
 
             self.index_documents(documents, doc_ids, embeddings, metadata)
-
-            # Populate call graph via the GraphIntegration seam
-            if self._graph is not None:
-                with phase_spinner("Building graph..."):
-                    self._graph.resolve_call_edges(
-                        (r.chunk_id, r.metadata) for r in embedding_results
-                    )
 
             self._logger.info(
                 f"[ADD_EMBEDDINGS] Successfully added {len(embedding_results)} embeddings to hybrid index"

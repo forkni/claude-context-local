@@ -224,7 +224,6 @@ def test_incremental_pass_leaves_the_full_index_call_edges(
     assert _call_edges(index) == _call_edges(fresh_index)
 
 
-@pytest.mark.xfail(strict=True, reason="the dense-only path never resolves calls")
 def test_calls_are_resolved_with_hybrid_search_off(tmp_path, open_index):
     """The dense-only index resolves the same calls as the hybrid one."""
     project = tmp_path / "project"

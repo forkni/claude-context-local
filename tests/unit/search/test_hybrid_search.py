@@ -23,6 +23,7 @@ import pytest
 
 from search.config import SearchConfig
 from search.hybrid_searcher import HybridSearcher
+from search.index_write_stage import IndexWriteStage
 from tests.fixtures.search_fakes import FakeBM25Index, FakeDenseIndex
 from utils.otel_attributes import ATTR_CAPTURE_QUERY
 
@@ -688,11 +689,21 @@ class TestHybridSearcher:
 
 
 class TestCallEdgeResolution:
-    """Test call edge resolution in HybridSearcher.add_embeddings() (Phase 2)."""
+    """Calls are resolved when the write stage indexes into a HybridSearcher."""
 
     def setup_method(self):
         """Set up test fixtures."""
         self.temp_dir = tempfile.mkdtemp()
+
+    @staticmethod
+    def _index(searcher, embedding_results):
+        IndexWriteStage(
+            embedder=Mock(),
+            indexer=searcher,
+            snapshot_manager=Mock(),
+            build_metadata_fn=Mock(),
+            clear_gpu_fn=Mock(),
+        ).add_to_index(embedding_results)
 
     def test_unique_function_name_resolved(self):
         """Test that unique function names are resolved to full chunk_ids."""
@@ -736,8 +747,7 @@ class TestCallEdgeResolution:
             ),
         ]
 
-        # Call add_embeddings
-        searcher.add_embeddings(embedding_results)
+        self._index(searcher, embedding_results)
 
         # Verify add_call_edge was called with resolved chunk_id
         calls = mock_graph.add_call_edge.call_args_list
@@ -808,8 +818,7 @@ class TestCallEdgeResolution:
             ),
         ]
 
-        # Call add_embeddings
-        searcher.add_embeddings(embedding_results)
+        self._index(searcher, embedding_results)
 
         # Phase 2: ambiguous call → 2 edges (one per candidate), each tagged
         calls = mock_graph.add_call_edge.call_args_list
@@ -857,8 +866,7 @@ class TestCallEdgeResolution:
             )
         ]
 
-        # Call add_embeddings
-        searcher.add_embeddings(embedding_results)
+        self._index(searcher, embedding_results)
 
         # Verify add_call_edge was called with unresolved name
         calls = mock_graph.add_call_edge.call_args_list
@@ -893,7 +901,7 @@ class TestCallEdgeResolution:
         ]
 
         # Should not raise any errors
-        searcher.add_embeddings(embedding_results)
+        self._index(searcher, embedding_results)
 
         # Verify add_call_edge was never called
         mock_graph.add_call_edge.assert_not_called()
