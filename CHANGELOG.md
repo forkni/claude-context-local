@@ -138,6 +138,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Incremental passes keep the callers of a changed file (ADR-0096)** — call names were looked up
+  only among the changed files. After an edit to a file, `find_connections` no longer showed its
+  callers in other files, and a name with two definitions could get an `exact` edge to the wrong one.
+  Calls now resolve against the whole graph on every pass, and only the affected callers are resolved
+  again. With hybrid search off, calls are now resolved too. To bring back edges that earlier passes
+  lost, run one full reindex (`incremental=False`); a pass from now on loses no more of them.
 - **`find_connections` timed out on large graphs** (`graph/graph_queries.py`,
   `mcp_server/tools/search_handlers.py`, ADR-0008 amendment 2026-12-15) — a depth-3 call on a
   99k-node Rust graph ran 176 s (a second one 11 min or more), past the client's 60 s, and slowed

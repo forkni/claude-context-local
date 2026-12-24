@@ -167,7 +167,7 @@ def test_incremental_index_recovers_edges_when_enabled(mini_repo_project, tmp_pa
     # Touch service.py (calls repository.get_widget, a cross-module edge only
     # pyan/LibCST resolve) so the next pass takes the incremental-modify path,
     # which prunes and re-adds its graph nodes via remove_file_nodes/
-    # add_embeddings -- restoring only the always-on AST-level edges.
+    # add_embeddings -- restoring only the edges the graph builder resolves.
     service_file = mini_repo_project / "service.py"
     service_file.write_text(service_file.read_text() + "\n# touched\n")
 

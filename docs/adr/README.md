@@ -101,6 +101,7 @@ for avoiding re-litigating settled questions.
 | [0093](0093-wgsl-whole-file-chunks.md) | Index WGSL shaders as whole-file chunks | accepted | 2026-11-24 |
 | [0094](0094-borrow-chunk-embeddings-from-sibling-checkouts.md) | Borrow chunk embeddings from the other checkouts of the same git repository | accepted | 2026-11-29 |
 | [0095](0095-rust-leading-attributes-and-doc-comments.md) | Rust chunks start at the item's attributes and doc comments | accepted | 2026-12-23 |
+| [0096](0096-resolve-call-edges-against-the-whole-graph.md) | Resolve call edges against every chunk in the graph, on every index pass | accepted | 2026-12-24 |
 
 ## Adding a new ADR
 

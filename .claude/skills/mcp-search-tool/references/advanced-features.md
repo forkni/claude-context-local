@@ -256,7 +256,7 @@ These are advanced tuning options. For most projects, defaults are correct.
 **Status:** Runs at full-index time via `search/call_edge_injection.py`'s `inject_call_edges()`. Also runs on incremental passes when
 `call_graph.inject_on_incremental=true` (default `false` — measured-and-rejected as an always-on default, see ADR-0044; opt in via
 `search_overrides.json` if you need fresher call-graph data on every pass and can accept the added latency). Without the opt-in, an incremental
-pass's changed/removed files lose their resolver-attributed edges permanently until the next full reindex — only always-on AST-level edges survive.
+pass's changed/removed files lose their resolver-attributed edges until the next full reindex. The edges that the graph builder resolves itself are restored on every pass (ADR-0096), and a resolver edge from an unchanged file survives when its callee only moved.
 Core (AST) is always-on; pyan3/LibCST require `pip install -e ".[callgraph]"` **and** their names present in `call_graph.resolvers`; LSP requires
 `pip install -e ".[lsp]"` and is gated by the separate `lsp_enabled` flag, which now **defaults to `true`** — not by `call_graph.resolvers` (see the
 trap below).

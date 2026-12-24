@@ -1911,10 +1911,11 @@ class CallGraphConfig:
     Default ``False``: gated in ``IndexWriteStage.inject_call_edges_if_enabled``,
     so only a full-index pass injects (via ``IndexWriteStage.run``). Incremental passes
     prune graph nodes for changed/removed files (``remove_file_nodes``) and
-    re-add them via ``add_embeddings``, which restores only the always-on
-    AST-level edges — resolver-injected pyan/LibCST/LSP edges are lost for
-    any file touched by an incremental pass and never regenerated short of a
-    full reindex. Setting this to ``True`` closes that gap by re-running
+    re-add them via ``add_embeddings``; ``IndexWriteStage.resolve_call_edges``
+    then restores the edges the graph builder resolves itself (ADR-0096). A
+    pyan/LibCST/LSP edge survives only when its caller's file is unchanged and
+    its callee at most moved within its file; the others are not regenerated
+    short of a full reindex. Setting this to ``True`` closes that gap by re-running
     injection at the end of every incremental pass (scoped to the full
     indexed set, not just the changed files — see
     ``chunking/relationships/call_edge_resolver.py``'s ``prepare_scoped_files``).

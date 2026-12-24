@@ -5,13 +5,14 @@ compares the call edges with those of a fresh full index of the edited files.
 The full index is the oracle: no expected edge is written by hand, so a case
 cannot encode the wrong answer.
 
-The resolver pipeline (pyan/LibCST/LSP) is off in every case. Its edges are
-lost on an incremental pass by design (ADR-0044); these tests cover only the
-edges the graph builder resolves itself.
+The resolver pipeline (pyan/LibCST/LSP) is off in every case: it does not run
+on an incremental pass by default (ADR-0044). These tests cover only the edges
+the graph builder resolves itself (ADR-0096).
 """
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest.mock import patch
@@ -22,7 +23,7 @@ import pytest
 from chunking.multi_language_chunker import MultiLanguageChunker
 from embeddings.embedder import CodeEmbedder
 from merkle import SnapshotManager
-from search.config import get_search_config
+from search.config import SearchConfigManager, get_search_config
 from search.hybrid_searcher import HybridSearcher
 from search.incremental_indexer import IncrementalIndexer
 from search.indexer import CodeIndexManager
@@ -52,11 +53,17 @@ def _mock_model_load():
 
 @pytest.fixture(autouse=True)
 def _builder_edges_only(monkeypatch):
-    """Turn the resolver pipeline off and the Rust use-path rules on."""
-    call_graph = get_search_config().call_graph
-    monkeypatch.setattr(call_graph, "resolvers", [])
-    monkeypatch.setattr(call_graph, "lsp_enabled", False)
-    monkeypatch.setattr(call_graph, "rust_use_paths", True)
+    """Turn the resolver pipeline off and the Rust use-path rules on.
+
+    ``load_config`` is replaced, not the loaded object: a pass can reload the
+    config (another test may have changed the active project), and a reload
+    would turn the pipeline on again.
+    """
+    config = copy.deepcopy(get_search_config())
+    config.call_graph.resolvers = []
+    config.call_graph.lsp_enabled = False
+    config.call_graph.rust_use_paths = True
+    monkeypatch.setattr(SearchConfigManager, "load_config", lambda _self: config)
 
 
 Indexer = HybridSearcher | CodeIndexManager
