@@ -371,6 +371,11 @@ class IncrementalIndexer:
 
             chunks_added = self._add_new_chunks(changes, project_path, project_name)
 
+            # Always-on (unlike resolver re-injection below), and also for a
+            # pass that only removed files: callers in unchanged files lost
+            # their edges into the removed chunks.
+            self._index_write_stage.resolve_call_edges()
+
             # Join TD scripted_by/via=file edges onto the (re)indexed script
             # chunks. Always-on (unlike resolver re-injection below): the edge
             # is restored to its module phantom by remove_file_nodes and would

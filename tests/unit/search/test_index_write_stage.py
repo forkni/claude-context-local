@@ -733,6 +733,25 @@ class TestInjectCallEdgesIfEnabled:
         assert stats is sentinel
 
 
+class TestResolveCallEdges:
+    """The stage resolves calls from the stored chunks (ADR-0096)."""
+
+    def test_reads_the_calls_from_the_metadata_store(self) -> None:
+        stage, _, indexer, *_ = _make_stage()
+
+        stage.resolve_call_edges()
+
+        indexer.graph_integration.resolve_call_edges.assert_called_once_with(
+            indexer.metadata_store
+        )
+
+    def test_index_without_a_graph_is_a_noop(self) -> None:
+        stage, _, indexer, *_ = _make_stage()
+        indexer.graph_integration = None
+
+        stage.resolve_call_edges()  # must not raise
+
+
 class TestRetargetTdScriptEdges:
     """The stage owns the TD ``scripted_by``/``via=file`` post-pass hook
     (ADR-0062 C6): gated on ``td_network_indexing_enabled()``, delegating to
@@ -1348,22 +1367,6 @@ class TestAddToIndexDuplicateChunkIds:
 
         indexer.add_embeddings.assert_called_once_with(results)
         assert not [r for r in caplog.records if r.levelname == "WARNING"]
-
-    def test_calls_are_resolved_for_the_written_chunks_only(self):
-        stage, _, indexer, *_ = _make_stage()
-        first = self._result("a.h:1-1:function_definition:f", 1)
-        dup = self._result("a.h:1-1:function_definition:f", 2)
-
-        stage.add_to_index([first, dup])
-
-        (chunks,) = indexer.graph_integration.resolve_call_edges.call_args.args
-        assert list(chunks) == [(first.chunk_id, first.metadata)]
-
-    def test_index_without_a_graph_still_adds(self):
-        stage, _, indexer, *_ = _make_stage()
-        indexer.graph_integration = None
-
-        assert stage.add_to_index([self._result("a.h:1-1:x", 1)]) == 1
 
     def test_full_index_with_a_duplicate_passes_position_validation(self, tmp_path):
         from search.indexer import CodeIndexManager

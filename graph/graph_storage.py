@@ -12,6 +12,7 @@ import json
 import logging
 from collections import deque
 from collections.abc import Collection, Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -134,6 +135,21 @@ def is_ambiguous_call_edge(edge_data: dict) -> bool:
     )
 
 
+@dataclass
+class NodeChanges:
+    """Chunk nodes added and removed since the last ``take_node_changes()``.
+
+    ``added`` and ``removed`` map a chunk id to its ``(name, language)``. A
+    chunk id holds the chunk's line range, so a chunk that only moved is in
+    both. ``cut_off_calls`` are the call edges that went away with a removed
+    callee, as ``(caller id, callee id, edge attributes)``.
+    """
+
+    added: dict[str, tuple[str, str]] = field(default_factory=dict)
+    removed: dict[str, tuple[str, str]] = field(default_factory=dict)
+    cut_off_calls: list[tuple[str, str, dict[str, Any]]] = field(default_factory=list)
+
+
 class CodeGraphStorage:
     """
     NetworkX-based graph storage with persistence.
@@ -176,6 +192,11 @@ class CodeGraphStorage:
         # Secondary index: name -> list[chunk_id] for O(1) find_path lookups.
         # Populated by add_node() and rebuilt by load() after graph restore.
         self._name_index: dict[str, list[str]] = {}
+
+        # What add_node()/remove_file_nodes() did since take_node_changes().
+        # Not persisted: an index pass that dies before the graph is saved is
+        # run again from the snapshot.
+        self._node_changes = NodeChanges()
 
         # Monotonic version counter + centrality memo (P3-3, search-latency plan).
         # `_bump_version()` is called by every method that mutates `self.graph`
@@ -313,7 +334,13 @@ class CodeGraphStorage:
             self._name_index[name] = []
         if chunk_id not in self._name_index[name]:
             self._name_index[name].append(chunk_id)
+        self._node_changes.added[chunk_id] = (name, language)
         self._bump_version()
+
+    def take_node_changes(self) -> NodeChanges:
+        """Return the chunk nodes added and removed since the last call."""
+        changes, self._node_changes = self._node_changes, NodeChanges()
+        return changes
 
     def add_call_edge(
         self,
@@ -370,6 +397,16 @@ class CodeGraphStorage:
             },
             **kwargs,
         )
+        self._bump_version()
+
+    def restore_call_edge(
+        self, caller_id: str, callee_id: str, attrs: dict[str, Any]
+    ) -> None:
+        """Write a call edge with exactly the attributes it had before.
+
+        For an edge of ``NodeChanges.cut_off_calls`` whose callee has a new id.
+        """
+        self.graph.add_edge(caller_id, callee_id, key="calls", **attrs)
         self._bump_version()
 
     def upgrade_call_edge(
@@ -1172,6 +1209,7 @@ class CodeGraphStorage:
         """
         self.graph.clear()
         self._name_index.clear()
+        self._node_changes = NodeChanges()
         self._bump_version()
         if self.graph_path.exists():
             self.graph_path.unlink()
@@ -1204,9 +1242,23 @@ class CodeGraphStorage:
         to_remove = [n for n in self.graph.nodes() if n.startswith(prefix)]
         restore = self._collect_retargeted_in_edges(to_remove)
 
+        changes = self._node_changes
         for node_id in to_remove:
+            attrs = self.graph.nodes[node_id]
+            changes.cut_off_calls += [
+                (caller, node_id, dict(edge))
+                for caller, _, key, edge in self.graph.in_edges(
+                    node_id, keys=True, data=True
+                )
+                if key == "calls"
+            ]
+            if changes.added.pop(node_id, None) is None and not is_phantom_node(attrs):
+                changes.removed[node_id] = (
+                    attrs.get(NODE_ATTR_NAME, ""),
+                    attrs.get(NODE_ATTR_LANGUAGE, ""),
+                )
             # Clean _name_index before removing the node
-            node_name = self.graph.nodes[node_id].get("name")
+            node_name = attrs.get("name")
             if node_name and node_name in self._name_index:
                 with contextlib.suppress(ValueError):
                     self._name_index[node_name].remove(node_id)

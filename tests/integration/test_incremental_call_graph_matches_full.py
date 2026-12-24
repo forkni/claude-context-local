@@ -204,7 +204,6 @@ CASES = [
 ]
 
 
-@pytest.mark.xfail(strict=True, reason="calls are resolved within the batch only")
 @pytest.mark.parametrize(("files", "edit"), CASES)
 def test_incremental_pass_leaves_the_full_index_call_edges(
     tmp_path, open_index, files, edit

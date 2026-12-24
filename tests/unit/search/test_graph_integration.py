@@ -374,12 +374,18 @@ def _add_chunk(graph: GraphIntegration, result: Mock) -> None:
 
 
 def _resolve(graph: GraphIntegration, results: list) -> None:
-    graph.resolve_call_edges((r.chunk_id, r.metadata) for r in results)
+    """Resolve the results' calls among the results themselves."""
+    specs = [
+        spec
+        for r in results
+        if (spec := graph._make_spec_from_embedding(r.chunk_id, r.metadata))
+    ]
+    graph._two_pass_build(specs, specs)
 
 
-class TestResolveCallEdges(TestCase):
-    """Tests for GraphIntegration.resolve_call_edges, and for the node and
-    relationship writes that add_chunk makes before it."""
+class TestCallResolution(TestCase):
+    """How a call finds its target, and the node and relationship writes that
+    add_chunk makes before."""
 
     def _make_graph(self) -> tuple[GraphIntegration, Mock]:
         storage = Mock()
@@ -390,17 +396,9 @@ class TestResolveCallEdges(TestCase):
     def test_no_storage_is_noop(self):
         """resolve_call_edges on a None-storage instance should be silent."""
         graph = GraphIntegration.from_storage(None)
-        result = _make_result("f.py:1-5:function:foo")
-        _resolve(graph, [result])  # must not raise
+        graph.resolve_call_edges(Mock())  # must not raise
         assert graph.storage is None
         assert graph.node_count == 0
-
-    def test_empty_list_is_noop(self):
-        """An empty chunk list should not touch storage."""
-        graph, storage = self._make_graph()
-        _resolve(graph, [])
-        storage.add_node.assert_not_called()
-        storage.add_call_edge.assert_not_called()
 
     def test_writes_only_call_edges(self):
         """add_chunk is the one writer of nodes, relationships and containment."""
@@ -570,7 +568,7 @@ class TestResolveCallEdges(TestCase):
 
     def test_qualified_parent_name_resolves_intra_class_calls(self):
         """Calls to 'ClassName.method' should resolve via the qualified-name index
-        that resolve_call_edges builds. The inline copy lacked this indexing
+        that Pass 1 builds. The inline copy lacked this indexing
         and would leave intra-class self.method() calls as phantom."""
         graph, storage = self._make_graph()
 
@@ -775,6 +773,142 @@ class TestExtractSplitBlockCalls(TestCase):
         )
 
 
+class TestResolveCallEdges(TestCase):
+    """resolve_call_edges on a real graph, one index pass after another.
+
+    ``tests/integration/test_incremental_call_graph_matches_full.py`` checks the
+    same rule through the indexer; these cases reach what a small project cannot.
+    """
+
+    HELPER = "lib.py:1-3:function:helper"
+    HELPER_MOVED = "lib.py:4-6:function:helper"
+    HELPER_2 = "other.py:1-3:function:helper"
+    CALLER = "app.py:1-5:function:main"
+
+    def setUp(self):
+        self.temp_dir = tempfile.mkdtemp()
+        self.storage = CodeGraphStorage(
+            project_id="resolve", storage_dir=Path(self.temp_dir)
+        )
+        self.graph = GraphIntegration.from_storage(self.storage)
+        self.stored: dict[str, dict] = {}
+        self.lookups: list[str] = []
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def get_chunk_metadata(self, chunk_id):  # this test case is the metadata store
+        self.lookups.append(chunk_id)
+        return self.stored.get(chunk_id)
+
+    def _index_pass(self, *added, removed_files=()):
+        for file in removed_files:
+            self.storage.remove_file_nodes(file)
+            self.stored = {
+                c: m for c, m in self.stored.items() if not c.startswith(f"{file}:")
+            }
+        for chunk_id, calls in added:
+            self.stored[chunk_id] = _make_result(
+                chunk_id,
+                chunk_type=chunk_id.split(":")[2],
+                name=chunk_id.split(":")[3],
+                file_path=chunk_id.split(":")[0],
+                calls=[
+                    {"callee_name": name, "line_number": 2, "is_method_call": False}
+                    for name in calls
+                ],
+            ).metadata
+            self.graph.add_chunk(chunk_id, self.stored[chunk_id])
+        self.lookups.clear()
+        self.graph.resolve_call_edges(self)
+
+    def _resolved(self, caller=CALLER):
+        return {
+            callee: data.get("confidence")
+            for _, callee, data in self.storage.graph.out_edges(caller, data=True)
+            if data["type"] == "calls" and data["is_resolved"]
+        }
+
+    def test_new_caller_resolves_to_a_stored_definition(self):
+        self._index_pass((self.HELPER, []))
+        self._index_pass((self.CALLER, ["helper"]))
+
+        self.assertEqual(self._resolved(), {self.HELPER: "exact"})
+
+    def test_edge_follows_a_definition_that_moved(self):
+        self._index_pass((self.HELPER, []), (self.CALLER, ["helper"]))
+        self._index_pass((self.HELPER_MOVED, []), removed_files=["lib.py"])
+
+        self.assertEqual(self._resolved(), {self.HELPER_MOVED: "exact"})
+        # The caller itself did not need a look.
+        self.assertEqual(self.lookups, [self.HELPER_MOVED])
+
+    def test_second_definition_makes_the_call_ambiguous_and_back(self):
+        self._index_pass((self.HELPER, []), (self.CALLER, ["helper"]))
+        self._index_pass((self.HELPER_2, []))
+        self.assertEqual(
+            self._resolved(), {self.HELPER: "ambiguous", self.HELPER_2: "ambiguous"}
+        )
+
+        self._index_pass(removed_files=["other.py"])
+        self.assertEqual(self._resolved(), {self.HELPER: "exact"})
+
+    def test_removed_definition_leaves_only_the_bare_name(self):
+        self._index_pass((self.HELPER, []), (self.CALLER, ["helper"]))
+        self._index_pass(removed_files=["lib.py"])
+
+        self.assertEqual(self._resolved(), {})
+        self.assertTrue(self.storage.graph.has_edge(self.CALLER, "helper", "calls"))
+
+    def test_resolver_tier_edge_keeps_its_attributes(self):
+        """pyan/LibCST/LSP edges are not this pass's to drop or to overwrite."""
+        lsp = {"resolver_source": "lsp", "resolver_confidence": 0.98, "line": 7}
+        self._index_pass((self.HELPER, []), (self.CALLER, ["helper"]))
+        self.storage.upgrade_call_edge(self.CALLER, self.HELPER, **lsp)
+
+        self._index_pass((self.HELPER_2, []))
+
+        edge = self.storage.graph.edges[self.CALLER, self.HELPER, "calls"]
+        self.assertEqual({k: edge[k] for k in lsp}, lsp)
+        self.assertEqual(set(self._resolved()), {self.HELPER, self.HELPER_2})
+
+    def test_resolver_tier_edge_follows_a_definition_that_moved(self):
+        self._index_pass((self.HELPER, []), (self.CALLER, ["helper"]))
+        self.storage.upgrade_call_edge(
+            self.CALLER, self.HELPER, resolver_source="lsp", resolver_confidence=0.98
+        )
+
+        self._index_pass((self.HELPER_MOVED, []), removed_files=["lib.py"])
+
+        edge = self.storage.graph.edges[self.CALLER, self.HELPER_MOVED, "calls"]
+        self.assertEqual(edge["resolver_source"], "lsp")
+
+    def test_name_change_reaches_callers_of_the_same_language_group_only(self):
+        self._index_pass((self.HELPER, []), (self.CALLER, ["helper"]))
+        self.storage.graph.nodes[self.CALLER]["language"] = "rust"
+
+        self._index_pass((self.HELPER_2, []))
+
+        self.assertEqual(self.lookups, [self.HELPER_2])
+
+    def test_pass_without_node_changes_does_nothing(self):
+        self._index_pass((self.HELPER, []), (self.CALLER, ["helper"]))
+        version = self.storage.version
+
+        self._index_pass()
+
+        self.assertEqual(self.storage.version, version)
+        self.assertEqual(self.lookups, [])
+
+    def test_caller_without_stored_metadata_keeps_its_edges(self):
+        self._index_pass((self.HELPER, []), (self.CALLER, ["helper"]))
+        del self.stored[self.CALLER]
+
+        self._index_pass((self.HELPER_2, []))
+
+        self.assertEqual(self._resolved(), {self.HELPER: "exact"})
+
+
 class TestTwoPassBuild(TestCase):
     """Direct tests for GraphIntegration._two_pass_build."""
 
@@ -785,10 +919,10 @@ class TestTwoPassBuild(TestCase):
         return graph, storage
 
     def test_empty_specs_returns_empty_dict(self):
-        """_two_pass_build([]) should return {} without touching storage."""
+        """No callers: returns {} without touching storage."""
         graph, storage = self._make_graph()
 
-        stats = graph._two_pass_build([])
+        stats = graph._two_pass_build([], [])
         self.assertEqual(stats, {})
         storage.add_node.assert_not_called()
 
@@ -806,7 +940,7 @@ class TestTwoPassBuild(TestCase):
             parent_name=None,
             calls=[],
         )
-        stats = graph._two_pass_build([spec])
+        stats = graph._two_pass_build([spec], [spec])
         self.assertEqual(stats, {})
 
     def test_stats_keys_present(self):
@@ -823,7 +957,7 @@ class TestTwoPassBuild(TestCase):
             parent_name=None,
             calls=[],
         )
-        stats = graph._two_pass_build([spec])
+        stats = graph._two_pass_build([spec], [spec])
         for key in (
             "call_edges",
             "resolved_edges",
@@ -857,7 +991,9 @@ class TestTwoPassBuild(TestCase):
                 {"callee_name": "helper", "line_number": 25, "is_method_call": False}
             ],
         )
-        stats = graph._two_pass_build([callee_spec, caller_spec])
+        stats = graph._two_pass_build(
+            [callee_spec, caller_spec], [callee_spec, caller_spec]
+        )
         self.assertEqual(stats["resolved_edges"], 1)
         self.assertEqual(stats["call_edges"], 1)
         self.assertEqual(stats["phantom_edges"], 0)
@@ -899,7 +1035,9 @@ class TestTwoPassBuild(TestCase):
                 {"callee_name": "helper", "line_number": 3, "is_method_call": False}
             ],
         )
-        stats = graph._two_pass_build([callee_a, callee_b, caller_spec])
+        stats = graph._two_pass_build(
+            [callee_a, callee_b, caller_spec], [callee_a, callee_b, caller_spec]
+        )
         self.assertEqual(stats["ambiguous_edges"], 1)
         self.assertEqual(stats["phantom_edges"], 0)
         self.assertEqual(stats["resolved_edges"], 0)
@@ -927,7 +1065,7 @@ class TestTwoPassBuild(TestCase):
                 }
             ],
         )
-        stats = graph._two_pass_build([caller_spec])
+        stats = graph._two_pass_build([caller_spec], [caller_spec])
         self.assertEqual(stats["phantom_edges"], 1)
         self.assertEqual(stats["ambiguous_edges"], 0)
         self.assertEqual(stats["resolved_edges"], 0)
@@ -2071,7 +2209,7 @@ class TestNameResolutionFence(TestCase):
                 ],
             ),
         ]
-        stats = graph._two_pass_build(specs)
+        stats = graph._two_pass_build(specs, specs)
 
         self.assertEqual(stats["phantom_edges"], 1)
         self.assertEqual(stats["resolved_edges"], 0)
@@ -2098,7 +2236,7 @@ class TestNameResolutionFence(TestCase):
                 ],
             ),
         ]
-        stats = graph._two_pass_build(specs)
+        stats = graph._two_pass_build(specs, specs)
 
         self.assertEqual(stats["resolved_edges"], 1)
         self.assertEqual(stats["phantom_edges"], 0)
@@ -2117,7 +2255,7 @@ class TestLanguageGroupFence(TestCase):
         storage = Mock()
         storage.__len__ = Mock(return_value=0)
         graph = GraphIntegration.from_storage(storage)
-        stats = graph._two_pass_build(specs)
+        stats = graph._two_pass_build(specs, specs)
         targets = [
             c.kwargs["callee_name"] for c in storage.add_call_edge.call_args_list
         ]

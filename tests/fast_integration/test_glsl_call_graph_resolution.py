@@ -69,12 +69,9 @@ class _GLSLGraphHarness:
         self.store.commit()
 
     def build_graph_from_persisted(self) -> None:
-        chunks = [
-            (chunk_id, entry["metadata"]) for chunk_id, entry in self.store.items()
-        ]
-        for chunk_id, metadata in chunks:
-            self.graph.add_chunk(chunk_id, metadata)
-        self.graph.resolve_call_edges(chunks)
+        for chunk_id, entry in self.store.items():
+            self.graph.add_chunk(chunk_id, entry["metadata"])
+        self.graph.resolve_call_edges(self.store)
 
     def resolved_chunk_id(self, chunk_id_suffix: str) -> str:
         matches = [

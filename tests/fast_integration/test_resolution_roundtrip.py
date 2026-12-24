@@ -75,12 +75,9 @@ class _RoundtripHarness:
 
     def build_graph_from_persisted(self) -> None:
         """Reload every persisted chunk and rebuild the graph from it."""
-        chunks = [
-            (chunk_id, entry["metadata"]) for chunk_id, entry in self.store.items()
-        ]
-        for chunk_id, metadata in chunks:
-            self.graph.add_chunk(chunk_id, metadata)
-        self.graph.resolve_call_edges(chunks)
+        for chunk_id, entry in self.store.items():
+            self.graph.add_chunk(chunk_id, entry["metadata"])
+        self.graph.resolve_call_edges(self.store)
 
     def resolved_chunk_id(self, chunk_id_suffix: str) -> str:
         """Return the single node chunk_id ending in the given suffix."""
