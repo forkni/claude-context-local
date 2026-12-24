@@ -47,6 +47,7 @@ class TestHostHeader:
     @pytest.mark.parametrize(
         "host",
         ["localhost", "localhost:8765", "LOCALHOST:1", "127.0.0.1:8766", "[::1]:8765"],
+        ids=repr,
     )
     def test_loopback_host_passes_on_any_port(self, host: str) -> None:
         assert _status([("host", host)]) == PASSED
@@ -63,6 +64,7 @@ class TestHostHeader:
             "192.168.1.20:8765",
             "",
         ],
+        ids=repr,
     )
     def test_foreign_or_malformed_host_is_refused(self, host: str) -> None:
         assert _status([("host", host)]) == 421
@@ -78,6 +80,7 @@ class TestOriginHeader:
     @pytest.mark.parametrize(
         "origin",
         ["http://localhost:3000", "https://127.0.0.1", "http://[::1]:8765"],
+        ids=repr,
     )
     def test_loopback_origin_passes(self, origin: str) -> None:
         assert _status([("host", "localhost"), ("origin", origin)]) == PASSED
@@ -93,6 +96,7 @@ class TestOriginHeader:
             "null",
             "",
         ],
+        ids=repr,
     )
     def test_foreign_or_opaque_origin_is_refused(self, origin: str) -> None:
         assert _status([("host", "localhost"), ("origin", origin)]) == 403
@@ -117,7 +121,7 @@ class TestBindHost:
     def test_loopback_still_passes_with_another_bind_host(self) -> None:
         assert _status([("host", "localhost:8765")], "192.168.1.20") == PASSED
 
-    @pytest.mark.parametrize("bind_host", ["0.0.0.0", "::", ""])
+    @pytest.mark.parametrize("bind_host", ["0.0.0.0", "::", ""], ids=repr)
     def test_wildcard_bind_allows_only_loopback_and_warns(
         self, bind_host: str, caplog: pytest.LogCaptureFixture
     ) -> None:
