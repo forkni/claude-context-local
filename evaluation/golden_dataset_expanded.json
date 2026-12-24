@@ -41,6 +41,14 @@
     "recommended_k": 7,
     "changelog": [
       {
+        "date": "2026-12-23",
+        "changes": [
+          "Q88: retargeted search/graph_integration.py:method:GraphIntegration.build_graph_from_chunks -> search/graph_integration.py:method:GraphIntegration.add_chunk (query text, expected, expected_primary, relevance_grades). build_graph_from_chunks had no production caller and was deleted; add_chunk is now the only writer of relationship edges.",
+          "Q94: removed the grade-1 label of the deleted build_graph_from_chunks.",
+          "H005: added search/graph_integration.py:method:GraphIntegration.add_chunk as grade 3 (expected, expected_primary) and moved search/graph_integration.py:method:GraphIntegration._make_spec_from_embedding from grade 3 to 2. The rule that keeps a non-semantic chunk with relationships now writes its edges only in add_chunk. Not re-benchmarked: the live index must be rebuilt before a retrieval run can match the new ids."
+        ]
+      },
+      {
         "date": "2026-12-17",
         "changes": [
           "Q62: retargeted mcp_server/tools/search_handlers.py:method:_check_auto_reindex -> mcp_server/tools/auto_reindex.py:method:reindex_now (expected, expected_primary, relevance_grades). The function moved to its own module with its body unchanged; test_golden_set_guard.py verifies the new id. Not re-benchmarked: the live index must be rebuilt before a retrieval run can match the new id."
@@ -1749,20 +1757,20 @@
     },
     {
       "id": "Q88",
-      "query": "trace how GraphIntegration.build_graph_from_chunks calls CodeGraphStorage.add_relationship_edge",
+      "query": "trace how GraphIntegration.add_chunk calls CodeGraphStorage.add_relationship_edge",
       "category": "E",
       "split": "val",
       "expected": [
-        "search/graph_integration.py:method:GraphIntegration.build_graph_from_chunks",
+        "search/graph_integration.py:method:GraphIntegration.add_chunk",
         "graph/graph_storage.py:method:CodeGraphStorage.add_relationship_edge",
         "search/graph_integration.py:class:GraphIntegration"
       ],
       "expected_primary": [
-        "search/graph_integration.py:method:GraphIntegration.build_graph_from_chunks",
+        "search/graph_integration.py:method:GraphIntegration.add_chunk",
         "graph/graph_storage.py:method:CodeGraphStorage.add_relationship_edge"
       ],
       "relevance_grades": {
-        "search/graph_integration.py:method:GraphIntegration.build_graph_from_chunks": 3,
+        "search/graph_integration.py:method:GraphIntegration.add_chunk": 3,
         "graph/graph_storage.py:method:CodeGraphStorage.add_relationship_edge": 3,
         "search/graph_integration.py:class:GraphIntegration": 1,
         "graph/graph_storage.py:class:CodeGraphStorage": 1
@@ -1898,7 +1906,6 @@
         "graph/graph_storage.py:method:CodeGraphStorage.add_node": 3,
         "graph/graph_storage.py:method:CodeGraphStorage.add_relationship_edge": 2,
         "graph/graph_storage.py:method:CodeGraphStorage.add_call_edge": 2,
-        "search/graph_integration.py:method:GraphIntegration.build_graph_from_chunks": 1,
         "search/graph_integration.py:method:GraphIntegration.add_chunk": 1
       }
     },
@@ -2735,13 +2742,15 @@
       "category": "H",
       "split": "train",
       "expected": [
+        "search/graph_integration.py:method:GraphIntegration.add_chunk",
         "search/graph_integration.py:method:GraphIntegration._make_spec_from_embedding"
       ],
       "expected_primary": [
-        "search/graph_integration.py:method:GraphIntegration._make_spec_from_embedding"
+        "search/graph_integration.py:method:GraphIntegration.add_chunk"
       ],
       "relevance_grades": {
-        "search/graph_integration.py:method:GraphIntegration._make_spec_from_embedding": 3
+        "search/graph_integration.py:method:GraphIntegration.add_chunk": 3,
+        "search/graph_integration.py:method:GraphIntegration._make_spec_from_embedding": 2
       }
     },
     {

@@ -294,7 +294,7 @@ class CodeIndexManager:
             self.metadata_store.commit()
 
         # NOTE: the call graph is intentionally *not* saved here. At this point
-        # in the pipeline it's missing both populate_from_embeddings' call
+        # in the pipeline it's missing both resolve_call_edges' resolved
         # edges and phase-9's resolver-injected edges, so a save here would
         # just be overwritten moments later. The graph is persisted once the
         # full pipeline is done, via save_indices() (see index_write_stage.py /

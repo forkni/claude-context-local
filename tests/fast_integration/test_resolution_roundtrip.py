@@ -4,8 +4,8 @@ Closes the one seam no other test covers end-to-end: real AST extraction
 (``PythonCallGraphExtractor``, via ``MultiLanguageChunker``) -> the real
 persisted ``ChunkMetadata`` shape (``CodeEmbedder._build_chunk_metadata``) ->
 a real ``MetadataStore`` (SqliteDict, JSON-encoded, ``content`` stripped like
-production) -> reload -> ``GraphIntegration.populate_from_embeddings`` ->
-``_two_pass_build`` -> ``_resolve_call_target``.
+production) -> reload -> ``GraphIntegration.add_chunk`` and
+``resolve_call_edges`` -> ``_resolve_call_target``.
 
 This is the boundary the ``callee_qualified`` schema change rides (Part 1/2
 of the call-graph-resolution deepening) and where the original
@@ -27,20 +27,6 @@ from embeddings.embedder import CodeEmbedder
 from graph.graph_storage import CodeGraphStorage
 from search.graph_integration import GraphIntegration
 from search.metadata import MetadataStore
-
-
-class _ReloadedResult:
-    """Minimal EmbeddingResult-shaped wrapper around a reloaded metadata dict.
-
-    ``populate_from_embeddings`` only touches ``.chunk_id`` and ``.metadata``
-    (a plain dict) -- it never reads the embedding vector -- so this is
-    sufficient to drive the real graph-build pipeline from persisted-and
-    -reloaded data without a model.
-    """
-
-    def __init__(self, chunk_id: str, metadata: dict) -> None:
-        self.chunk_id = chunk_id
-        self.metadata = metadata
 
 
 class _RoundtripHarness:
@@ -89,11 +75,12 @@ class _RoundtripHarness:
 
     def build_graph_from_persisted(self) -> None:
         """Reload every persisted chunk and rebuild the graph from it."""
-        results = [
-            _ReloadedResult(chunk_id, entry["metadata"])
-            for chunk_id, entry in self.store.items()
+        chunks = [
+            (chunk_id, entry["metadata"]) for chunk_id, entry in self.store.items()
         ]
-        self.graph.populate_from_embeddings(results)
+        for chunk_id, metadata in chunks:
+            self.graph.add_chunk(chunk_id, metadata)
+        self.graph.resolve_call_edges(chunks)
 
     def resolved_chunk_id(self, chunk_id_suffix: str) -> str:
         """Return the single node chunk_id ending in the given suffix."""
@@ -225,7 +212,8 @@ class TestBareLocalSameFileResolution:
             d_helper_id = h.resolved_chunk_id("d.py:1-2:function:helper")
             callees = h.callees_of(":function:uses_local_helper")
 
-            assert callees == [d_helper_id], (
+            # One call: its bare-name edge and its resolved edge.
+            assert set(callees) == {"helper", d_helper_id}, (
                 f"Expected bare local call to resolve only to {d_helper_id}, "
                 f"got {callees}"
             )

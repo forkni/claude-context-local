@@ -1252,7 +1252,9 @@ class HybridSearcher(BaseSearcher):
             # Populate call graph via the GraphIntegration seam
             if self._graph is not None:
                 with phase_spinner("Building graph..."):
-                    self._graph.populate_from_embeddings(embedding_results)
+                    self._graph.resolve_call_edges(
+                        (r.chunk_id, r.metadata) for r in embedding_results
+                    )
 
             self._logger.info(
                 f"[ADD_EMBEDDINGS] Successfully added {len(embedding_results)} embeddings to hybrid index"

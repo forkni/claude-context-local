@@ -41,14 +41,6 @@ from search.metadata import MetadataStore
 FIXTURES_DIR = Path(__file__).parent.parent / "fixtures" / "mini_shader_repo"
 
 
-class _ReloadedResult:
-    """Minimal EmbeddingResult-shaped wrapper, mirrors test_resolution_roundtrip.py."""
-
-    def __init__(self, chunk_id: str, metadata: dict) -> None:
-        self.chunk_id = chunk_id
-        self.metadata = metadata
-
-
 class _GLSLGraphHarness:
     """Chunk real GLSL files, persist through the real metadata shape, reload,
     and build the call graph from the reloaded data — exercising the same
@@ -77,11 +69,12 @@ class _GLSLGraphHarness:
         self.store.commit()
 
     def build_graph_from_persisted(self) -> None:
-        results = [
-            _ReloadedResult(chunk_id, entry["metadata"])
-            for chunk_id, entry in self.store.items()
+        chunks = [
+            (chunk_id, entry["metadata"]) for chunk_id, entry in self.store.items()
         ]
-        self.graph.populate_from_embeddings(results)
+        for chunk_id, metadata in chunks:
+            self.graph.add_chunk(chunk_id, metadata)
+        self.graph.resolve_call_edges(chunks)
 
     def resolved_chunk_id(self, chunk_id_suffix: str) -> str:
         matches = [
@@ -199,8 +192,9 @@ class TestNestedCallExtraction:
             helper_id = h.resolved_chunk_id("nested.glsl:4-6:function:helper")
             callees = h.callees_of(":function:main")
 
-            assert callees == [helper_id], (
-                f"expected exactly one edge to helper, got {callees}"
+            # One call: its bare-name edge and its resolved edge.
+            assert set(callees) == {"helper", helper_id}, (
+                f"expected only the call to helper, got {callees}"
             )
         finally:
             h.teardown()
@@ -235,8 +229,7 @@ class TestTDPrefixNegativeCases:
 class TestNonSemanticRelationshipCarriers:
     """GLSL include/macro chunks are not SEMANTIC_TYPES, but they carry
     imports/defines_constant relationship edges — those must survive the
-    persisted populate_from_embeddings path via _make_spec_from_embedding's
-    escape hatch (parity with add_chunk), not be dropped at spec-build time."""
+    persisted path through add_chunk's escape hatch."""
 
     def test_include_and_macro_edges_survive_roundtrip(self, tmp_path):
         h = _make_harness(tmp_path)
@@ -249,12 +242,10 @@ class TestNonSemanticRelationshipCarriers:
 
             graph = h.graph_storage.graph
             assert graph.has_edge(include_id, "common.glslinc"), (
-                "include chunk's imports edge missing after "
-                "populate_from_embeddings roundtrip"
+                "include chunk's imports edge missing after the roundtrip"
             )
             assert graph.has_edge(macro_id, "GAIN"), (
-                "macro chunk's defines_constant edge missing after "
-                "populate_from_embeddings roundtrip"
+                "macro chunk's defines_constant edge missing after the roundtrip"
             )
 
             edge_types = {

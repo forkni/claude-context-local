@@ -17,7 +17,7 @@ double-extract or misrepresent that path's provenance.
 
 Confidence caveat (verified — see the plan this table shipped under): a chunk-level
 ``call_confidence`` here is **not** the same signal as a resolver tier's
-``resolver_confidence``. ``GraphIntegration._make_spec_from_chunk``
+``resolver_confidence``. ``GraphIntegration._make_spec_from_embedding``
 (``search/graph_integration.py``) projects each ``CallEdge`` down to
 ``callee_name``/``line_number``/``is_method_call``/``callee_qualified`` and drops
 ``confidence`` entirely — graph call edges carry the string tags ``"exact"`` /

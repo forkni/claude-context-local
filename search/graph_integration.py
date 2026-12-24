@@ -4,6 +4,7 @@ import ast
 import logging
 import time
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -402,12 +403,6 @@ def _chunk_start_line(chunk_id: str) -> int:
     return 2**31
 
 
-def _is_file_scripted_by(metadata: "dict[str, Any] | None") -> bool:
-    """True for a TD ``scripted_by`` edge that joins a DAT to its synced file."""
-    meta = metadata or {}
-    return meta.get("td_edge_type") == "scripted_by" and meta.get("via") == "file"
-
-
 def is_pseudo_language_node(storage: Any, chunk_id: str) -> bool:
     """True when *chunk_id* is a graph node in a pseudo-language (``td_network``).
 
@@ -752,13 +747,11 @@ def _is_c_family_source_file(chunk_id: str) -> bool:
 
 
 class _BuildSpec(NamedTuple):
-    """Normalised, input-type-agnostic spec for a single chunk in a two-pass build.
+    """One chunk as :meth:`GraphIntegration._two_pass_build` sees it.
 
-    Produced by :meth:`GraphIntegration._make_spec_from_embedding` and
-    :meth:`GraphIntegration._make_spec_from_chunk`; consumed by
-    :meth:`GraphIntegration._two_pass_build`.  All fields are already resolved
-    to the types that the graph-storage API expects — no isinstance checks or
-    dict-vs-object branches inside the builder.
+    Produced by :meth:`GraphIntegration._make_spec_from_embedding`. Holds only
+    what call resolution reads; the chunk's node, relationships and containment
+    are written by :meth:`GraphIntegration.add_chunk`.
     """
 
     chunk_id: str
@@ -770,8 +763,6 @@ class _BuildSpec(NamedTuple):
     calls: (
         list  # list[dict]: callee_name, line_number, is_method_call, callee_qualified
     )
-    relationships: list  # list[RelationshipEdge] — already constructed
-    parent_chunk_id: str | None = None  # enclosing class chunk id (methods only)
 
 
 def _containment_edge(parent_chunk_id: str, chunk_id: str) -> RelationshipEdge:
@@ -852,8 +843,7 @@ class GraphIntegration:
         self._logger = logging.getLogger(__name__)
         self.storage = storage
         self._call_extractor: Any = None  # lazy-initialized on first split_block call
-        # Per-build caches reset at the start of each populate_from_embeddings /
-        # build_graph_from_chunks call.
+        # Per-build cache, reset at the start of each _two_pass_build call.
         self._file_ast_cache: dict[str, tuple[str, ast.Module | None]] = {}
         # Aggregate counters for add_chunk(), flushed to one summary line by
         # log_chunk_add_summary() -- see that method's docstring for why.
@@ -1034,30 +1024,22 @@ class GraphIntegration:
             return []
 
     # ------------------------------------------------------------------
-    # Two-pass build helpers (T2 single-owner refactor)
+    # Call resolution
     # ------------------------------------------------------------------
 
-    def _make_spec_from_embedding(self, result: Any) -> "_BuildSpec | None":
-        """Normalise an EmbeddingResult into a _BuildSpec.
+    def _make_spec_from_embedding(
+        self, chunk_id: str, meta: dict[str, Any]
+    ) -> "_BuildSpec | None":
+        """Normalise one chunk's metadata into a _BuildSpec.
 
-        Returns None if the result should be skipped (non-semantic chunk_type
-        carrying no relationship edges — mirrors add_chunk's escape hatch, so
-        e.g. a GLSL include/macro chunk keeps its imports/defines_constant
-        edges on this path too). Converts call dicts and relationship dicts to
-        the canonical forms used by _two_pass_build so the builder is
-        input-type-agnostic.
+        Returns None if the chunk should be skipped (non-semantic chunk_type
+        carrying no relationship edges — the same rule as add_chunk, so a chunk
+        takes part in call resolution exactly when it has a graph node).
         """
-        meta = result.metadata
         chunk_type = meta.get("chunk_type")
-        if chunk_type not in SEMANTIC_TYPES:
-            if not meta.get("relationships"):
-                return None
-            self._logger.debug(
-                f"Processing non-semantic chunk with relationships: "
-                f"{result.chunk_id} (type={chunk_type})"
-            )
+        if chunk_type not in SEMANTIC_TYPES and not meta.get("relationships"):
+            return None
 
-        chunk_id = result.chunk_id
         file_path = meta.get("file_path", "")
 
         # Normalise calls: handle split_block extraction fallback
@@ -1081,27 +1063,6 @@ class GraphIntegration:
             for c in raw_calls
         ]
 
-        # Normalise relationships: dict → RelationshipEdge
-        relationships: list[RelationshipEdge] = []
-        for rel_dict in meta.get("relationships", []):
-            try:
-                relationships.append(
-                    RelationshipEdge(
-                        source_id=rel_dict.get("source_id", chunk_id),
-                        target_name=rel_dict.get("target_name", "unknown"),
-                        relationship_type=RelationshipType(
-                            rel_dict.get("relationship_type", "calls")
-                        ),
-                        line_number=rel_dict.get("line_number", 0),
-                        confidence=rel_dict.get("confidence", 1.0),
-                        metadata=rel_dict.get("metadata", {}),
-                    )
-                )
-            except (ValueError, KeyError, TypeError) as e:
-                self._logger.debug(
-                    f"Failed to normalise relationship from {chunk_id}: {e}"
-                )
-
         return _BuildSpec(
             chunk_id=chunk_id,
             name=meta.get("name", "unknown") or "unknown",
@@ -1110,146 +1071,35 @@ class GraphIntegration:
             language=meta.get("language", "python"),
             parent_name=meta.get("parent_name"),
             calls=calls,
-            relationships=relationships,
-            parent_chunk_id=meta.get("parent_chunk_id") or None,
         )
 
-    def _make_spec_from_chunk(self, chunk: Any) -> "_BuildSpec | None":
-        """Normalise a CodeChunk into a _BuildSpec.
+    def _two_pass_build(self, specs: "list[_BuildSpec]") -> "dict[str, int]":
+        """Resolve the specs' calls and write the call edges.
 
-        Returns None if the chunk should be skipped (missing chunk_id, or
-        synthetic module chunk_type).  Handles both CallEdge objects
-        and dicts for calls, and both RelationshipEdge objects and dicts for
-        relationships, so the builder is input-type-agnostic.
-        """
-        if not chunk.chunk_id:
-            return None
-        if chunk.chunk_type == "module":
-            return None
-
-        file_path = chunk.file_path or ""
-        chunk_type = chunk.chunk_type
-
-        # Normalise calls: handle both object and dict forms + split_block fallback
-        raw_calls: list[Any] = list(chunk.calls or [])
-        if chunk_type == "split_block" and not raw_calls:
-            raw_calls = self._extract_split_block_calls(
-                file_path=file_path,
-                parent_name=chunk.parent_name,
-                name=chunk.name or "",
-                start_line=chunk.start_line or 0,
-                language=chunk.language or "python",
-            )
-        calls = []
-        for call in raw_calls:
-            if hasattr(call, "callee_name"):
-                calls.append(
-                    {
-                        "callee_name": call.callee_name,
-                        "line_number": call.line_number,  # pyrefly: ignore [missing-attribute]
-                        "is_method_call": call.is_method_call,  # pyrefly: ignore [missing-attribute]
-                        "callee_qualified": getattr(call, "callee_qualified", None),
-                        "in_macro": bool(getattr(call, "in_macro", False)),
-                    }
-                )
-            else:
-                calls.append(
-                    {
-                        "callee_name": call.get("callee_name", "unknown"),
-                        "line_number": call.get("line_number", 0),
-                        "is_method_call": call.get("is_method_call", False),
-                        "callee_qualified": call.get("callee_qualified"),
-                        "in_macro": bool(call.get("in_macro", False)),
-                    }
-                )
-
-        # Normalise relationships: accept objects and dicts
-        relationships: list[RelationshipEdge] = []
-        for rel in chunk.relationships or []:
-            if isinstance(rel, RelationshipEdge):
-                relationships.append(rel)
-            elif isinstance(rel, dict):
-                try:
-                    relationships.append(
-                        RelationshipEdge(
-                            source_id=rel.get("source_id", chunk.chunk_id),  # pyrefly: ignore [bad-argument-type]
-                            target_name=rel.get("target_name", "unknown"),
-                            relationship_type=RelationshipType(
-                                rel.get("relationship_type", "calls")
-                            ),
-                            line_number=rel.get("line_number", 0),
-                            confidence=rel.get("confidence", 1.0),
-                            metadata=rel.get("metadata", {}),
-                        )
-                    )
-                except (ValueError, KeyError, TypeError) as e:
-                    self._logger.debug(
-                        f"Failed to normalise relationship from {chunk.chunk_id}: {e}"
-                    )
-
-        return _BuildSpec(
-            chunk_id=chunk.chunk_id,
-            name=chunk.name or "unknown",
-            chunk_type=chunk_type,
-            file_path=file_path,
-            language=chunk.language or "python",
-            parent_name=chunk.parent_name,
-            calls=calls,
-            relationships=relationships,
-            parent_chunk_id=getattr(chunk, "parent_chunk_id", None) or None,
-        )
-
-    def _two_pass_build(
-        self, specs: "list[_BuildSpec]", *, clear: bool
-    ) -> "dict[str, int]":
-        """Single owner of the two-pass node-then-edge graph build algorithm.
-
-        Pass 1 adds all nodes and builds the symbol-resolution map.
-        Pass 2 resets per-build caches and adds call + relationship edges.
+        Pass 1 builds the symbol-resolution maps from the specs' names.
+        Pass 2 resolves each call against them and writes its edges. The nodes
+        must exist already (:meth:`add_chunk`).
 
         Pseudo-language specs (``chunking.language_registry.PSEUDO_LANGUAGES``,
-        e.g. TouchDesigner ``td_network`` operator chunks) are added as nodes
-        but never enter the symbol-resolution map: a Python call to ``view``
-        must not bind to a TD operator that happens to be named ``view``
-        (ADR-0062 "name-resolution fence").
-
-        TD ``scripted_by`` edges with ``via == "file"`` target a module-summary
-        id (``<file>.py:0-0:module:<stem>``) that never becomes a graph node.
-        They are added verbatim here (landing on a phantom module node) and
-        then moved onto the file's lowest-start-line real chunk by the
-        storage-wide post-pass :meth:`retarget_scripted_by_edges`, which this
-        method runs once at the end whenever the batch carried such an edge.
-        The post-pass is storage-wide rather than batch-scoped because the
-        ``.py`` chunks routinely arrive in a different batch (or a different
-        incremental pass) than the DAT operator chunk, and because the
-        per-chunk :meth:`add_chunk` path -- which runs *before* this method
-        under ``HybridSearcher.add_embeddings`` -- creates the phantom first.
+        e.g. TouchDesigner ``td_network`` operator chunks) never enter the
+        symbol-resolution map: a Python call to ``view`` must not bind to a TD
+        operator that happens to be named ``view`` (ADR-0062 "name-resolution
+        fence").
 
         Args:
             specs: Pre-normalised _BuildSpec items (None already filtered out).
-            clear: When True, clears the graph before Pass 1 (used by
-                build_graph_from_chunks for a fresh build).  When False, appends
-                (used by populate_from_embeddings for incremental add).
 
         Returns:
-            Stats dict with keys: ``nodes_added``, ``call_edges``,
-            ``resolved_edges``, ``ambiguous_edges``, ``phantom_edges``,
-            ``rel_edges``, ``scripted_by_retargeted``. ``ambiguous_edges``
-            counts calls resolved to
-            multiple candidate *real* chunk nodes (no phantom created);
-            ``phantom_edges`` counts calls that created a new bare-symbol
+            Stats dict with keys: ``call_edges``, ``resolved_edges``,
+            ``ambiguous_edges``, ``phantom_edges``. ``ambiguous_edges`` counts
+            calls resolved to multiple candidate *real* chunk nodes (no phantom
+            created); ``phantom_edges`` counts calls left on a bare-symbol
             phantom node because no candidate chunk could be found at all.
         """
-        if self.storage is None:
+        if self.storage is None or not specs:
             return {}
 
-        if clear:
-            self.storage.clear()
-
-        if not specs:
-            return {}
-
-        # === PASS 1: add nodes + build symbol-resolution maps ===
+        # === PASS 1: build symbol-resolution maps ===
         # One map per language group (CONTEXT.md "Language group"): a call
         # only resolves among chunks of its own group, so a Python
         # `Path(...)` or `.pop()` never lands on a Rust `Path`/`pop`
@@ -1258,7 +1108,6 @@ class GraphIntegration:
         name_maps: dict[str, defaultdict[str, list[str]]] = defaultdict(
             lambda: defaultdict(list)
         )
-        nodes_added = 0
         # Read once per build, not per call site -- get_search_config() does a
         # cheap stat() each call (documented as intentional in
         # SearchConfigManager.load_config), but one value covers the build.
@@ -1274,90 +1123,73 @@ class GraphIntegration:
 
         for spec in specs:
             group_map = name_maps[_language_group(spec.language)]
-            try:
-                self.storage.add_node(
-                    chunk_id=spec.chunk_id,
-                    name=spec.name,
-                    chunk_type=spec.chunk_type,
-                    file_path=spec.file_path,
-                    language=spec.language,
-                )
-                nodes_added += 1
-                if rust_chunks is not None and spec.language in _RUST_LANGUAGES:
-                    span = _chunk_line_span(spec.chunk_id)
-                    if span is not None:
-                        rust_chunks[spec.chunk_id] = (
-                            spec.file_path,
-                            span[0],
-                            span[1],
-                            spec.chunk_type,
-                        )
+            if rust_chunks is not None and spec.language in _RUST_LANGUAGES:
+                span = _chunk_line_span(spec.chunk_id)
+                if span is not None:
+                    rust_chunks[spec.chunk_id] = (
+                        spec.file_path,
+                        span[0],
+                        span[1],
+                        spec.chunk_type,
+                    )
 
-                # Name-resolution fence: pseudo-language chunks are nodes but
-                # never call targets (see method docstring / ADR-0062).
-                if spec.language in PSEUDO_LANGUAGES:
-                    continue
+            # Name-resolution fence: pseudo-language chunks are never
+            # call targets (see method docstring / ADR-0062).
+            if spec.language in PSEUDO_LANGUAGES:
+                continue
 
-                # Index names for call-target resolution (skip "unknown" placeholder)
-                if spec.name and spec.name != "unknown":
-                    group_map[spec.name].append(spec.chunk_id)
-                    if "." in spec.name:
-                        group_map[spec.name.split(".")[-1]].append(spec.chunk_id)
-                    if spec.parent_name:
-                        group_map[f"{spec.parent_name}.{spec.name}"].append(
-                            spec.chunk_id
-                        )
+            # Index names for call-target resolution (skip "unknown" placeholder)
+            if spec.name and spec.name != "unknown":
+                group_map[spec.name].append(spec.chunk_id)
+                if "." in spec.name:
+                    group_map[spec.name.split(".")[-1]].append(spec.chunk_id)
+                if spec.parent_name:
+                    group_map[f"{spec.parent_name}.{spec.name}"].append(spec.chunk_id)
 
-                    # Separator-agnostic indexing (Wall-2 item 3 for
-                    # C-family, item 2 for Rust -- Python identifiers never
-                    # contain "::", so this branch never fires for them).
-                    # C/C++ chunk names arrive under BOTH separators for the
-                    # same logical symbol: a synthesized "Parent.method"
-                    # (via parent_name, above) for in-class declarations,
-                    # and a verbatim "Parent::method" for out-of-class
-                    # definitions. Cross-indexing both spellings -- full
-                    # name, last segment, and canonical parent+sep+leaf
-                    # under both separators -- lands a decl/def pair in the
-                    # same bucket, which is the prerequisite for prefer-
-                    # definition disambiguation (item 4, C-family only --
-                    # Rust has no header/source split for this to apply
-                    # to). Do NOT switch to indexing "::" only: that would
-                    # split the two halves of the same symbol into
-                    # different buckets instead of unifying them.
-                    #
-                    # Rust chunk names never contain "::" (RustChunker's
-                    # `name` is always a bare identifier -- see
-                    # `_extract_name`/the impl-naming override in
-                    # chunking/languages/rust.py), so the first branch below
-                    # is a harmless no-op for Rust; it is gated together
-                    # with the second branch only because both key off the
-                    # same combined language check. The second branch is
-                    # the one Rust actually needs: it indexes every chunk
-                    # under its "Parent::method" spelling too, matching the
-                    # literal "::"-separated qualified text Wall 1 emits
-                    # for a resolved `self.`/`Type::`/`Self::` call
-                    # (`RustChunker._dispatch_call_site`) -- the direct
-                    # lookup key the qualified-first branch in
-                    # `_resolve_call_target` (Wall-2 item 3) needs.
-                    if (
-                        spec.language in _C_FAMILY_LANGUAGES
-                        or spec.language in _RUST_LANGUAGES
-                    ) and ("::" in spec.name):
-                        group_map[spec.name.split("::")[-1]].append(spec.chunk_id)
-                        group_map[spec.name.replace("::", ".")].append(spec.chunk_id)
-                    if (
-                        spec.language in _C_FAMILY_LANGUAGES
-                        or spec.language in _RUST_LANGUAGES
-                    ) and spec.parent_name:
-                        group_map[f"{spec.parent_name}::{spec.name}"].append(
-                            spec.chunk_id
-                        )
-            except (AttributeError, KeyError, TypeError) as e:
-                self._logger.warning(
-                    f"Failed to add node {spec.chunk_id} to graph: {e}"
-                )
+                # Separator-agnostic indexing (Wall-2 item 3 for
+                # C-family, item 2 for Rust -- Python identifiers never
+                # contain "::", so this branch never fires for them).
+                # C/C++ chunk names arrive under BOTH separators for the
+                # same logical symbol: a synthesized "Parent.method"
+                # (via parent_name, above) for in-class declarations,
+                # and a verbatim "Parent::method" for out-of-class
+                # definitions. Cross-indexing both spellings -- full
+                # name, last segment, and canonical parent+sep+leaf
+                # under both separators -- lands a decl/def pair in the
+                # same bucket, which is the prerequisite for prefer-
+                # definition disambiguation (item 4, C-family only --
+                # Rust has no header/source split for this to apply
+                # to). Do NOT switch to indexing "::" only: that would
+                # split the two halves of the same symbol into
+                # different buckets instead of unifying them.
+                #
+                # Rust chunk names never contain "::" (RustChunker's
+                # `name` is always a bare identifier -- see
+                # `_extract_name`/the impl-naming override in
+                # chunking/languages/rust.py), so the first branch below
+                # is a harmless no-op for Rust; it is gated together
+                # with the second branch only because both key off the
+                # same combined language check. The second branch is
+                # the one Rust actually needs: it indexes every chunk
+                # under its "Parent::method" spelling too, matching the
+                # literal "::"-separated qualified text Wall 1 emits
+                # for a resolved `self.`/`Type::`/`Self::` call
+                # (`RustChunker._dispatch_call_site`) -- the direct
+                # lookup key the qualified-first branch in
+                # `_resolve_call_target` (Wall-2 item 3) needs.
+                if (
+                    spec.language in _C_FAMILY_LANGUAGES
+                    or spec.language in _RUST_LANGUAGES
+                ) and ("::" in spec.name):
+                    group_map[spec.name.split("::")[-1]].append(spec.chunk_id)
+                    group_map[spec.name.replace("::", ".")].append(spec.chunk_id)
+                if (
+                    spec.language in _C_FAMILY_LANGUAGES
+                    or spec.language in _RUST_LANGUAGES
+                ) and spec.parent_name:
+                    group_map[f"{spec.parent_name}::{spec.name}"].append(spec.chunk_id)
 
-        # === PASS 2: add call + relationship edges ===
+        # === PASS 2: add call edges ===
         # Build-time ambiguous fan-out cap (Wall-2 item 5, C-family and Rust).
         fanout_cap = call_graph_config.ambiguous_fanout_cap
         rust_use = (
@@ -1379,9 +1211,6 @@ class GraphIntegration:
         resolved_edges = 0
         ambiguous_edges = 0
         phantom_edges = 0
-        rel_edges = 0
-        containment_edges = 0
-        file_scripted_by_edges = 0
 
         for spec in specs:
             name_to_chunk_ids = _call_target_map(name_maps, spec.language)
@@ -1569,19 +1398,6 @@ class GraphIntegration:
                             call_edges += 1
                             phantom_edges += 1
 
-                for rel in spec.relationships:
-                    if _is_file_scripted_by(rel.metadata):
-                        file_scripted_by_edges += 1
-                    self.storage.add_relationship_edge(rel)
-                    rel_edges += 1
-
-                # class -> method containment (see _containment_edge)
-                if spec.parent_chunk_id and spec.parent_chunk_id != spec.chunk_id:
-                    self.storage.add_relationship_edge(
-                        _containment_edge(spec.parent_chunk_id, spec.chunk_id)
-                    )
-                    containment_edges += 1
-
             except Exception as e:  # noqa: BLE001 - resilience: per-spec edge failure, continue with remaining specs
                 self._logger.warning(f"Failed to add edges for {spec.chunk_id}: {e}")
 
@@ -1591,21 +1407,11 @@ class GraphIntegration:
         if rust_use is not None:
             rust_use.log(self._logger)
 
-        # Only pay the storage-wide scan when this batch actually carried a
-        # via=file scripted_by edge (keeps Mock-storage builds untouched).
-        scripted_by_retargeted = (
-            self.retarget_scripted_by_edges() if file_scripted_by_edges else 0
-        )
-
         return {
-            "nodes_added": nodes_added,
             "call_edges": call_edges,
             "resolved_edges": resolved_edges,
             "ambiguous_edges": ambiguous_edges,
             "phantom_edges": phantom_edges,
-            "rel_edges": rel_edges,
-            "containment_edges": containment_edges,
-            "scripted_by_retargeted": scripted_by_retargeted,
         }
 
     def retarget_scripted_by_edges(self) -> int:
@@ -1622,9 +1428,9 @@ class GraphIntegration:
         left with no edges are pruned. Edges for files with no indexed chunks
         stay on their phantom and are retried on the next call.
 
-        Runs from :meth:`_two_pass_build` (batch builds) and from
-        ``IndexWriteStage.retarget_td_script_edges`` after each index pass,
-        so it must be -- and is -- idempotent: a second call returns 0.
+        Runs from ``IndexWriteStage.retarget_td_script_edges`` after each
+        index pass, so it must be -- and is -- idempotent: a second call
+        returns 0.
 
         Returns:
             Number of edges retargeted in this call.
@@ -1725,7 +1531,7 @@ class GraphIntegration:
             # Add node for this chunk
             self.storage.add_node(
                 chunk_id=chunk_id,
-                name=metadata.get("name", "unknown"),
+                name=metadata.get("name") or "unknown",
                 # pyrefly: ignore [bad-argument-type]
                 chunk_type=chunk_type,
                 file_path=metadata.get("file_path", ""),
@@ -1819,70 +1625,30 @@ class GraphIntegration:
         for key in self._chunk_stats:
             self._chunk_stats[key] = 0
 
-    def populate_from_embeddings(self, embedding_results: list[Any]) -> None:
-        """Populate call graph from a list of EmbeddingResult objects.
+    def resolve_call_edges(self, chunks: Iterable[tuple[str, dict[str, Any]]]) -> None:
+        """Resolve the calls of *chunks* and write the call edges.
 
-        Batch two-pass method: builds a symbol-resolution map first, then adds
-        edges using _resolve_call_target (canonical builtins-filter + same-file
-        + split_block disambiguation + qualified-name indexing).
-
-        Incremental-add counterpart to build_graph_from_chunks: does NOT clear
-        the graph first (build_graph_from_chunks clears; this appends).
+        Run after :meth:`add_chunk` has written the chunks' nodes. A call is
+        resolved only among *chunks* (canonical builtins-filter + same-file +
+        split_block disambiguation + qualified-name indexing).
 
         Args:
-            embedding_results: List of EmbeddingResult with .chunk_id and .metadata.
+            chunks: ``(chunk_id, metadata)`` pairs.
         """
-        if self.storage is None or not embedding_results:
+        if self.storage is None:
             return
         specs = [
             s
-            for r in embedding_results
-            if (s := self._make_spec_from_embedding(r)) is not None
+            for chunk_id, meta in chunks
+            if (s := self._make_spec_from_embedding(chunk_id, meta)) is not None
         ]
-        stats = self._two_pass_build(specs, clear=False)
+        stats = self._two_pass_build(specs)
         self._logger.info(
-            f"Populated graph from embeddings: {stats.get('nodes_added', 0)} nodes, "
+            f"Resolved calls of {len(specs)} chunks: "
             f"{stats.get('call_edges', 0)} call edges "
             f"({stats.get('resolved_edges', 0)} resolved, "
             f"{stats.get('ambiguous_edges', 0)} ambiguous, "
-            f"{stats.get('phantom_edges', 0)} phantom), "
-            f"{stats.get('rel_edges', 0)} relationship edges, "
-            f"{stats.get('containment_edges', 0)} containment edges"
-        )
-
-    def build_graph_from_chunks(self, chunks) -> None:
-        """Build graph from chunks WITHOUT embeddings.
-
-        Uses NetworkX DiGraph API:
-        - G.add_node(chunk_id, **attrs)
-        - G.add_edge(caller, callee, **attrs)
-
-        Reference: https://networkx.org/documentation/stable/reference/classes/digraph.html
-
-        Two-pass approach for symbol resolution:
-        - Pass 1: Add all chunk nodes + build name→chunk_id mapping
-        - Pass 2: Add edges with call target resolution (creates direct chunk-chunk edges)
-
-        Args:
-            chunks: List of CodeChunk with chunk_id, calls, relationships populated from AST
-        """
-        if self.storage is None:
-            self._logger.warning(
-                "Graph storage not initialized, cannot build from chunks"
-            )
-            return
-        specs = [
-            s
-            for chunk in chunks
-            if (s := self._make_spec_from_chunk(chunk)) is not None
-        ]
-        stats = self._two_pass_build(specs, clear=True)
-        self._logger.info(
-            f"Built graph from {stats.get('nodes_added', 0)} chunks: "
-            f"{len(self.storage)} nodes, "
-            f"{stats.get('resolved_edges', 0)} direct edges, "
-            f"{stats.get('ambiguous_edges', 0)} ambiguous edges, "
-            f"{stats.get('phantom_edges', 0)} phantom edges"
+            f"{stats.get('phantom_edges', 0)} phantom)"
         )
 
     def _resolve_call_target(
@@ -2034,7 +1800,7 @@ class GraphIntegration:
     ) -> list[str]:
         """Return candidate chunk_ids for a callee name that has multiple matches.
 
-        Used by the call-site in ``_build_graph_from_chunks`` when
+        Used by the call-site in ``_two_pass_build`` when
         ``_resolve_call_target`` returns ``None`` but the name *does* appear in
         ``name_to_chunk_ids`` — meaning the call is ambiguous rather than a true
         phantom.  The caller creates ``confidence="ambiguous"`` edges to each

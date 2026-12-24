@@ -354,7 +354,7 @@ def _make_result(
     file_path: str = "src/module.py",
     language: str = "python",
 ) -> Mock:
-    """Build a mock EmbeddingResult for testing populate_from_embeddings."""
+    """Build a mock EmbeddingResult: a chunk id with its metadata."""
     result = Mock()
     result.chunk_id = chunk_id
     result.metadata = {
@@ -369,8 +369,17 @@ def _make_result(
     return result
 
 
-class TestPopulateFromEmbeddings(TestCase):
-    """Tests for GraphIntegration.populate_from_embeddings."""
+def _add_chunk(graph: GraphIntegration, result: Mock) -> None:
+    graph.add_chunk(result.chunk_id, result.metadata)
+
+
+def _resolve(graph: GraphIntegration, results: list) -> None:
+    graph.resolve_call_edges((r.chunk_id, r.metadata) for r in results)
+
+
+class TestResolveCallEdges(TestCase):
+    """Tests for GraphIntegration.resolve_call_edges, and for the node and
+    relationship writes that add_chunk makes before it."""
 
     def _make_graph(self) -> tuple[GraphIntegration, Mock]:
         storage = Mock()
@@ -379,19 +388,44 @@ class TestPopulateFromEmbeddings(TestCase):
         return graph, storage
 
     def test_no_storage_is_noop(self):
-        """populate_from_embeddings on a None-storage instance should be silent."""
+        """resolve_call_edges on a None-storage instance should be silent."""
         graph = GraphIntegration.from_storage(None)
         result = _make_result("f.py:1-5:function:foo")
-        graph.populate_from_embeddings([result])  # must not raise
+        _resolve(graph, [result])  # must not raise
         assert graph.storage is None
         assert graph.node_count == 0
 
     def test_empty_list_is_noop(self):
-        """Empty embedding_results list should not touch storage."""
+        """An empty chunk list should not touch storage."""
         graph, storage = self._make_graph()
-        graph.populate_from_embeddings([])
+        _resolve(graph, [])
         storage.add_node.assert_not_called()
         storage.add_call_edge.assert_not_called()
+
+    def test_writes_only_call_edges(self):
+        """add_chunk is the one writer of nodes, relationships and containment."""
+        graph, storage = self._make_graph()
+        child = _make_result(
+            "f.py:1-5:class:Child",
+            chunk_type="class",
+            name="Child",
+            calls=[{"callee_name": "helper", "line_number": 2}],
+            relationships=[
+                {
+                    "source_id": "f.py:1-5:class:Child",
+                    "target_name": "Base",
+                    "relationship_type": "inherits",
+                    "line_number": 1,
+                }
+            ],
+        )
+        child.metadata["parent_chunk_id"] = "f.py:1-9:class:Outer"
+
+        _resolve(graph, [child])
+
+        storage.add_call_edge.assert_called_once()
+        storage.add_node.assert_not_called()
+        storage.add_relationship_edge.assert_not_called()
 
     def test_nodes_added_for_semantic_types(self):
         """Only semantic-type chunks get nodes; non-semantic types are skipped."""
@@ -402,7 +436,8 @@ class TestPopulateFromEmbeddings(TestCase):
         )
         non_semantic = _make_result("f.py:6-8:module:f", chunk_type="module")
 
-        graph.populate_from_embeddings([semantic, non_semantic])
+        _add_chunk(graph, semantic)
+        _add_chunk(graph, non_semantic)
 
         # Exactly one node added (the function, not the module)
         storage.add_node.assert_called_once_with(
@@ -414,9 +449,9 @@ class TestPopulateFromEmbeddings(TestCase):
         )
 
     def test_non_semantic_chunk_with_relationships_kept(self):
-        """Escape-hatch parity with add_chunk: a non-semantic chunk that
-        carries relationship edges (e.g. a GLSL include chunk with an imports
-        edge) must get its node and edges instead of being dropped."""
+        """A non-semantic chunk that carries relationship edges (e.g. a GLSL
+        include chunk with an imports edge) must get its node and edges
+        instead of being dropped."""
         graph, storage = self._make_graph()
 
         include = _make_result(
@@ -435,7 +470,7 @@ class TestPopulateFromEmbeddings(TestCase):
             ],
         )
 
-        graph.populate_from_embeddings([include])
+        _add_chunk(graph, include)
 
         storage.add_node.assert_called_once()
         self.assertEqual(
@@ -459,7 +494,7 @@ class TestPopulateFromEmbeddings(TestCase):
             relationships=[],
         )
 
-        graph.populate_from_embeddings([bare])
+        _add_chunk(graph, bare)
 
         storage.add_node.assert_not_called()
         storage.add_relationship_edge.assert_not_called()
@@ -477,7 +512,7 @@ class TestPopulateFromEmbeddings(TestCase):
             ],
         )
 
-        graph.populate_from_embeddings([callee, caller])
+        _resolve(graph, [callee, caller])
 
         call_args = storage.add_call_edge.call_args_list
         assert len(call_args) == 1
@@ -502,7 +537,7 @@ class TestPopulateFromEmbeddings(TestCase):
             calls=[{"callee_name": "get", "line_number": 15, "is_method_call": True}],
         )
 
-        graph.populate_from_embeddings([project_get, caller])
+        _resolve(graph, [project_get, caller])
 
         call_args = storage.add_call_edge.call_args_list
         assert len(call_args) == 1
@@ -524,7 +559,7 @@ class TestPopulateFromEmbeddings(TestCase):
             calls=[{"callee_name": "get", "line_number": 15, "is_method_call": True}],
         )
 
-        graph.populate_from_embeddings([caller])
+        _resolve(graph, [caller])
 
         call_args = storage.add_call_edge.call_args_list
         assert len(call_args) == 1
@@ -535,7 +570,7 @@ class TestPopulateFromEmbeddings(TestCase):
 
     def test_qualified_parent_name_resolves_intra_class_calls(self):
         """Calls to 'ClassName.method' should resolve via the qualified-name index
-        that populate_from_embeddings builds. The inline copy lacked this indexing
+        that resolve_call_edges builds. The inline copy lacked this indexing
         and would leave intra-class self.method() calls as phantom."""
         graph, storage = self._make_graph()
 
@@ -559,7 +594,7 @@ class TestPopulateFromEmbeddings(TestCase):
             ],
         )
 
-        graph.populate_from_embeddings([method, caller])
+        _resolve(graph, [method, caller])
 
         call_args = storage.add_call_edge.call_args_list
         assert len(call_args) == 1
@@ -587,7 +622,7 @@ class TestPopulateFromEmbeddings(TestCase):
             ],
         )
 
-        graph.populate_from_embeddings([result])
+        _add_chunk(graph, result)
         storage.add_relationship_edge.assert_called_once_with(
             RelationshipEdge(
                 source_id="child.py:1-10:class:Child",
@@ -622,7 +657,7 @@ class TestPopulateFromEmbeddings(TestCase):
             ],
         )
 
-        graph.populate_from_embeddings([local_helper, other_helper, caller])
+        _resolve(graph, [local_helper, other_helper, caller])
 
         call_args = storage.add_call_edge.call_args_list
         assert len(call_args) == 1
@@ -740,31 +775,6 @@ class TestExtractSplitBlockCalls(TestCase):
         )
 
 
-def _make_chunk(
-    chunk_id: str,
-    chunk_type: str = "function",
-    name: str = "foo",
-    parent_name: str | None = None,
-    calls: list | None = None,
-    relationships: list | None = None,
-    file_path: str = "src/module.py",
-    language: str = "python",
-    start_line: int = 1,
-) -> Mock:
-    """Build a mock CodeChunk for testing build_graph_from_chunks."""
-    chunk = Mock()
-    chunk.chunk_id = chunk_id
-    chunk.chunk_type = chunk_type
-    chunk.name = name
-    chunk.parent_name = parent_name
-    chunk.calls = calls or []
-    chunk.relationships = relationships or []
-    chunk.file_path = file_path
-    chunk.language = language
-    chunk.start_line = start_line
-    return chunk
-
-
 class TestTwoPassBuild(TestCase):
     """Direct tests for GraphIntegration._two_pass_build."""
 
@@ -778,7 +788,7 @@ class TestTwoPassBuild(TestCase):
         """_two_pass_build([]) should return {} without touching storage."""
         graph, storage = self._make_graph()
 
-        stats = graph._two_pass_build([], clear=False)
+        stats = graph._two_pass_build([])
         self.assertEqual(stats, {})
         storage.add_node.assert_not_called()
 
@@ -795,46 +805,9 @@ class TestTwoPassBuild(TestCase):
             language="python",
             parent_name=None,
             calls=[],
-            relationships=[],
         )
-        stats = graph._two_pass_build([spec], clear=False)
+        stats = graph._two_pass_build([spec])
         self.assertEqual(stats, {})
-
-    def test_clear_true_calls_storage_clear(self):
-        """clear=True must call storage.clear() before adding nodes."""
-        graph, storage = self._make_graph()
-        from search.graph_integration import _BuildSpec
-
-        spec = _BuildSpec(
-            chunk_id="f.py:1-5:function:foo",
-            name="foo",
-            chunk_type="function",
-            file_path="f.py",
-            language="python",
-            parent_name=None,
-            calls=[],
-            relationships=[],
-        )
-        graph._two_pass_build([spec], clear=True)
-        storage.clear.assert_called_once()
-
-    def test_clear_false_skips_storage_clear(self):
-        """clear=False must NOT call storage.clear()."""
-        graph, storage = self._make_graph()
-        from search.graph_integration import _BuildSpec
-
-        spec = _BuildSpec(
-            chunk_id="f.py:1-5:function:foo",
-            name="foo",
-            chunk_type="function",
-            file_path="f.py",
-            language="python",
-            parent_name=None,
-            calls=[],
-            relationships=[],
-        )
-        graph._two_pass_build([spec], clear=False)
-        storage.clear.assert_not_called()
 
     def test_stats_keys_present(self):
         """_two_pass_build returns all expected stat keys."""
@@ -849,18 +822,15 @@ class TestTwoPassBuild(TestCase):
             language="python",
             parent_name=None,
             calls=[],
-            relationships=[],
         )
-        stats = graph._two_pass_build([spec], clear=False)
+        stats = graph._two_pass_build([spec])
         for key in (
-            "nodes_added",
             "call_edges",
             "resolved_edges",
+            "ambiguous_edges",
             "phantom_edges",
-            "rel_edges",
         ):
             self.assertIn(key, stats)
-        self.assertEqual(stats["nodes_added"], 1)
 
     def test_resolved_call_edge_counted(self):
         """A call whose callee appears in the spec list is counted as resolved."""
@@ -875,7 +845,6 @@ class TestTwoPassBuild(TestCase):
             language="python",
             parent_name=None,
             calls=[],
-            relationships=[],
         )
         caller_spec = _BuildSpec(
             chunk_id="f.py:20-30:function:main",
@@ -887,9 +856,8 @@ class TestTwoPassBuild(TestCase):
             calls=[
                 {"callee_name": "helper", "line_number": 25, "is_method_call": False}
             ],
-            relationships=[],
         )
-        stats = graph._two_pass_build([callee_spec, caller_spec], clear=False)
+        stats = graph._two_pass_build([callee_spec, caller_spec])
         self.assertEqual(stats["resolved_edges"], 1)
         self.assertEqual(stats["call_edges"], 1)
         self.assertEqual(stats["phantom_edges"], 0)
@@ -910,7 +878,6 @@ class TestTwoPassBuild(TestCase):
             language="python",
             parent_name=None,
             calls=[],
-            relationships=[],
         )
         callee_b = _BuildSpec(
             chunk_id="b.py:1-5:function:helper",
@@ -920,7 +887,6 @@ class TestTwoPassBuild(TestCase):
             language="python",
             parent_name=None,
             calls=[],
-            relationships=[],
         )
         caller_spec = _BuildSpec(
             chunk_id="c.py:1-5:function:main",
@@ -932,9 +898,8 @@ class TestTwoPassBuild(TestCase):
             calls=[
                 {"callee_name": "helper", "line_number": 3, "is_method_call": False}
             ],
-            relationships=[],
         )
-        stats = graph._two_pass_build([callee_a, callee_b, caller_spec], clear=False)
+        stats = graph._two_pass_build([callee_a, callee_b, caller_spec])
         self.assertEqual(stats["ambiguous_edges"], 1)
         self.assertEqual(stats["phantom_edges"], 0)
         self.assertEqual(stats["resolved_edges"], 0)
@@ -961,140 +926,12 @@ class TestTwoPassBuild(TestCase):
                     "is_method_call": False,
                 }
             ],
-            relationships=[],
         )
-        stats = graph._two_pass_build([caller_spec], clear=False)
+        stats = graph._two_pass_build([caller_spec])
         self.assertEqual(stats["phantom_edges"], 1)
         self.assertEqual(stats["ambiguous_edges"], 0)
         self.assertEqual(stats["resolved_edges"], 0)
         self.assertEqual(stats["call_edges"], 1)
-
-
-class TestBuildGraphFromChunks(TestCase):
-    """Tests for GraphIntegration.build_graph_from_chunks."""
-
-    def _make_graph(self) -> tuple[GraphIntegration, Mock]:
-        storage = Mock()
-        storage.__len__ = Mock(return_value=0)
-        graph = GraphIntegration.from_storage(storage)
-        return graph, storage
-
-    def test_no_storage_warns_and_returns(self):
-        """build_graph_from_chunks with None storage logs a warning but does not raise."""
-        graph = GraphIntegration.from_storage(None)
-        chunk = _make_chunk("f.py:1-5:function:foo")
-        graph.build_graph_from_chunks([chunk])  # must not raise
-        assert graph.storage is None
-        assert graph.node_count == 0
-
-    def test_clears_graph_on_call(self):
-        """build_graph_from_chunks always calls storage.clear() for a fresh build."""
-        graph, storage = self._make_graph()
-        graph.build_graph_from_chunks([])
-        storage.clear.assert_called_once()
-
-    def test_skips_module(self):
-        """module chunk type is not added as a node."""
-        graph, storage = self._make_graph()
-        chunks = [
-            _make_chunk("f.py:0-0:module:f", chunk_type="module"),
-        ]
-        graph.build_graph_from_chunks(chunks)
-        storage.add_node.assert_not_called()
-
-    def test_skips_chunks_without_id(self):
-        """Chunks with empty chunk_id are silently skipped."""
-        graph, storage = self._make_graph()
-        chunk = _make_chunk("", chunk_type="function")
-        graph.build_graph_from_chunks([chunk])
-        storage.add_node.assert_not_called()
-
-    def test_nodes_added_for_valid_chunks(self):
-        """Valid function chunks produce add_node calls with correct kwargs."""
-        graph, storage = self._make_graph()
-        chunk = _make_chunk(
-            "f.py:1-10:function:do_work", name="do_work", file_path="f.py"
-        )
-        graph.build_graph_from_chunks([chunk])
-        storage.add_node.assert_called_once_with(
-            chunk_id="f.py:1-10:function:do_work",
-            name="do_work",
-            chunk_type="function",
-            file_path="f.py",
-            language="python",
-        )
-
-
-class TestBuildVsPopulateParity(TestCase):
-    """Parity: build_graph_from_chunks and populate_from_embeddings produce the same
-    node additions when fed equivalent data.
-
-    Both go through _two_pass_build; this test pins the contract that neither
-    entry point silently drops or duplicates nodes relative to the other.
-    """
-
-    def _make_graph(self) -> tuple[GraphIntegration, Mock]:
-        storage = Mock()
-        storage.__len__ = Mock(return_value=0)
-        graph = GraphIntegration.from_storage(storage)
-        return graph, storage
-
-    def test_same_add_node_calls(self):
-        """add_node is called with identical kwargs from both entry points."""
-        chunk_id = "pkg/mod.py:1-10:function:compute"
-        name = "compute"
-        file_path = "pkg/mod.py"
-
-        # --- build_graph_from_chunks path ---
-        graph_b, storage_b = self._make_graph()
-        chunk = _make_chunk(chunk_id, name=name, file_path=file_path)
-        graph_b.build_graph_from_chunks([chunk])
-
-        # --- populate_from_embeddings path ---
-        graph_e, storage_e = self._make_graph()
-        result = _make_result(chunk_id, name=name, file_path=file_path)
-        graph_e.populate_from_embeddings([result])
-
-        # Both should have called add_node exactly once
-        self.assertEqual(storage_b.add_node.call_count, 1)
-        self.assertEqual(storage_e.add_node.call_count, 1)
-
-        # Kwargs must match
-        kwargs_b = storage_b.add_node.call_args.kwargs
-        kwargs_e = storage_e.add_node.call_args.kwargs
-        self.assertEqual(kwargs_b, kwargs_e)
-
-    def test_resolved_edge_from_both_entry_points(self):
-        """A resolved call edge appears via both entry points with is_resolved=True."""
-        callee_id = "pkg/mod.py:1-5:function:helper"
-        caller_id = "pkg/mod.py:10-20:function:main"
-        call = {"callee_name": "helper", "line_number": 15, "is_method_call": False}
-
-        # --- build_graph_from_chunks path ---
-        graph_b, storage_b = self._make_graph()
-        chunks = [
-            _make_chunk(callee_id, name="helper", file_path="pkg/mod.py"),
-            _make_chunk(caller_id, name="main", file_path="pkg/mod.py", calls=[call]),
-        ]
-        graph_b.build_graph_from_chunks(chunks)
-
-        # --- populate_from_embeddings path ---
-        graph_e, storage_e = self._make_graph()
-        results = [
-            _make_result(callee_id, name="helper", file_path="pkg/mod.py"),
-            _make_result(caller_id, name="main", file_path="pkg/mod.py", calls=[call]),
-        ]
-        graph_e.populate_from_embeddings(results)
-
-        # Both should produce exactly one resolved call edge
-        b_calls = storage_b.add_call_edge.call_args_list
-        e_calls = storage_e.add_call_edge.call_args_list
-        self.assertEqual(len(b_calls), 1)
-        self.assertEqual(len(e_calls), 1)
-        self.assertTrue(b_calls[0].kwargs["is_resolved"])
-        self.assertTrue(e_calls[0].kwargs["is_resolved"])
-        self.assertEqual(b_calls[0].kwargs["callee_name"], callee_id)
-        self.assertEqual(e_calls[0].kwargs["callee_name"], callee_id)
 
 
 class TestQualifiedToFileSuffix(TestCase):
@@ -1285,7 +1122,7 @@ class TestWall2CFamilyResolution(TestCase):
             calls=[{"callee_name": "len", "line_number": 2, "is_method_call": False}],
         )
 
-        graph.populate_from_embeddings([caller])
+        _resolve(graph, [caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
         self.assertEqual(kwargs["callee_name"], "len")
@@ -1310,7 +1147,7 @@ class TestWall2CFamilyResolution(TestCase):
             calls=[{"callee_name": "min", "line_number": 15, "is_method_call": False}],
         )
 
-        graph.populate_from_embeddings([project_min, caller])
+        _resolve(graph, [project_min, caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
         self.assertEqual(kwargs["callee_name"], "f.cpp:1-5:function:min")
@@ -1330,7 +1167,7 @@ class TestWall2CFamilyResolution(TestCase):
             calls=[{"callee_name": "size", "line_number": 3, "is_method_call": True}],
         )
 
-        graph.populate_from_embeddings([caller])
+        _resolve(graph, [caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
         self.assertEqual(kwargs["callee_name"], "size")
@@ -1352,7 +1189,7 @@ class TestWall2CFamilyResolution(TestCase):
             calls=[{"callee_name": "size", "line_number": 15, "is_method_call": True}],
         )
 
-        graph.populate_from_embeddings([project_size, caller])
+        _resolve(graph, [project_size, caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
         self.assertEqual(kwargs["callee_name"], "f.cpp:1-3:function:size")
@@ -1371,7 +1208,7 @@ class TestWall2CFamilyResolution(TestCase):
             calls=[{"callee_name": "size", "line_number": 15, "is_method_call": True}],
         )
 
-        graph.populate_from_embeddings([project_size, caller])
+        _resolve(graph, [project_size, caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
         self.assertEqual(kwargs["callee_name"], "f.py:1-3:function:size")
@@ -1419,7 +1256,7 @@ class TestWall2CFamilyResolution(TestCase):
             ],
         )
 
-        graph.populate_from_embeddings([header_decl, source_def, caller])
+        _resolve(graph, [header_decl, source_def, caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
         self.assertEqual(kwargs["callee_name"], "foo.cpp:10-20:function:Foo::execute")
@@ -1451,7 +1288,7 @@ class TestWall2CFamilyResolution(TestCase):
             ],
         )
 
-        graph.populate_from_embeddings([method, caller])
+        _resolve(graph, [method, caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
         self.assertEqual(kwargs["callee_name"], "c.py:10-20:method:MyClass.process")
@@ -1557,9 +1394,7 @@ class TestWall2CFamilyResolution(TestCase):
         with patch(
             "search.graph_integration.get_search_config", return_value=fake_config
         ):
-            graph.populate_from_embeddings(
-                [candidate_a, candidate_b, candidate_c, caller]
-            )
+            _resolve(graph, [candidate_a, candidate_b, candidate_c, caller])
 
         ambiguous_calls = [
             c
@@ -1622,7 +1457,7 @@ class TestWall2RustResolution(TestCase):
             ],
         )
 
-        graph.populate_from_embeddings([method, caller])
+        _resolve(graph, [method, caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
         self.assertEqual(kwargs["callee_name"], "point.rs:10-12:method:compute")
@@ -1673,7 +1508,7 @@ class TestWall2RustResolution(TestCase):
             ],
         )
 
-        graph.populate_from_embeddings([method_a, method_b, caller])
+        _resolve(graph, [method_a, method_b, caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
         self.assertEqual(kwargs["callee_name"], "a.rs:1-3:method:compute")
@@ -1707,7 +1542,7 @@ class TestWall2RustResolution(TestCase):
             ],
         )
 
-        graph.populate_from_embeddings([method, caller])
+        _resolve(graph, [method, caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
         self.assertEqual(kwargs["callee_name"], "c.py:10-20:method:MyClass.process")
@@ -1737,7 +1572,7 @@ class TestWall2RustResolution(TestCase):
             ],
         )
 
-        graph.populate_from_embeddings([caller])
+        _resolve(graph, [caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
         self.assertEqual(kwargs["callee_name"], "unwrap")
@@ -1772,7 +1607,7 @@ class TestWall2RustResolution(TestCase):
             ],
         )
 
-        graph.populate_from_embeddings([project_unwrap, caller])
+        _resolve(graph, [project_unwrap, caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
         self.assertEqual(kwargs["callee_name"], "f.rs:1-3:function:unwrap")
@@ -1792,7 +1627,7 @@ class TestWall2RustResolution(TestCase):
             calls=[{"callee_name": "map", "line_number": 15, "is_method_call": True}],
         )
 
-        graph.populate_from_embeddings([project_map, caller])
+        _resolve(graph, [project_map, caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
         self.assertEqual(kwargs["callee_name"], "f.py:1-3:function:map")
@@ -1832,7 +1667,7 @@ class TestWall2RustResolution(TestCase):
             ],
         )
 
-        graph.populate_from_embeddings([method, caller])
+        _resolve(graph, [method, caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
         self.assertEqual(kwargs["callee_name"], "helper.rs:1-3:method:compute")
@@ -1868,7 +1703,7 @@ class TestWall2RustResolution(TestCase):
             ],
         )
 
-        graph.populate_from_embeddings([callee, caller])
+        _resolve(graph, [callee, caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
         self.assertEqual(kwargs["callee_name"], "util.rs:1-3:function:helper")
@@ -1903,7 +1738,7 @@ class TestWall2RustResolution(TestCase):
             ],
         )
 
-        graph.populate_from_embeddings([method, caller])
+        _resolve(graph, [method, caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
         self.assertEqual(kwargs["callee_name"], "c.py:1-3:method:process")
@@ -1963,7 +1798,6 @@ def _spec(
     language="python",
     chunk_type="function",
     calls=None,
-    relationships=None,
 ):
     from search.graph_integration import _BuildSpec
 
@@ -1975,7 +1809,6 @@ def _spec(
         language=language,
         parent_name=None,
         calls=calls or [],
-        relationships=relationships or [],
     )
 
 
@@ -2004,8 +1837,7 @@ class TestScriptedByRetarget(TestCase):
     Runs against a real ``CodeGraphStorage``: the retarget is a storage-wide
     post-pass (``GraphIntegration.retarget_scripted_by_edges``), and the bug it
     fixes only shows when the per-chunk ``add_chunk`` path has already written
-    the phantom module node before any batch build runs -- a ``Mock`` storage
-    cannot reproduce that.
+    the phantom module node -- a ``Mock`` storage cannot reproduce that.
     """
 
     OP = "Graph/net.tdgraph.json:10-20:operator:info1"
@@ -2046,7 +1878,7 @@ class TestScriptedByRetarget(TestCase):
         }
 
     def _result(self, chunk_id, name, **kw):
-        """EmbeddingResult stand-in for ``populate_from_embeddings``."""
+        """EmbeddingResult stand-in: a chunk id with its metadata."""
         return SimpleNamespace(
             chunk_id=chunk_id, metadata=self._meta(chunk_id, name, **kw)
         )
@@ -2101,18 +1933,16 @@ class TestScriptedByRetarget(TestCase):
 
     # -- regression: production ordering ----------------------------------
 
-    def test_production_order_add_chunk_then_populate_from_embeddings(self):
-        """``HybridSearcher.add_embeddings`` order: the dense index's per-chunk
-        ``add_chunk`` writes the edge (and its phantom module node) first, then
-        ``populate_from_embeddings`` runs the batch build on the same storage.
-        Before the fix the batch retarget saw the phantom as an existing node
-        and left the edge dead-ended."""
-        td, py1, py2 = self._td(), self._py_setup(), self._py_onstart()
-        for r in (td, py1, py2):
+    def test_production_order_resolve_then_post_pass(self):
+        """The index pass writes the edge (and its phantom module node) with
+        ``add_chunk``, resolves the calls, then runs the post-pass."""
+        chunks = [self._td(), self._py_setup(), self._py_onstart()]
+        for r in chunks:
             self._add_chunk(r)
+        _resolve(self.graph, chunks)
         self._assert_phantom_target()
 
-        self.graph.populate_from_embeddings([td, py1, py2])
+        self.assertEqual(self.graph.retarget_scripted_by_edges(), 1)
 
         self._assert_retargeted()
 
@@ -2143,21 +1973,17 @@ class TestScriptedByRetarget(TestCase):
         self.assertEqual(self._file_edges()[0][1], before)
         self._assert_retargeted()
 
-    def test_cross_batch_populate(self):
-        """The ``.py`` arriving in a later batch than the operator must still
-        be joined (incremental passes, batched full passes). The later batch
-        carries no ``via=file`` edge, so ``_two_pass_build`` itself skips the
-        post-pass; the write stage runs it after every batch
-        (``IndexWriteStage.retarget_td_script_edges``), which is what joins
-        the edge here."""
-        self.graph.populate_from_embeddings([self._td()])
+    def test_script_indexed_in_a_later_pass(self):
+        """The ``.py`` arriving in a later pass than the operator must still be
+        joined: the write stage runs the post-pass after every pass
+        (``IndexWriteStage.retarget_td_script_edges``)."""
+        self._add_chunk(self._td())
+        self.assertEqual(self.graph.retarget_scripted_by_edges(), 0)
         self._assert_phantom_target()
 
-        self.graph.populate_from_embeddings([self._py_setup()])
-        self._assert_phantom_target()
+        self._add_chunk(self._py_setup())
 
         self.assertEqual(self.graph.retarget_scripted_by_edges(), 1)
-
         self._assert_retargeted()
 
     # -- guards -------------------------------------------------------------
@@ -2219,42 +2045,9 @@ class TestScriptedByRetarget(TestCase):
         self.assertEqual(edge_data["via"], "callbacks")
         self.assertNotIn("retargeted", edge_data)
 
-    # -- batch build surface ----------------------------------------------
-
-    def test_two_pass_build_reports_retarget_stat(self):
-        specs = [
-            _spec(self.PY_ONSTART, "onStart"),
-            _spec(self.PY_SETUP, "setup"),
-            _spec(
-                self.OP,
-                "info1",
-                language="td_network",
-                chunk_type="operator",
-                relationships=[self.edge],
-            ),
-        ]
-        stats = self.graph._two_pass_build(specs, clear=False)
-
-        self.assertEqual(stats["scripted_by_retargeted"], 1)
-        self.assertEqual(stats["rel_edges"], 1)
-        self._assert_retargeted()
-        # Original edge object is left untouched.
-        self.assertNotIn("retargeted", self.edge.metadata)
-
-    def test_two_pass_build_without_file_edges_skips_post_pass(self):
-        storage = Mock()
-        storage.__len__ = Mock(return_value=0)
-        graph = GraphIntegration.from_storage(storage)
-        specs = [_spec("a.py:1-2:function:f", "f")]
-        with patch.object(graph, "retarget_scripted_by_edges") as post_pass:
-            stats = graph._two_pass_build(specs, clear=False)
-
-        post_pass.assert_not_called()
-        self.assertEqual(stats["scripted_by_retargeted"], 0)
-
 
 class TestNameResolutionFence(TestCase):
-    """Pseudo-language specs are graph nodes but never call-target candidates."""
+    """Pseudo-language specs are never call-target candidates."""
 
     def _make_graph(self):
         storage = Mock()
@@ -2278,9 +2071,8 @@ class TestNameResolutionFence(TestCase):
                 ],
             ),
         ]
-        stats = graph._two_pass_build(specs, clear=False)
+        stats = graph._two_pass_build(specs)
 
-        self.assertEqual(stats["nodes_added"], 2)
         self.assertEqual(stats["phantom_edges"], 1)
         self.assertEqual(stats["resolved_edges"], 0)
         self.assertEqual(stats["ambiguous_edges"], 0)
@@ -2306,7 +2098,7 @@ class TestNameResolutionFence(TestCase):
                 ],
             ),
         ]
-        stats = graph._two_pass_build(specs, clear=False)
+        stats = graph._two_pass_build(specs)
 
         self.assertEqual(stats["resolved_edges"], 1)
         self.assertEqual(stats["phantom_edges"], 0)
@@ -2325,7 +2117,7 @@ class TestLanguageGroupFence(TestCase):
         storage = Mock()
         storage.__len__ = Mock(return_value=0)
         graph = GraphIntegration.from_storage(storage)
-        stats = graph._two_pass_build(specs, clear=False)
+        stats = graph._two_pass_build(specs)
         targets = [
             c.kwargs["callee_name"] for c in storage.add_call_edge.call_args_list
         ]
@@ -2451,7 +2243,7 @@ class TestPseudoLanguageHelpers(TestCase):
 
 class TestClassContainsMethodEdge(TestCase):
     """A method chunk's ``parent_chunk_id`` becomes a ``contains`` edge from
-    the class chunk to the method chunk, on both graph-write paths.
+    the class chunk to the method chunk.
 
     Before this, the Python graph had no class->method containment edge at
     all: ``find_path`` from a class chunk to one of its own methods reported
@@ -2639,73 +2431,6 @@ class TestClassContainsMethodEdge(TestCase):
             is_phantom_node(self.storage.graph.nodes[self.METH_OF_DECO_CLS])
         )
 
-    # -- batch _two_pass_build path -----------------------------------------
-
-    def test_populate_from_embeddings(self):
-        self.graph.populate_from_embeddings([self._meth(), self._cls(), self._func()])
-
-        self._assert_class_contains_method()
-
-    def test_two_pass_build_reports_containment_edges(self):
-        specs = [
-            s
-            for s in (
-                self.graph._make_spec_from_embedding(r)
-                for r in (self._cls(), self._meth(), self._func())
-            )
-            if s is not None
-        ]
-
-        stats = self.graph._two_pass_build(specs, clear=False)
-
-        self.assertEqual(stats["containment_edges"], 1)
-        self._assert_class_contains_method()
-
-    def test_build_graph_from_chunks_uses_code_chunk_parent_chunk_id(self):
-        """``CodeChunk`` objects (build_graph_from_chunks) carry the same field."""
-
-        def chunk(chunk_id, name, chunk_type, parent_name=None, parent_chunk_id=None):
-            return SimpleNamespace(
-                chunk_id=chunk_id,
-                name=name,
-                chunk_type=chunk_type,
-                file_path=chunk_id.split(":")[0],
-                language="python",
-                parent_name=parent_name,
-                parent_chunk_id=parent_chunk_id,
-                start_line=int(chunk_id.split(":")[1].split("-")[0]),
-                calls=[],
-                relationships=[],
-            )
-
-        self.graph.build_graph_from_chunks(
-            [
-                chunk(self.CLS, "Logger", "class"),
-                chunk(self.METH, "log", "method", "Logger", self.CLS),
-                chunk(self.FUNC, "helper", "function"),
-            ]
-        )
-
-        self._assert_class_contains_method()
-
-    def test_chunk_object_without_parent_chunk_id_attribute(self):
-        """Older/foreign chunk objects lacking the attribute are tolerated."""
-        chunk = SimpleNamespace(
-            chunk_id=self.FUNC,
-            name="helper",
-            chunk_type="function",
-            file_path="Scripts/Logger__td.py",
-            language="python",
-            parent_name=None,
-            start_line=60,
-            calls=[],
-            relationships=[],
-        )
-
-        self.graph.build_graph_from_chunks([chunk])
-
-        self.assertEqual(self._contains_edges(), [])
-
     def test_self_parent_is_ignored(self):
         meta = self._meta(self.CLS, "Logger", "class", parent_chunk_id=self.CLS)
 
@@ -2746,7 +2471,7 @@ class TestRustUsePathsKnob(TestCase):
             ),
         ]
         with patch("search.graph_integration.get_search_config", return_value=config):
-            graph.populate_from_embeddings(results)
+            _resolve(graph, results)
         return storage.add_call_edge.call_args_list
 
     def test_python_build_is_identical_with_knob_on(self):
