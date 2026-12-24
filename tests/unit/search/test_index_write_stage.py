@@ -749,7 +749,9 @@ class TestResolveCallEdges:
         stage, _, indexer, *_ = _make_stage()
         indexer.graph_integration = None
 
-        stage.resolve_call_edges()  # must not raise
+        stage.resolve_call_edges()
+
+        assert indexer.mock_calls == []
 
 
 class TestRetargetTdScriptEdges:
