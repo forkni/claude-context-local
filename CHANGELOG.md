@@ -138,6 +138,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Deadlock when the garbage collector freed an index manager** (`search/indexer.py`, ADR-0025
+  amendment 2026-12-24) — `CodeIndexManager.__del__` waited for a database writer thread that could
+  be waiting for the thread running the destructor. It caused CI jobs that hung until the 20-minute
+  limit, and could hang the server. The destructor is removed.
 - **Incremental passes keep the callers of a changed file (ADR-0096)** — call names were looked up
   only among the changed files. After an edit to a file, `find_connections` no longer showed its
   callers in other files, and a name with two definitions could get an `exact` edge to the wrong one.

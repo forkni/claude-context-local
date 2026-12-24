@@ -1150,7 +1150,8 @@ class CodeIndexManager:
         if hasattr(self, "_faiss_index"):
             self._faiss_index.close()
 
-    def __del__(self) -> None:
-        """Cleanup when object is destroyed."""
-        if hasattr(self, "_metadata_store") and self._metadata_store is not None:
-            self._metadata_store.close()
+    # No __del__ on purpose. MetadataStore.close() waits for the store's writer
+    # thread, and the garbage collector can run a destructor in any thread, also
+    # in that writer thread or in one that holds the logging lock: a deadlock
+    # (ADR-0025, amendment 2026-12-24). SqliteDict and MmapVectorStorage release
+    # their own handles without waiting. Owners must call close().

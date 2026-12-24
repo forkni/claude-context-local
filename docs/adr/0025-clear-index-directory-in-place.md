@@ -134,6 +134,7 @@ previously would have silently skipped the new mmap release). `__del__` was deli
 inlined rather than routed through `close()` — reaching across to another object during
 interpreter teardown is the failure mode `__del__` is worst at, and
 `MmapVectorStorage.__del__` remains the existing GC-time backstop for this same handle.
+(Superseded: that `__del__` is gone, see the 2026-12-24 amendment.)
 `FaissVectorIndex.clear()` and `save()` were also fixed to close their own mapping before
 unlinking or truncating-and-rewriting the backing file, rather than only on the already-fixed
 `clear()` path from item 1.
@@ -251,3 +252,22 @@ process); this is the first that required real cross-process exclusion.
   pause auto-reindex for the target project. The write lock now makes that unnecessary for
   correctness, but a clearer skip message earlier in the CLI run (rather than the server silently
   losing the race) would still be a usability improvement.
+
+## Amendment (2026-12-24): no destructor on `CodeIndexManager`
+
+`CodeIndexManager.__del__` called `MetadataStore.close()`, which waits for the store's writer
+thread twice: in `commit()` and in `SqliteDict.close()`. The garbage collector can run a destructor
+in any thread, so that wait could never end:
+
+- in another store's writer thread that is logging: it holds the handler lock, which the second
+  writer thread needs before it can answer. This is the thread dump of CI run 50991020558, one of
+  the recurring 20-minute hangs. The MCP server logs at DEBUG to a file, so it could hang too.
+- in the store's own writer thread: it waits for itself. No logging is needed.
+
+The destructor is removed. `SqliteDict.__del__` already closes the handle without waiting, and
+`MmapVectorStorage.__del__` releases the mapping. `force=True` on the close alone was not enough:
+the commit before it waits too.
+
+What changes: a manager that is dropped without `close()` no longer commits pending rows, and its
+file handle is released a moment later instead of at once. Every write path commits, and the server
+closes its managers, so no caller depended on either. Owners must call `close()`.

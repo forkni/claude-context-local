@@ -8,6 +8,8 @@ invariant, close() only releases the SQLite handle; the object stays live
 and lazily reopens on the next access, so no re-wiring is needed anywhere.
 """
 
+import threading
+
 from search.indexer import CodeIndexManager, probe_metadata_deletable
 
 
@@ -66,3 +68,36 @@ class TestCodeIndexManagerClose:
         manager.close()
 
         assert manager._batch_ops._metadata_store is manager.metadata_store
+
+    def test_dropping_an_open_manager_never_waits_for_its_writer_thread(self, tmp_path):
+        """The garbage collector can free a manager in any thread, also in a
+        sqlitedict writer thread that holds the logging lock. A destructor that
+        waits for the store's own writer thread then deadlocks (20-minute CI
+        hangs, run 50991020558). The writer is held here, so any wait shows.
+        """
+        storage_dir = tmp_path / "index"
+        storage_dir.mkdir()
+        manager = CodeIndexManager(storage_dir=str(storage_dir))
+        manager.metadata_store.set("file.py:1-10:function:foo", 0, {})
+        release_writer = threading.Event()
+
+        class HoldWriter:
+            def __conform__(self, protocol: object) -> str:
+                release_writer.wait()  # sqlite3 calls this in the writer thread
+                return "{}"
+
+        manager.metadata_store._db.conn.execute(
+            'REPLACE INTO "unnamed" (key, value) VALUES (?, ?)', ("held", HoldWriter())
+        )
+        holder = [manager]
+        del manager
+        dropper = threading.Thread(target=holder.clear, daemon=True)
+        try:
+            dropper.start()
+            dropper.join(timeout=5)
+            waited = dropper.is_alive()
+        finally:
+            release_writer.set()  # let a waiting destructor finish
+            dropper.join(timeout=5)
+
+        assert not waited, "freeing a CodeIndexManager waited for its writer thread"

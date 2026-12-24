@@ -3256,7 +3256,8 @@ None is a flake risk, so no test was edited.
 
 #### Still open
 
-- The CI hang above: needs a Linux reproduction, or `faulthandler.dump_traceback_later` in the CI job.
+- ~~The CI hang above.~~ Fixed 2026-12-24: a deadlock in `CodeIndexManager.__del__`, not native code
+  (ADR-0025 amendment). Test: `test_dropping_an_open_manager_never_waits_for_its_writer_thread`.
 - Re-run the other mutation targets and `search/hybrid_searcher.py` (Phase 19 items 9 and 10).
 - `MerkleDAG.get_stats` (complexity 6) and `utils.debug_utils.snoop_decorator` are the only other
   0%-covered functions at complexity 6 or more.
