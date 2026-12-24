@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- **The server uses 6 GB less commit memory after the first search** — numpy, scipy and faiss
+  commit a work buffer of about 125 MB per thread and never release it. With one thread per CPU,
+  a 28-CPU machine reached 17.7 GB of private memory after the first search of a 96K-chunk
+  project, and up to 23 GB under parallel searches. `mcp_server/server.py` now sets
+  `OMP_NUM_THREADS` to 8 (or the CPU count, if lower) before the libraries load: 11.7 GB and
+  13.4 GB in the same runs, same median search time (0.97 s), identical results for searches sent
+  one at a time. A value set by the user is kept. No reindex.
 - **BM25 scoring reads only the chunks that hold a query word** — `rank_bm25` visited every
   chunk for every query word. On a 112K-chunk project the BM25 leg drops from 163 ms to 4.6 ms.
   Scores and result order are bit-identical (except that the 0/0 cases, `b=1` with an empty

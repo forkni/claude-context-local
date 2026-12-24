@@ -27,7 +27,32 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, get_args
 
-import anyio
+
+_MAX_NATIVE_THREADS = 8
+
+
+def _limit_native_threads() -> None:
+    """Cap the OpenMP/OpenBLAS thread pools, unless the user set a size.
+
+    numpy, scipy and faiss each commit a work buffer (about 125 MB) per thread
+    and never release it. With one thread per CPU, a 28-CPU machine committed
+    over 6 GB of buffers that stay outside RAM but count against the Windows
+    commit limit. Eight threads are as fast for the flat FAISS search.
+
+    The libraries read the variable once, when they load, so this must run
+    before the first import that pulls in numpy, faiss or torch. Child
+    processes inherit the value.
+    """
+    if os.environ.get("OMP_NUM_THREADS"):
+        return
+    os.environ["OMP_NUM_THREADS"] = str(
+        min(_MAX_NATIVE_THREADS, os.cpu_count() or _MAX_NATIVE_THREADS)
+    )
+
+
+_limit_native_threads()
+
+import anyio  # noqa: E402
 
 
 # Add project root to path
