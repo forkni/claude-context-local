@@ -4,6 +4,10 @@ updates:
   # updates the pin + the trailing version comment together.
   - package-ecosystem: "github-actions"
     directory: "/"
+    # The action is pinned to an untagged commit (Claude Code 2.1.358, needed for Sonnet 5.6).
+    # Remove this once a release tag past v1.0.298 is pinned: a bump now would go backwards.
+    ignore:
+      - dependency-name: "anthropics/claude-code-action"
     schedule:
       interval: "weekly"
     groups:
