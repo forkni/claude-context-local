@@ -32,6 +32,12 @@ from hypothesis.database import DirectoryBasedExampleDatabase  # noqa: E402
 from search.filters import normalize_path  # noqa: E402
 
 
+# A Git hook in a linked worktree exports GIT_DIR, which wins over cwd: `git init` in a
+# test's temp folder then reconfigures the real repository (core.bare = true).
+for _var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+    os.environ.pop(_var, None)
+
+
 # ── Hypothesis profiles (Phase 4.1) ─────────────────────────────────────────────
 # "ci" re-registers Hypothesis's built-in profile (derandomize=True, deadline=None,
 # database=None, print_blob=True): the generated examples depend on the test alone,
