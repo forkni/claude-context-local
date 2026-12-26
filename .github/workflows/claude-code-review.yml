@@ -77,8 +77,8 @@ jobs:
           claude_args: '--model claude-sonnet-5-6 --allowed-tools "Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*)"'
 
       # The review step is continue-on-error, so this step alone decides the job's colour: red when the
-      # review did not run, could not post, or posted nothing after a denied tool call. Findings of a
-      # review that ran never make the job red.
+      # review did not run, or posted nothing after a denied tool call. A run that posted is green,
+      # also when another posting call was denied. Findings of a review never make the job red.
       - name: Confirm that the review ran
         if: ${{ !cancelled() }}
         env:
@@ -99,7 +99,7 @@ jobs:
                   or (.tool_name == "Bash" and ((.tool_input.command // "") | test("gh pr comment"))))]
               | length' "$EXECUTION_FILE")
           fi
-          if [ "$CONCLUSION" = success ] && [ "$denied" = 0 ]; then
+          if [ "$CONCLUSION" = success ]; then
             # A run can succeed and post nothing. Count only the posts of this run, not of an earlier
             # one. A failed lookup stops the step, so the job is red.
             posted=
@@ -109,6 +109,9 @@ jobs:
               posted="$posted$ids"
             done
             if [ -n "$posted" ]; then
+              if [ "$denied" != 0 ]; then
+                echo "::notice::The review posted to the PR. $denied other posting call(s) were denied."
+              fi
               exit 0
             fi
             # Show the final answer and the names of the denied tools only: the repository is public.
@@ -120,6 +123,7 @@ jobs:
             nl=$'\n'
             printf '## Claude review posted nothing\n\nDenied tools: %s\n\n%s\n' \
               "${tools:-none}" "> ${answer//$nl/$nl> }" | tee -a "$GITHUB_STEP_SUMMARY"
+            # A denied posting call is in this list too.
             if [ -n "$tools" ]; then
               echo "::error::Claude review posted nothing, and these tools were denied: $tools"
               exit 1
@@ -128,9 +132,7 @@ jobs:
             exit 0
           fi
 
-          if [ "$denied" != 0 ]; then
-            reason="The review ran, but $denied call(s) that post to the PR were denied."
-          elif [ -s "$EXECUTION_FILE" ]; then
+          if [ -s "$EXECUTION_FILE" ]; then
             # Print the error text only: the repository is public.
             reason=$(jq -r '[.[] | select(.type == "result")] | last
               | if . == null then "The run has no result message."
