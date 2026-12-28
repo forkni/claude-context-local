@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / "scripts" / "batch" / "sync_dependencies.bat"
 INSTALLER = ROOT / "install-windows.cmd"
 REPAIR = ROOT / "scripts" / "batch" / "repair_installation.bat"
+CUDA_SCRIPT = ROOT / "scripts" / "batch" / "install_pytorch_cuda.bat"
 RUNNER = ROOT / "scripts" / "test" / "run_tests.sh"
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="runs a .bat file")
@@ -105,7 +106,11 @@ def test_install_mode_asks_for_its_torch_build(label, flag):
     assert f"TORCH_BUILD_FLAG={flag}" in _label_body(INSTALLER, label)
 
 
-@pytest.mark.parametrize("script", [INSTALLER, REPAIR], ids=["installer", "repair"])
+@pytest.mark.parametrize(
+    "script",
+    [INSTALLER, REPAIR, CUDA_SCRIPT],
+    ids=["installer", "repair", "cuda-script"],
+)
 def test_script_syncs_through_the_helper(script):
     text = script.read_text(encoding="ascii")
 
@@ -363,6 +368,26 @@ def test_a_failed_setup_step_stops_the_installer(tmp_path, choice, failing):
     assert not (tmp_path / "helper.log").exists(), "the install went on"
     assert "[SUCCESS] Installation Complete" not in result.stdout
     assert result.stdout.count("Press any key") == 1
+
+
+@windows_only
+def test_cuda_script_asks_the_helper_for_cuda_and_stops_when_it_fails(tmp_path):
+    _installer_project(tmp_path)
+    script = tmp_path / "scripts" / "batch" / CUDA_SCRIPT.name
+    shutil.copy(CUDA_SCRIPT, script)
+
+    result = subprocess.run(
+        ["cmd", "/c", str(script)],
+        env={**os.environ, "PYTHONPATH": str(tmp_path / "stubs")},
+        input="\n" * 8,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert (tmp_path / "helper.log").read_text().strip() == "ARGS --cuda"
+    assert result.returncode == 1
+    assert "Step 4" not in result.stdout, "the script went on after a failed sync"
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")

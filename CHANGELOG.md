@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again**: option 3 keeps the installed build. The installer also asks `nvidia-smi` for its GPU
   list before it chooses CUDA, shows the real GPU name, and warns when PyTorch cannot use the
   GPU. The login hints use `uv run --no-sync`, so they do not put the CUDA build back.
+- **`install_pytorch_cuda.bat` syncs through `sync_dependencies.bat --cuda`** — it now records
+  the CUDA choice, so a later repair does not pick an older CPU choice. Its manual fallback is
+  removed: it asked a `cu118` index for a torch version that the index does not have.
 
 ### Performance
 
