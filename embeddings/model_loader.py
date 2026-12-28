@@ -60,7 +60,8 @@ def guard_stream_capture_query() -> None:
     answer is False. A host with CUDA keeps the real function. Call this before
     a model runs.
 
-    Remove it when the unguarded call no longer crashes on a driverless host.
+    Remove it when the unguarded call no longer crashes on a driverless host:
+    https://github.com/pytorch/pytorch/issues/211561
     """
     if torch is None or torch.cuda.is_available():
         return
