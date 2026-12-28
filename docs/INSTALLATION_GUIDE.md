@@ -490,7 +490,8 @@ alongside it. If you only want `[lsp]` added to an existing `uv`-managed environ
 touching the others, name **every** extra you currently have installed alongside `lsp` — check
 `uv pip list` first if unsure. For the common `test` + `callgraph` + `otel` environment, that's
 `uv sync --extra callgraph --extra test --extra otel --extra lsp`; omitting any of those from the
-command prunes it just the same as a bare `uv sync` would.
+command prunes it just the same as a bare `uv sync` would. In a CPU venv, give the same flags to
+`.\scripts\batch\sync_dependencies.bat` in place of `uv sync`.
 
 To install with test dependencies:
 
@@ -547,8 +548,13 @@ pip install -e ".[test]"
 #### UV Method (Recommended)
 
 ```bash
-# uv resolves torch via the pinned pytorch-cu130 index automatically -- no extra flags needed
+# NVIDIA GPU: uv resolves torch via the pinned pytorch-cu130 index, no extra flags needed
 uv sync
+```
+
+```batch
+REM No NVIDIA GPU: a plain "uv sync" would download the CUDA build
+.\scripts\batch\sync_dependencies.bat --cpu
 ```
 
 > **Note**: This project declares `torch` directly. `torchvision` and `torchaudio` are not project dependencies and are not required by the codebase.
@@ -892,8 +898,11 @@ These utilities are interactive and will show you what will be deleted before pr
 **Solution**:
 
 ```bash
-# Clean installation with UV
+# NVIDIA GPU: clean installation with UV
 .\scripts\batch\install_pytorch_cuda.bat
+
+# No NVIDIA GPU: reinstall the CPU build
+.\.venv\Scripts\uv.exe pip install --reinstall --no-deps "torch>=2.13.0,<2.14.0" --index-url https://download.pytorch.org/whl/cpu
 ```
 
 **Cause**: Corrupted PyTorch installation or architecture mismatch
@@ -907,6 +916,7 @@ These utilities are interactive and will show you what will be deleted before pr
 ```bash
 # Ensure PyTorch is within the pinned range (>=2.13.0,<2.14.0)
 uv pip install --upgrade "torch>=2.13.0,<2.14.0" --index-url https://download.pytorch.org/whl/cu130
+# No NVIDIA GPU: use https://download.pytorch.org/whl/cpu as the index URL
 ```
 
 **Cause**: Old PyTorch version incompatible with newer transformers
@@ -928,8 +938,8 @@ pip install "numpy<2.0"
 **Solution**:
 
 ```bash
-# Re-sync the project's supported dependencies
-uv sync
+# Re-sync the project's supported dependencies, keeping the installed PyTorch build
+.\scripts\batch\sync_dependencies.bat
 ```
 
 **Root Cause**: The project requires Transformers 5.14.1 or newer (below 6), which includes the `gemma3_text` architecture used by EmbeddingGemma. The old Transformers 4.x preview command is no longer part of the supported installation path.
@@ -1277,9 +1287,10 @@ Startup (server starts):              0 MB VRAM (lazy loading)
 ```bash
 # Update the system
 git pull
-uv sync
+# Syncs to uv.lock and keeps the installed PyTorch build (CPU or CUDA)
+.\scripts\batch\sync_dependencies.bat
 
-# Update PyTorch if needed
+# NVIDIA GPU only: reinstall the CUDA build if needed
 .\scripts\batch\install_pytorch_cuda.bat
 ```
 
@@ -1326,8 +1337,9 @@ For issues not covered in this guide:
 ### Essential Commands
 
 ```bash
-# Install with UV (recommended)
+# Install with UV (recommended), on a PC with an NVIDIA GPU
 .\scripts\batch\install_pytorch_cuda.bat
+# On a PC with no NVIDIA GPU: run install-windows.cmd and choose option 2
 
 # Test installation
 verify-installation.cmd
