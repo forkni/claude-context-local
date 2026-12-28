@@ -34,16 +34,12 @@ echo [OK] UV installed successfully
 
 echo Step 3: Installing all dependencies with UV (includes PyTorch CUDA)...
 echo   UV provides superior dependency resolution for ML packages...
-.venv\Scripts\uv.exe sync
+call scripts\batch\sync_dependencies.bat --cuda
 if %ERRORLEVEL% neq 0 (
-    echo [ERROR] UV sync failed, trying manual PyTorch installation...
-    .venv\Scripts\uv.exe pip install torch>=2.6.0 --python .venv\Scripts\python.exe --index-url https://download.pytorch.org/whl/cu118
-    if %ERRORLEVEL% neq 0 (
-        echo [ERROR] Manual installation also failed
-        echo [INFO] Check pyproject.toml UV configuration and internet connection
-        pause
-        exit /b 1
-    )
+    echo [ERROR] UV sync failed
+    echo [INFO] Check pyproject.toml UV configuration and internet connection
+    pause
+    exit /b 1
 )
 echo [OK] All dependencies installed with UV
 
