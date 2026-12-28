@@ -49,6 +49,24 @@ _WARMUP_TEXT = (
 # cost is representative of real indexing (code chunks regularly hit 1500+ tokens).
 
 
+def guard_stream_capture_query() -> None:
+    """Answer torch's CUDA graph-capture query without native code on a CPU host.
+
+    transformers calls ``torch.cuda.is_current_stream_capturing()`` in every
+    forward pass. With the cu130 torch wheel on a Windows host that has no
+    NVIDIA driver, that call ends the process with an access violation (torch
+    2.13.0; 2.11.0+cu128 raised an error that transformers catches). No
+    ``try`` can catch it. Without CUDA there is no stream to capture, so the
+    answer is False. A host with CUDA keeps the real function. Call this before
+    a model runs.
+
+    Remove it when the unguarded call no longer crashes on a driverless host.
+    """
+    if torch is None or torch.cuda.is_available():
+        return
+    torch.cuda.is_current_stream_capturing = lambda: False
+
+
 class ModelLoader:
     """Handles loading and device management for embedding models.
 
@@ -537,6 +555,7 @@ class ModelLoader:
                 self._logger.debug(f"Cache dir detection skipped: {_e}")
 
         # Step 4: Load model with automatic fallback
+        guard_stream_capture_query()
         resolved_device = self.resolve_device(self.device)
         self.log_gpu_memory("BEFORE_LOAD")
 

@@ -1,6 +1,8 @@
 """Tests for ModelLoader."""
 
 import contextlib
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -8,7 +10,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from embeddings.model_cache import ModelCacheManager
-from embeddings.model_loader import ModelLoader
+from embeddings.model_loader import ModelLoader, guard_stream_capture_query
 
 
 class TestModelLoader:
@@ -593,6 +595,90 @@ class TestModelLoader:
         """Test model_vram_usage property."""
         model_loader._model_vram_usage["test-model"] = 123.4
         assert model_loader.model_vram_usage == {"test-model": 123.4}
+
+
+# ---------------------------------------------------------------------------
+# guard_stream_capture_query — driverless hosts (CUDA torch, no NVIDIA driver)
+# ---------------------------------------------------------------------------
+
+
+class TestStreamCaptureQueryGuard:
+    """torch.cuda.is_current_stream_capturing() must not run without CUDA."""
+
+    @patch("embeddings.model_loader.SentenceTransformer")
+    @patch("embeddings.model_loader.torch")
+    def test_load_answers_query_without_cuda(self, mock_torch, mock_st, tmp_path):
+        """A model that makes the query while loading never reaches native code."""
+        mock_torch.cuda.is_available.return_value = False
+        mock_torch.backends.mps.is_available.return_value = False
+        native = Mock(side_effect=AssertionError("native query called"))
+        mock_torch.cuda.is_current_stream_capturing = native
+
+        cache = ModelCacheManager(
+            model_name="BAAI/bge-m3",
+            cache_dir=str(tmp_path),
+            model_config_getter=lambda: {},
+        )
+        cache.validate_cache = Mock(return_value=(True, "Valid cache"))
+        cache.find_local_model_dir = Mock(return_value=tmp_path)
+        loader = ModelLoader(
+            model_name="BAAI/bge-m3",
+            cache_dir=str(tmp_path),
+            device="auto",
+            cache_manager=cache,
+            model_config_getter=lambda: {},
+        )
+
+        answers = []
+
+        def build_model(*args, **kwargs):
+            answers.append(mock_torch.cuda.is_current_stream_capturing())
+            model = Mock()
+            model.device = "cpu"
+            return model
+
+        mock_st.side_effect = build_model
+
+        loader.load()
+
+        assert answers == [False]
+        native.assert_not_called()
+
+    def test_keeps_real_query_with_cuda(self, monkeypatch):
+        """A host with a GPU keeps torch's own function."""
+        torch = pytest.importorskip("torch")
+        original = Mock()
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", original)
+
+        guard_stream_capture_query()
+
+        assert torch.cuda.is_current_stream_capturing is original
+
+    def test_real_query_does_not_end_the_process(self):
+        """The guarded query returns False with the real torch of this host.
+
+        In a subprocess, because the failure is a native access violation. On a
+        driverless CI runner this is the real check; on a GPU host it passes
+        without the guard doing anything.
+        """
+        pytest.importorskip("torch")
+        code = (
+            "import torch\n"
+            "from embeddings.model_loader import guard_stream_capture_query\n"
+            "guard_stream_capture_query()\n"
+            "print(torch.cuda.is_current_stream_capturing())\n"
+        )
+
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.split()[-1] == "False"
 
 
 # ---------------------------------------------------------------------------

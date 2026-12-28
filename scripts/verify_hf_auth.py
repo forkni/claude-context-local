@@ -50,6 +50,9 @@ def test_model_loading():
     try:
         from sentence_transformers import SentenceTransformer
 
+        from embeddings.model_loader import guard_stream_capture_query
+
+        guard_stream_capture_query()
         print("[INFO] Initializing SentenceTransformer...")
         print("[INFO] This may download the model (~1.3GB) if not cached...")
 
