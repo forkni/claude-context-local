@@ -107,6 +107,11 @@ The installer and the repair tool sync the venv through
 also in a CPU venv. To refresh a CPU venv by hand, run
 `scripts\batch\sync_dependencies.bat --cpu`.
 
+In a CPU venv, `scripts/test/run_tests.sh` accepts the CPU build of the locked torch version.
+If you push with the CGW scripts in `scripts/git`, their venv check does not: set
+`CGW_UV_SYNC_ARGS="--locked --all-extras --group dev --inexact --no-install-package torch"` in
+your `.cgw.conf`.
+
 #### uv Cache Location
 
 The installer points `uv`'s package cache at `.uv-cache/` inside the project directory rather

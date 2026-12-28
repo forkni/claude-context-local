@@ -55,9 +55,22 @@ cd "$PROJECT_ROOT" || exit 1
 # (override via RUN_TESTS_SYNC_EXTRAS). Skip with --no-sync-check.
 if [[ "$SYNC_CHECK" == "1" ]] && command -v uv &>/dev/null; then
     SYNC_EXTRAS="${RUN_TESTS_SYNC_EXTRAS---extra test --extra callgraph}"
+    TORCH_ARGS=""
+    REMEDY="uv sync --locked $SYNC_EXTRAS"
+    # A CPU venv (scripts/batch/sync_dependencies.bat --cpu) holds torch X+cpu where
+    # uv.lock pins X+cu130. Leave torch out of the check, but only for the locked X.
+    for info in .venv/Lib/site-packages/torch-*+cpu.dist-info .venv/lib/python*/site-packages/torch-*+cpu.dist-info; do
+        [[ -d "$info" ]] || continue
+        REMEDY="scripts\\batch\\sync_dependencies.bat --cpu --locked $SYNC_EXTRAS"
+        version="${info##*/torch-}"
+        version="${version%%+cpu*}"
+        if grep -A1 '^name = "torch"' uv.lock | grep -q "^version = \"${version//./\\.}[+\"]"; then
+            TORCH_ARGS="--no-install-package torch"
+        fi
+    done
     # shellcheck disable=SC2086
-    if ! uv sync --locked --check --inexact $SYNC_EXTRAS >/dev/null 2>&1; then
-        echo "[ERROR] venv out of sync with uv.lock -- run: uv sync --locked $SYNC_EXTRAS" >&2
+    if ! uv sync --locked --check --inexact $TORCH_ARGS $SYNC_EXTRAS >/dev/null 2>&1; then
+        echo "[ERROR] venv out of sync with uv.lock -- run: $REMEDY" >&2
         echo "        (stop the MCP server first -- it locks .pyd files -- or pass --no-sync-check to run anyway)" >&2
         exit 1
     fi

@@ -132,6 +132,7 @@ goto installation_complete
 echo.
 echo === Update/Repair Installation ===
 call :setup_environment
+if defined INSTALL_FAILED goto installation_failed
 echo [INFO] Updating all dependencies...
 call scripts\batch\sync_dependencies.bat %UV_EXTRA_FLAGS%
 if %ERRORLEVEL% neq 0 (
@@ -149,6 +150,7 @@ echo === Developer Install/Repair ^(all extras^) ===
 echo [INFO] Installs test, dev, callgraph, otel, gpu, and lsp extras on top of runtime deps.
 set "UV_EXTRA_FLAGS=--all-extras"
 call :setup_environment
+if defined INSTALL_FAILED goto installation_failed
 call :install_remaining_deps
 goto installation_complete
 
@@ -219,7 +221,6 @@ if "!GPU_NAME!"=="" set "GPU_NAME=NVIDIA Graphics Card"
 REM Use the installed CUDA version if we found one, otherwise note that no toolkit was found
 if not "!CUDA_INSTALLED_VERSION!"=="" (
     set "CUDA_FULL=!CUDA_INSTALLED_VERSION!"
-    echo [OK] Using installed CUDA !CUDA_FULL! with !GPU_NAME!
 ) else (
     echo [INFO] No CUDA toolkit installed. The PyTorch wheel bundles its own CUDA runtime.
     goto :eof
@@ -323,6 +324,7 @@ goto :eof
 
 :install_cuda_mode
 call :setup_environment
+if defined INSTALL_FAILED goto :eof
 set "TORCH_BUILD_FLAG=--cuda"
 echo [INFO] NVIDIA GPU mode. Installing the PyTorch CUDA 13.0 build...
 call :install_remaining_deps
@@ -330,6 +332,7 @@ goto :eof
 
 :install_cpu_mode
 call :setup_environment
+if defined INSTALL_FAILED goto :eof
 set "TORCH_BUILD_FLAG=--cpu"
 echo [INFO] CPU-only mode. Installing the PyTorch CPU build...
 call :install_remaining_deps
@@ -367,10 +370,10 @@ echo [INFO] Setting up Python virtual environment...
 if not exist ".venv" (
     echo [INFO] Creating virtual environment...
     python -m venv .venv
-    if %ERRORLEVEL% neq 0 (
+    REM "!": inside a block, %ERRORLEVEL% is read before the command runs.
+    if !ERRORLEVEL! neq 0 (
         echo [ERROR] Failed to create virtual environment
-        pause
-        exit /b 1
+        goto setup_failed
     )
     echo [OK] Virtual environment created
 ) else (
@@ -381,18 +384,21 @@ echo [INFO] Installing package managers...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip setuptools wheel
 if %ERRORLEVEL% neq 0 (
     echo [ERROR] Failed to upgrade pip
-    pause
-    exit /b 1
+    goto setup_failed
 )
 
 ".venv\Scripts\python.exe" -m pip install uv
 if %ERRORLEVEL% neq 0 (
     echo [ERROR] Failed to install UV package manager
-    pause
-    exit /b 1
+    goto setup_failed
 )
 echo [OK] Package managers installed
 goto :eof
+
+:setup_failed
+REM "exit /b" only leaves the subroutine, so each caller checks INSTALL_FAILED.
+set "INSTALL_FAILED=1"
+exit /b 1
 
 :install_remaining_deps
 echo [INFO] Installing remaining dependencies...
@@ -410,7 +416,6 @@ call scripts\batch\sync_dependencies.bat !TORCH_BUILD_FLAG! %UV_EXTRA_FLAGS%
 if %ERRORLEVEL% neq 0 (
     set "INSTALL_FAILED=1"
     echo [ERROR] Dependency installation failed
-    pause
     exit /b 1
 )
 echo [OK] All dependencies installed

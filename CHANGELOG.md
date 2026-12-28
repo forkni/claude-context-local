@@ -16,8 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CUDA wheel. It now installs `torch 2.13.0+cpu` (122 MB) through the new
   `scripts/batch/sync_dependencies.bat`. Update/repair, developer install and the repair tool keep
   the build that is installed; in a new venv with no NVIDIA GPU they install the CPU build. Auto-Install uses the CUDA build on any PC with an NVIDIA GPU, with
-  or without the CUDA toolkit. The installer now stops with an error when the dependency sync
-  fails; it used to report success. **If option 2 gave your PC the CUDA build, run option 2
+  or without the CUDA toolkit. The installer now stops with an error when the venv, pip or
+  dependency sync step fails; it used to report success. The script also works in a venv made
+  with a global `uv`, and `run_tests.sh` accepts a CPU venv. **If option 2 gave your PC the CUDA build, run option 2
   again**: option 3 keeps the installed build. The installer also asks `nvidia-smi` for its GPU
   list before it chooses CUDA, shows the real GPU name, and warns when PyTorch cannot use the
   GPU. The login hints use `uv run --no-sync`, so they do not put the CUDA build back.

@@ -15,7 +15,9 @@ set "TORCH_CPU_SPEC=torch==2.13.0+cpu"
 set "TORCH_CPU_INDEX=https://download.pytorch.org/whl/cpu"
 
 pushd "%~dp0..\.." || exit /b 1
-if not defined UV_BIN set "UV_BIN=%CD%\.venv\Scripts\uv.exe"
+if not defined UV_BIN if exist ".venv\Scripts\uv.exe" set "UV_BIN=%CD%\.venv\Scripts\uv.exe"
+REM A venv made with a global uv has no uv.exe of its own.
+if not defined UV_BIN set "UV_BIN=uv"
 if not defined UV_CACHE_DIR set "UV_CACHE_DIR=%CD%\.uv-cache"
 
 set "BUILD="
@@ -63,5 +65,7 @@ call "%UV_BIN%" pip install --python "%CD%\.venv\Scripts\python.exe" --no-deps -
 set "RESULT=!ERRORLEVEL!"
 
 :done
+REM Again for a new project, where the sync itself made .venv.
+if exist ".venv\" >".venv\torch_build.txt" echo !BUILD!
 popd
 endlocal & exit /b %RESULT%
