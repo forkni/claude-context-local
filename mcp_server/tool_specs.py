@@ -834,7 +834,7 @@ extras to see `resolver_source: "lsp"` edges.""",
                 },
                 "symbol_name": {
                     "type": "string",
-                    "description": "Symbol name to find (will search, may be ambiguous). Use chunk_id when possible.",
+                    "description": "Symbol name to find: 'name' or 'Type.method' ('Type::method' also works). Use chunk_id when possible. A name that matches nothing returns an error with candidate chunk_ids, never another symbol's connections. When several symbols have the name, one is answered and other_match_count / other_matches name the rest.",
                 },
                 "max_depth": {
                     "type": "integer",
@@ -885,11 +885,11 @@ RETURNS:
             "properties": {
                 "source": {
                     "type": "string",
-                    "description": "Source symbol name (will search, may be ambiguous). Use source_chunk_id for precision.",
+                    "description": "Source symbol name (may be ambiguous). Use source_chunk_id for precision. A name that matches nothing returns an error with candidates.",
                 },
                 "target": {
                     "type": "string",
-                    "description": "Target symbol name (will search, may be ambiguous). Use target_chunk_id for precision.",
+                    "description": "Target symbol name (may be ambiguous). Use target_chunk_id for precision. A name that matches nothing returns an error with candidates.",
                 },
                 "source_chunk_id": {
                     "type": "string",

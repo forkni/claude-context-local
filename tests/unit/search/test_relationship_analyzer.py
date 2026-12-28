@@ -168,20 +168,14 @@ class TestResolveBySymbol(TestCase):
             f"Expected Tier 2 failure log, got: {cm.output}",
         )
 
-    def test_lenient_default_guesses_when_no_name_match(self):
-        """Default (strict_name_match=False, used by _resolve_target/user queries):
-        Tier 2 falls back to the top semantic hit even when no candidate's name
-        actually matches the query. This is the existing, intentionally lenient
-        behavior for ambiguous/fuzzy user-facing symbol lookups."""
-        unrelated_cid = "src/wrong.py:function:unrelated_fn"
-        fake_result = _FakeResult(chunk_id=unrelated_cid)
+    def test_user_lookup_returns_none_when_no_name_match(self):
+        """A user lookup (strict_name_match=False) never takes the nearest search
+        hit: a name that matches nothing is not found, not some other symbol."""
+        fake_result = _FakeResult(chunk_id="src/wrong.py:function:unrelated_fn")
 
         analyzer, _ = _make_analyzer(search_side_effect=lambda *a, **kw: [fake_result])
 
-        resolved = analyzer._resolve_by_symbol("len", None)
-        self.assertIsNotNone(resolved)
-        _, resolved_cid = resolved
-        self.assertEqual(resolved_cid, unrelated_cid)
+        self.assertIsNone(analyzer._resolve_by_symbol("len", None))
 
     def test_strict_name_match_returns_none_when_no_name_match(self):
         """strict_name_match=True (used by the edge-recovery paths): when no Tier 2

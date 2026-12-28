@@ -23,11 +23,18 @@ from mcp_server.tools.result_view import _format_search_results
 from mcp_server.tools.search_orchestrator import SearchOrchestrator
 from search.chunk_id import derive_symbol_hint
 from search.config import get_search_config
+from search.exceptions import SymbolNotFoundError
 from search.filters import normalize_path_lower
 from search.graph_integration import prefer_real_language_nodes
 from search.graph_view import GraphView
 from search.metadata import MetadataStore
-from search.relationship_analyzer import RelationshipAnalyzer, filter_ambiguous_edges
+from search.relationship_analyzer import (
+    RelationshipAnalyzer,
+    filter_ambiguous_edges,
+    name_forms,
+    name_matches,
+    symbol_candidates,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -67,7 +74,10 @@ async def _resolve_symbol_to_chunk_id(
 
     Tier 1: graph node name index + suffix scan (both ``:name`` and ``.name`` so
             class-qualified names like ``ClassName.method_name`` are handled)
-    Tier 2: semantic search with name-preference filter
+    Tier 2: semantic search, keeping only hits with that name
+
+    A name written ``Type::method`` is tried again as ``Type.method``. A symbol
+    with another name is never returned.
 
     Args:
         path_hint: File path recovered alongside symbol_name (e.g. from
@@ -76,66 +86,84 @@ async def _resolve_symbol_to_chunk_id(
             TouchDesigner callback defined in 100+ files, say) can resolve to
             an unrelated file. Mirrors ``RelationshipAnalyzer._resolve_by_symbol``.
     """
-    # Tier 1 — graph node name index + suffix scan
     from mcp_server.tools.searcher_view import SearcherView
 
     gs = SearcherView(searcher).graph_storage
-    if gs:
-        matches = (
-            gs.get_nodes_by_name(symbol_name)
-            if hasattr(gs, "get_nodes_by_name")
-            else []
-        )
-        if not matches:
-            # Plain ":name" (chunk_id suffix) or class-qualified ".name"
-            matches = [
-                n
-                for n in GraphView(gs).node_ids()
-                if n.endswith(f":{symbol_name}") or n.endswith(f".{symbol_name}")
-            ]
-        if matches:
-            # User-facing lookup: keep pseudo-language (TD operator) nodes
-            # reachable, but prefer real code when both share the name.
-            matches = prefer_real_language_nodes(gs, matches)
-            if path_hint:
-                hint = normalize_path_lower(path_hint)
-                matches = sorted(
-                    matches,
-                    key=lambda cid: (
-                        normalize_path_lower(_chunk_id_path_for_hint(cid)) != hint
-                    ),
-                )
-            return matches[0], {
+    for name in name_forms(symbol_name):
+        # Tier 1 — graph node name index + suffix scan
+        if gs:
+            matches = (
+                gs.get_nodes_by_name(name) if hasattr(gs, "get_nodes_by_name") else []
+            )
+            if not matches:
+                # Plain ":name" (chunk_id suffix) or class-qualified ".name"
+                matches = [
+                    n
+                    for n in GraphView(gs).node_ids()
+                    if n.endswith(f":{name}") or n.endswith(f".{name}")
+                ]
+            if matches:
+                # User-facing lookup: keep pseudo-language (TD operator) nodes
+                # reachable, but prefer real code when both share the name.
+                matches = prefer_real_language_nodes(gs, matches)
+                if path_hint:
+                    hint = normalize_path_lower(path_hint)
+                    matches = sorted(
+                        matches,
+                        key=lambda cid: (
+                            normalize_path_lower(_chunk_id_path_for_hint(cid)) != hint
+                        ),
+                    )
+                return matches[0], {
+                    "resolved_from": symbol_name,
+                    "chunk_id": matches[0],
+                    "resolution_method": "graph_lookup",
+                }
+
+        # Tier 2 — semantic search, only hits with that name
+        results = await asyncio.to_thread(searcher.search, name, k=5)
+        candidates = [r for r in results if name_matches(r.chunk_id, name)]
+        if path_hint and candidates:
+            hint = normalize_path_lower(path_hint)
+            candidates = sorted(
+                candidates,
+                key=lambda r: (
+                    normalize_path_lower(_chunk_id_path_for_hint(r.chunk_id)) != hint
+                ),
+            )
+        if candidates:
+            best = candidates[0]
+            return best.chunk_id, {
                 "resolved_from": symbol_name,
-                "chunk_id": matches[0],
-                "resolution_method": "graph_lookup",
+                "chunk_id": best.chunk_id,
+                "resolution_method": "semantic_search",
             }
 
-    # Tier 2 — semantic search with name-preference filter
-    results = await asyncio.to_thread(searcher.search, symbol_name, k=5)
-    matching = [
-        r
-        for r in results
-        if (r.metadata if hasattr(r, "metadata") else {}).get("name") == symbol_name
-    ]
-    candidates = matching or results
-    if path_hint and candidates:
-        hint = normalize_path_lower(path_hint)
-        candidates = sorted(
-            candidates,
-            key=lambda r: (
-                normalize_path_lower(_chunk_id_path_for_hint(r.chunk_id)) != hint
-            ),
-        )
-    if candidates:
-        best = candidates[0]
-        return best.chunk_id, {
-            "resolved_from": symbol_name,
-            "chunk_id": best.chunk_id,
-            "resolution_method": "semantic_search",
-        }
-
     return None, None
+
+
+async def _unresolved_reply(
+    message: str,
+    name: str | None,
+    searcher: Any,
+    graph_storage: Any,
+    **context: Any,
+) -> dict:
+    """find_path error for an endpoint that matched nothing, with candidates."""
+    candidates = (
+        await asyncio.to_thread(symbol_candidates, name, searcher, graph_storage)
+        if name
+        else []
+    )
+    if candidates:
+        context["candidates"] = candidates
+    return responses.error(message, **context)
+
+
+def _symbol_of(chunk_id: str) -> str | None:
+    """The symbol name a chunk_id carries, if it carries one."""
+    hint = derive_symbol_hint(chunk_id)
+    return hint[1] if hint is not None else None
 
 
 async def _recover_unindexed_chunk_id(
@@ -281,14 +309,29 @@ async def handle_find_connections(arguments: dict[str, Any]) -> dict:
         budget = TraversalBudget(deadline=time.monotonic() + hard_limit)
         _searcher = get_searcher()
         _analyzer = RelationshipAnalyzer.from_searcher(_searcher)
-        report = _analyzer.analyze_impact(
-            chunk_id=chunk_id,
-            symbol_name=symbol_name,
-            max_depth=max_depth,
-            exclude_dirs=exclude_dirs,
-            relationship_types=relationship_types,
-            budget=budget,
-        )
+        try:
+            report = _analyzer.analyze_impact(
+                chunk_id=chunk_id,
+                symbol_name=symbol_name,
+                max_depth=max_depth,
+                exclude_dirs=exclude_dirs,
+                relationship_types=relationship_types,
+                budget=budget,
+            )
+        except SymbolNotFoundError as e:
+            # Returned here, not raised, so a polled job keeps the candidates.
+            return responses.error(
+                str(e),
+                symbol_name=e.symbol_name,
+                chunk_id=chunk_id,
+                candidates=e.candidates,
+                message=(
+                    "Call find_connections again with chunk_id set to one of "
+                    "the candidates."
+                    if e.candidates
+                    else "Find the symbol with search_code, then pass its chunk_id."
+                ),
+            )
         response = report.to_dict()
         if hide_ambiguous:
             response = filter_ambiguous_edges(response)
@@ -401,8 +444,12 @@ async def handle_find_path(arguments: dict[str, Any]) -> dict:
             source, searcher
         )
         if not resolved_source:
-            return responses.error(
-                f"Could not resolve source symbol: {source}", path_found=False
+            return await _unresolved_reply(
+                f"Could not resolve source symbol: {source}",
+                source,
+                searcher,
+                graph_storage,
+                path_found=False,
             )
     elif resolved_source and not GraphView(graph_storage).contains(resolved_source):
         # A supplied source_chunk_id that isn't a graph node used to be handed
@@ -417,10 +464,13 @@ async def handle_find_path(arguments: dict[str, Any]) -> dict:
         if recovered:
             resolved_source, source_info = recovered, recovered_info
         else:
-            return responses.error(
+            return await _unresolved_reply(
                 f"Chunk not found: {source_chunk_id}. Expected "
                 f"'path:start-end:type:name' from search_code results, "
-                f"or pass source= instead."
+                f"or pass source= instead.",
+                _symbol_of(resolved_source),
+                searcher,
+                graph_storage,
             )
 
     if not resolved_target and target:
@@ -428,8 +478,12 @@ async def handle_find_path(arguments: dict[str, Any]) -> dict:
             target, searcher
         )
         if not resolved_target:
-            return responses.error(
-                f"Could not resolve target symbol: {target}", path_found=False
+            return await _unresolved_reply(
+                f"Could not resolve target symbol: {target}",
+                target,
+                searcher,
+                graph_storage,
+                path_found=False,
             )
     elif resolved_target and not GraphView(graph_storage).contains(resolved_target):
         recovered, recovered_info = await _recover_unindexed_chunk_id(
@@ -438,10 +492,13 @@ async def handle_find_path(arguments: dict[str, Any]) -> dict:
         if recovered:
             resolved_target, target_info = recovered, recovered_info
         else:
-            return responses.error(
+            return await _unresolved_reply(
                 f"Chunk not found: {target_chunk_id}. Expected "
                 f"'path:start-end:type:name' from search_code results, "
-                f"or pass target= instead."
+                f"or pass target= instead.",
+                _symbol_of(resolved_target),
+                searcher,
+                graph_storage,
             )
 
     # Create query engine and find path

@@ -331,6 +331,11 @@ class ImpactReport:
     truncated: bool = False
     depth_reached: int | None = None
 
+    # Set for a lookup by name that fits more than one symbol: how many others
+    # there are, and up to five of their chunk_ids.
+    other_match_count: int = 0
+    other_matches: list[str] = field(default_factory=list)
+
     def to_dict(self) -> dict[str, Any]:
         """Convert to JSON-serializable dict, omitting empty fields."""
         result: dict[str, Any] = {
@@ -401,5 +406,9 @@ class ImpactReport:
                 "and may be missing or partial beyond it. Repeat with a smaller "
                 "max_depth, exclude_dirs or relationship_types for a complete answer."
             )
+
+        if self.other_match_count:
+            result["other_match_count"] = self.other_match_count
+            result["other_matches"] = self.other_matches
 
         return result

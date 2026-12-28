@@ -59,6 +59,21 @@ class SearchError(CodeSearchError):
     pass
 
 
+class SymbolNotFoundError(SearchError):
+    """No symbol has the name that was asked for.
+
+    Attributes:
+        symbol_name: The name as asked.
+        candidates: chunk_ids of near symbols the caller can pick from; may be
+            empty. They are never answered about on the caller's behalf.
+    """
+
+    def __init__(self, symbol_name: str, candidates: list[str] | None = None) -> None:
+        super().__init__(f"Symbol not found: {symbol_name}")
+        self.symbol_name = symbol_name
+        self.candidates = list(candidates or [])
+
+
 class ModelLoadError(CodeSearchError):
     """Exception raised when embedding model loading fails.
 

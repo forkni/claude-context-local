@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`find_connections` and `find_path` no longer answer about a symbol with another name** — when a
+  name matched nothing, both took the nearest search hit and reported it under the name that was
+  asked for, with callers marked "exact". They now return "not found" with up to 5 candidate
+  chunk_ids. `Type::method` resolves as `Type.method`, and a placeholder node named `Type.method` no
+  longer hides the real method from the lookup. A `module.function` name that only the guess
+  resolved now returns candidates. A lookup by a name that several symbols share reports
+  `other_match_count` and `other_matches`. No reindex.
+
 - **"CPU-only" install now installs the PyTorch CPU build** (#127) — `install-windows.cmd`
   option 2 ran the same `uv sync` as CUDA mode, so a PC with no NVIDIA GPU downloaded the 1.9 GB
   CUDA wheel. It now installs `torch 2.13.0+cpu` (122 MB) through the new

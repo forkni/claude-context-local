@@ -1,5 +1,6 @@
 """Unit tests for GraphIntegration class."""
 
+import ast
 import shutil
 import tempfile
 from pathlib import Path
@@ -665,6 +666,17 @@ class TestCallResolution(TestCase):
         self.assertTrue(kwargs["is_resolved"])
 
 
+def _def_line(file_path: str, function_name: str) -> int:
+    """The line where *function_name* is defined, so an edit above it does not
+    move a hardcoded line number out of the function."""
+    source = Path(file_path).read_text(encoding="utf-8")
+    return next(
+        node.lineno
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.FunctionDef) and node.name == function_name
+    )
+
+
 class TestExtractSplitBlockCalls(TestCase):
     """Regression tests for _extract_split_block_calls whole-method-from-file fix.
 
@@ -695,13 +707,12 @@ class TestExtractSplitBlockCalls(TestCase):
             self.skipTest(f"Source file not found: {file_path}")
 
         gi = self._make_gi()
-        # analyze_impact starts at line 75; pick a start_line deep inside the method
-        # (simulating a split_block chunk that covers the _enrich_callers call site)
+        # A start_line inside the method (simulating a split_block chunk of it)
         calls = gi._extract_split_block_calls(
             file_path=file_path,
             parent_name="RelationshipAnalyzer",
             name="analyze_impact",
-            start_line=100,  # well inside the method body
+            start_line=_def_line(file_path, "analyze_impact") + 8,
             language="python",
         )
 
@@ -751,12 +762,13 @@ class TestExtractSplitBlockCalls(TestCase):
             self.skipTest(f"Source file not found: {file_path}")
 
         gi = self._make_gi()
+        inside = _def_line(file_path, "analyze_impact") + 8
         # Warm the cache and record first-call result
         calls_first = gi._extract_split_block_calls(
             file_path=file_path,
             parent_name="RelationshipAnalyzer",
             name="analyze_impact",
-            start_line=100,
+            start_line=inside,
             language="python",
         )
         # Second split_block of the same method: must return [] (deduped)
@@ -764,7 +776,7 @@ class TestExtractSplitBlockCalls(TestCase):
             file_path=file_path,
             parent_name="RelationshipAnalyzer",
             name="analyze_impact",
-            start_line=150,  # different fragment, same method
+            start_line=inside + 50,  # different fragment, same method
             language="python",
         )
         self.assertGreater(len(calls_first), 0, "First split_block should return calls")
