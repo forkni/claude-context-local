@@ -153,8 +153,8 @@ if %ERRORLEVEL% neq 0 (
     echo.
     echo [WARNING] Verification found issues
     echo [INFO] Attempting to repair...
-    .\.venv\Scripts\uv.exe sync
-    if %ERRORLEVEL% equ 0 (
+    call scripts\batch\sync_dependencies.bat
+    if !ERRORLEVEL! equ 0 (
         echo [OK] Dependencies repaired successfully!
     ) else (
         echo [ERROR] Repair failed - manual intervention required

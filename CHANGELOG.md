@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **"CPU-only" install now installs the PyTorch CPU build** (#127) — `install-windows.cmd`
+  option 2 ran the same `uv sync` as CUDA mode, so a PC with no NVIDIA GPU downloaded the 1.9 GB
+  CUDA wheel. It now installs `torch 2.13.0+cpu` (122 MB) through the new
+  `scripts/batch/sync_dependencies.bat`. Update/repair, developer install and the repair tool keep
+  the build that is installed. Auto-Install uses the CUDA build on any PC with an NVIDIA GPU, with
+  or without the CUDA toolkit. The installer now stops with an error when the dependency sync
+  fails; it used to report success.
+
 ### Performance
 
 - **The server uses 6 GB less commit memory after the first search** — numpy, scipy and faiss

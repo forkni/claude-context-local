@@ -22,6 +22,9 @@ set "UV_CACHE_DIR=%PROJECT_DIR%.uv-cache"
 
 REM Default: runtime deps only. Option [4] (Developer Install) overrides.
 set "UV_EXTRA_FLAGS="
+REM Empty keeps the installed PyTorch build. Options [1] and [2] set it.
+set "TORCH_BUILD_FLAG="
+set "INSTALL_FAILED="
 
 echo Step 1: System Detection...
 echo.
@@ -61,7 +64,7 @@ if "!CUDA_AVAILABLE!"=="1" (
         if not "!CUDA_DRIVER_VERSION!"=="" (
             echo Driver Capability: Up to CUDA !CUDA_DRIVER_VERSION!
         )
-        echo Recommended: Install CUDA toolkit or use CPU-only mode
+        echo Recommended: PyTorch CUDA 13.0 build ^(bundles the CUDA runtime; driver R580 or newer^)
     ) else (
         echo CUDA Status: Not detected or not available
         echo Recommended: CPU-Only Installation
@@ -79,8 +82,8 @@ if exist ".venv" (
 REM Show installation menu
 :menu
 echo Installation Options:
-if "!CUDA_AVAILABLE!"=="1" (
-    echo [1] Auto-Install ^(Recommended - PyTorch CUDA !CUDA_VERSION!^)
+if not "!GPU_NAME!"=="" (
+    echo [1] Auto-Install ^(Recommended - PyTorch CUDA 13.0 build^)
 ) else (
     echo [1] Auto-Install ^(Recommended - CPU-Only^)
 )
@@ -109,8 +112,8 @@ goto menu
 :auto_install
 echo.
 echo === Auto-Installation Mode ===
-if "!CUDA_AVAILABLE!"=="1" (
-    echo Installing PyTorch with CUDA !CUDA_VERSION! build...
+if not "!GPU_NAME!"=="" (
+    echo Installing PyTorch with CUDA 13.0 build...
     call :install_cuda_mode
 ) else (
     echo Installing in CPU-only mode...
@@ -130,7 +133,7 @@ echo.
 echo === Update/Repair Installation ===
 call :setup_environment
 echo [INFO] Updating all dependencies...
-.venv\Scripts\uv.exe sync %UV_EXTRA_FLAGS%
+call scripts\batch\sync_dependencies.bat %UV_EXTRA_FLAGS%
 if %ERRORLEVEL% neq 0 (
     echo [ERROR] Update failed
     pause
@@ -212,8 +215,7 @@ if not "!CUDA_INSTALLED_VERSION!"=="" (
     set "CUDA_FULL=!CUDA_INSTALLED_VERSION!"
     echo [OK] Using installed CUDA !CUDA_FULL! with !GPU_NAME!
 ) else (
-    echo [INFO] No CUDA toolkit installed. GPU supports CUDA but toolkit not detected.
-    echo [INFO] Will offer manual CUDA selection or CPU-only installation.
+    echo [INFO] No CUDA toolkit installed. The PyTorch wheel bundles its own CUDA runtime.
     goto :eof
 )
 
@@ -255,7 +257,7 @@ if "!CUDA_NEW!"=="1" (
     )
 ) else (
     echo [WARNING] CUDA !CUDA_MAJOR!.!CUDA_MINOR! is not directly supported by PyTorch
-    echo [INFO] CPU-only installation recommended
+    echo [INFO] The PyTorch wheel bundles its own CUDA runtime, so Auto-Install still uses the GPU
 )
 goto :eof
 
@@ -350,13 +352,15 @@ goto :eof
 
 :install_cuda_mode
 call :setup_environment
-echo [INFO] CUDA detected. PyTorch cu130 will be installed via uv sync...
+set "TORCH_BUILD_FLAG=--cuda"
+echo [INFO] NVIDIA GPU mode. Installing the PyTorch CUDA 13.0 build...
 call :install_remaining_deps
 goto :eof
 
 :install_cpu_mode
 call :setup_environment
-echo [INFO] CPU-only mode. PyTorch CPU build will be installed via uv sync...
+set "TORCH_BUILD_FLAG=--cpu"
+echo [INFO] CPU-only mode. Installing the PyTorch CPU build...
 call :install_remaining_deps
 goto :eof
 
@@ -431,8 +435,9 @@ REM EmbeddingGemma is now supported in transformers 5.0+ (no preview needed)
 
 
 echo [INFO] Installing all project dependencies...
-".venv\Scripts\uv.exe" sync %UV_EXTRA_FLAGS%
+call scripts\batch\sync_dependencies.bat !TORCH_BUILD_FLAG! %UV_EXTRA_FLAGS%
 if %ERRORLEVEL% neq 0 (
+    set "INSTALL_FAILED=1"
     echo [ERROR] Dependency installation failed
     pause
     exit /b 1
@@ -494,18 +499,23 @@ echo [SUCCESS] Installation verification completed!
 goto :eof
 
 :installation_complete
+if defined INSTALL_FAILED goto installation_failed
 echo.
 echo =================================================
 echo [SUCCESS] Installation Complete!
 echo =================================================
 
-if "!CUDA_AVAILABLE!"=="1" (
+if not exist ".venv\Lib\site-packages\torch-*+cpu.dist-info" (
     echo Installed Components:
     echo   - Python Environment: [OK]
-    echo   - PyTorch CUDA !CUDA_VERSION! build: [OK]
+    echo   - PyTorch CUDA 13.0 build: [OK]
     echo   - Hybrid Search ^(BM25 + Semantic^): [OK]
     echo   - MCP Integration: [OK]
-    echo   - GPU Acceleration: [OK] !GPU_NAME!
+    if not "!GPU_NAME!"=="" (
+        echo   - GPU Acceleration: [OK] !GPU_NAME!
+    ) else (
+        echo   - Note: no NVIDIA GPU detected, so PyTorch runs on the CPU
+    )
 ) else (
     echo Installed Components:
     echo   - Python Environment: [OK]
@@ -626,6 +636,14 @@ if %ERRORLEVEL% neq 0 (
 )
 
 goto :eof
+
+:installation_failed
+echo.
+echo =================================================
+echo [ERROR] Installation failed. See the errors above.
+echo =================================================
+pause
+exit /b 1
 
 :end
 echo.

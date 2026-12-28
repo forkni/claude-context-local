@@ -92,15 +92,20 @@ verify-installation.cmd
 
 | Option | Installs | Use when |
 |--------|----------|----------|
-| [1] Auto-Install | Runtime deps only (CUDA or CPU build, auto-detected) | First-time setup, end users |
-| [2] CPU-Only Installation | Runtime deps only, CPU build | No NVIDIA GPU |
-| [3] Update/Repair Existing Installation | Runtime deps only | Refresh an existing venv |
-| [4] Developer Install/Repair | Runtime **plus all extras** (`test`, `dev`, `callgraph`, `otel`, `gpu`, `lsp`) | Contributing code — needed for `pytest`, `ruff`, `pyrefly`, `pip-audit`, and the test runner scripts under `scripts/test/` |
+| [1] Auto-Install | Runtime deps only; CUDA build if an NVIDIA GPU is found, else CPU build | First-time setup, end users |
+| [2] CPU-Only Installation | Runtime deps only, PyTorch CPU build | No NVIDIA GPU |
+| [3] Update/Repair Existing Installation | Runtime deps only; keeps the installed PyTorch build | Refresh an existing venv |
+| [4] Developer Install/Repair | Runtime **plus all extras** (`test`, `dev`, `callgraph`, `otel`, `gpu`, `lsp`); keeps the installed PyTorch build, CUDA build in a new venv | Contributing code — needed for `pytest`, `ruff`, `pyrefly`, `pip-audit`, and the test runner scripts under `scripts/test/` |
 | [5] Clear Stale Snapshots/Indexes | — | Repair tool for indexing issues |
 | [6] Verify Installation Status | — | Sanity check an existing install |
 
-Options [1]-[3] and [5]-[6] are unchanged from before; [4] is new and is the supported way to get
-a venv that can run this repo's own test suite and lint gate (see `tests/TESTING_GUIDE.md`).
+Option [4] is the supported way to get a venv that can run this repo's own test suite and lint
+gate (see `tests/TESTING_GUIDE.md`).
+
+The installer and the repair tool sync the venv through
+`scripts\batch\sync_dependencies.bat`. A plain `uv sync` or `uv run` installs the CUDA build,
+also in a CPU venv. To refresh a CPU venv by hand, run
+`scripts\batch\sync_dependencies.bat --cpu`.
 
 #### uv Cache Location
 
@@ -554,7 +559,7 @@ pip install "torch>=2.13.0,<2.14.0" --index-url https://download.pytorch.org/whl
 
 - **CUDA 13.0**: `https://download.pytorch.org/whl/cu130` (default; needs driver R580+, works on RTX 30/40/50-series)
 - **CUDA 12.6**: `https://download.pytorch.org/whl/cu126` (fallback for drivers R560-R579 that can't run `cu130` wheels)
-- **CPU only**: `https://download.pytorch.org/whl/cpu`
+- **CPU only**: `https://download.pytorch.org/whl/cpu` (used by installer option [2])
 
 > **Note**: See `docs/PYTORCH_COMPATIBILITY.md` for the full CUDA index configuration, the `<2.12.0` ceiling rationale, and troubleshooting steps.
 
