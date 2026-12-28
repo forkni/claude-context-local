@@ -92,15 +92,25 @@ verify-installation.cmd
 
 | Option | Installs | Use when |
 |--------|----------|----------|
-| [1] Auto-Install | Runtime deps only (CUDA or CPU build, auto-detected) | First-time setup, end users |
-| [2] CPU-Only Installation | Runtime deps only, CPU build | No NVIDIA GPU |
-| [3] Update/Repair Existing Installation | Runtime deps only | Refresh an existing venv |
-| [4] Developer Install/Repair | Runtime **plus all extras** (`test`, `dev`, `callgraph`, `otel`, `gpu`, `lsp`) | Contributing code — needed for `pytest`, `ruff`, `pyrefly`, `pip-audit`, and the test runner scripts under `scripts/test/` |
+| [1] Auto-Install | Runtime deps only; CUDA build if an NVIDIA GPU is found, else CPU build | First-time setup, end users |
+| [2] CPU-Only Installation | Runtime deps only, PyTorch CPU build | No NVIDIA GPU |
+| [3] Update/Repair Existing Installation | Runtime deps only; keeps the installed PyTorch build | Refresh an existing venv |
+| [4] Developer Install/Repair | Runtime **plus all extras** (`test`, `dev`, `callgraph`, `otel`, `gpu`, `lsp`); keeps the installed PyTorch build; a new venv gets the CUDA build if an NVIDIA GPU is found, else the CPU build | Contributing code — needed for `pytest`, `ruff`, `pyrefly`, `pip-audit`, and the test runner scripts under `scripts/test/` |
 | [5] Clear Stale Snapshots/Indexes | — | Repair tool for indexing issues |
 | [6] Verify Installation Status | — | Sanity check an existing install |
 
-Options [1]-[3] and [5]-[6] are unchanged from before; [4] is new and is the supported way to get
-a venv that can run this repo's own test suite and lint gate (see `tests/TESTING_GUIDE.md`).
+Option [4] is the supported way to get a venv that can run this repo's own test suite and lint
+gate (see `tests/TESTING_GUIDE.md`).
+
+The installer and the repair tool sync the venv through
+`scripts\batch\sync_dependencies.bat`. A plain `uv sync` or `uv run` installs the CUDA build,
+also in a CPU venv. To refresh a CPU venv by hand, run
+`scripts\batch\sync_dependencies.bat --cpu`.
+
+In a CPU venv, `scripts/test/run_tests.sh` accepts the CPU build of the locked torch version.
+If you push with the CGW scripts in `scripts/git`, their venv check does not: set
+`CGW_UV_SYNC_ARGS="--locked --all-extras --group dev --inexact --no-install-package torch"` in
+your `.cgw.conf`.
 
 #### uv Cache Location
 
@@ -164,7 +174,7 @@ scripts\powershell\hf_auth.ps1 -Token "hf_your_token_here" -ClearCache
 $env:HF_TOKEN = "hf_your_token_here"
 
 # Or use UV CLI login
-.venv\Scripts\uv.exe run huggingface-cli login
+.venv\Scripts\uv.exe run --no-sync huggingface-cli login
 ```
 
 #### Option 3: Standalone Verification
@@ -480,7 +490,8 @@ alongside it. If you only want `[lsp]` added to an existing `uv`-managed environ
 touching the others, name **every** extra you currently have installed alongside `lsp` — check
 `uv pip list` first if unsure. For the common `test` + `callgraph` + `otel` environment, that's
 `uv sync --extra callgraph --extra test --extra otel --extra lsp`; omitting any of those from the
-command prunes it just the same as a bare `uv sync` would.
+command prunes it just the same as a bare `uv sync` would. In a CPU venv, give the same flags to
+`.\scripts\batch\sync_dependencies.bat` in place of `uv sync`.
 
 To install with test dependencies:
 
@@ -537,8 +548,13 @@ pip install -e ".[test]"
 #### UV Method (Recommended)
 
 ```bash
-# uv resolves torch via the pinned pytorch-cu130 index automatically -- no extra flags needed
+# NVIDIA GPU: uv resolves torch via the pinned pytorch-cu130 index, no extra flags needed
 uv sync
+```
+
+```batch
+REM No NVIDIA GPU: a plain "uv sync" would download the CUDA build
+.\scripts\batch\sync_dependencies.bat --cpu
 ```
 
 > **Note**: This project declares `torch` directly. `torchvision` and `torchaudio` are not project dependencies and are not required by the codebase.
@@ -554,7 +570,7 @@ pip install "torch>=2.13.0,<2.14.0" --index-url https://download.pytorch.org/whl
 
 - **CUDA 13.0**: `https://download.pytorch.org/whl/cu130` (default; needs driver R580+, works on RTX 30/40/50-series)
 - **CUDA 12.6**: `https://download.pytorch.org/whl/cu126` (fallback for drivers R560-R579 that can't run `cu130` wheels)
-- **CPU only**: `https://download.pytorch.org/whl/cpu`
+- **CPU only**: `https://download.pytorch.org/whl/cpu` (used by installer option [2])
 
 > **Note**: See `docs/PYTORCH_COMPATIBILITY.md` for the full CUDA index configuration, the `<2.12.0` ceiling rationale, and troubleshooting steps.
 
@@ -882,8 +898,11 @@ These utilities are interactive and will show you what will be deleted before pr
 **Solution**:
 
 ```bash
-# Clean installation with UV
+# NVIDIA GPU: clean installation with UV
 .\scripts\batch\install_pytorch_cuda.bat
+
+# No NVIDIA GPU: reinstall the CPU build
+.\.venv\Scripts\uv.exe pip install --reinstall --no-deps "torch>=2.13.0,<2.14.0" --index-url https://download.pytorch.org/whl/cpu
 ```
 
 **Cause**: Corrupted PyTorch installation or architecture mismatch
@@ -897,6 +916,7 @@ These utilities are interactive and will show you what will be deleted before pr
 ```bash
 # Ensure PyTorch is within the pinned range (>=2.13.0,<2.14.0)
 uv pip install --upgrade "torch>=2.13.0,<2.14.0" --index-url https://download.pytorch.org/whl/cu130
+# No NVIDIA GPU: use https://download.pytorch.org/whl/cpu as the index URL
 ```
 
 **Cause**: Old PyTorch version incompatible with newer transformers
@@ -918,8 +938,8 @@ pip install "numpy<2.0"
 **Solution**:
 
 ```bash
-# Re-sync the project's supported dependencies
-uv sync
+# Re-sync the project's supported dependencies, keeping the installed PyTorch build
+.\scripts\batch\sync_dependencies.bat
 ```
 
 **Root Cause**: The project requires Transformers 5.14.1 or newer (below 6), which includes the `gemma3_text` architecture used by EmbeddingGemma. The old Transformers 4.x preview command is no longer part of the supported installation path.
@@ -1267,9 +1287,10 @@ Startup (server starts):              0 MB VRAM (lazy loading)
 ```bash
 # Update the system
 git pull
-uv sync
+# Syncs to uv.lock and keeps the installed PyTorch build (CPU or CUDA)
+.\scripts\batch\sync_dependencies.bat
 
-# Update PyTorch if needed
+# NVIDIA GPU only: reinstall the CUDA build if needed
 .\scripts\batch\install_pytorch_cuda.bat
 ```
 
@@ -1316,8 +1337,9 @@ For issues not covered in this guide:
 ### Essential Commands
 
 ```bash
-# Install with UV (recommended)
+# Install with UV (recommended), on a PC with an NVIDIA GPU
 .\scripts\batch\install_pytorch_cuda.bat
+# On a PC with no NVIDIA GPU: run install-windows.cmd and choose option 2
 
 # Test installation
 verify-installation.cmd

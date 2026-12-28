@@ -158,7 +158,13 @@ evaluation = ["*.json", "*.md"]
 # Security: Minimum versions for CVE fixes
 # Direct dependencies: Updated in dependencies list above
 # Transitive dependencies: Installed automatically, documented here for tracking
-# Last audit: 2026-09-30 (`/deps-audit` — 185 packages. CVE set unchanged: same 4 packages / 6 CVEs
+# Last audit: 2026-12-28 (`/deps-audit` — 185 packages, pip check clean. One open finding: sqlitedict
+#             CVE-2024-35515 (no upstream fix, JSON mitigation intact). The torch and setuptools
+#             deferrals are closed. Updated in uv.lock only: ruff, coverage, hypothesis,
+#             pytest-xdist, cosmic-ray, pipdeptree, virtualenv, mcp 2.4.1, starlette 1.11.2,
+#             uvicorn 0.58.0, python-multipart 0.0.37, urllib3 2.8.1. No search or model package
+#             moved. Note: transformers 5.25.0 (PR #119) has no retrieval A/B on record.)
+# Previous audit: 2026-09-30 (`/deps-audit` — 185 packages. CVE set unchanged: same 4 packages / 6 CVEs
 #             (torch, setuptools, sqlitedict, nltk). Deferred in audit_reports/deferred-cves-2026-09-30.md.
 #             Reopening conditions re-verified live: setuptools blocked by torch<82 constraint; torch
 #             pinned to cu128 wheel index; nltk 3.10.3 has no upstream fix; sqlitedict 2.1.0 has no

@@ -132,7 +132,7 @@ except Exception as e:
     Write-Host ""
 
     Write-Host "Option 2: Use interactive login (may have issues)" -ForegroundColor Cyan
-    Write-Host "  .\.venv\Scripts\uv.exe run hf auth login" -ForegroundColor Gray
+    Write-Host "  .\.venv\Scripts\uv.exe run --no-sync hf auth login" -ForegroundColor Gray
     Write-Host ""
 
     Write-Host "Option 3: Manual environment variable" -ForegroundColor Cyan

@@ -63,6 +63,19 @@ torch = [
 
 ### Installation Examples
 
+**No NVIDIA GPU (CPU build):**
+
+```batch
+# Installer option 2 does this. It syncs everything except torch, then installs
+# the CPU wheel of the locked version from the PyTorch CPU index.
+scripts\batch\sync_dependencies.bat --cpu
+
+# Result: PyTorch 2.13.0+cpu
+```
+
+A plain `uv sync` or `uv run` puts the `cu130` build back, because `[tool.uv.sources]` pins it.
+Run the script with no flag to sync and keep the build that is installed.
+
 **Default (driver R580 or newer):**
 
 ```batch
