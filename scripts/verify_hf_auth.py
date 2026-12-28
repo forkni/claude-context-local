@@ -91,7 +91,7 @@ def print_help():
         "• Manual authentication: scripts\\powershell\\hf_auth.ps1 -Token 'your_token'"
     )
     print("• Environment variable: set HF_TOKEN=hf_your_token_here")
-    print("• CLI login: .venv\\Scripts\\uv.exe run huggingface-cli login")
+    print("• CLI login: .venv\\Scripts\\uv.exe run --no-sync huggingface-cli login")
 
 
 def main():

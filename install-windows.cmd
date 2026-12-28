@@ -56,7 +56,7 @@ if "!CUDA_AVAILABLE!"=="1" (
         echo Driver Capability: Up to CUDA !CUDA_DRIVER_VERSION!
     )
     echo GPU: !GPU_NAME!
-    echo Recommended: PyTorch CUDA !CUDA_VERSION! build ^(compatible with system CUDA !CUDA_INSTALLED_VERSION!^)
+    echo Recommended: PyTorch CUDA 13.0 build ^(bundles the CUDA runtime; driver R580 or newer^)
 ) else (
     if not "!GPU_NAME!"=="" (
         echo CUDA Status: GPU detected but no CUDA toolkit installed
@@ -170,9 +170,7 @@ REM Functions
 
 :detect_cuda
 set "CUDA_AVAILABLE=0"
-set "CUDA_VERSION="
 set "GPU_NAME="
-set "PYTORCH_INDEX="
 set "CUDA_INSTALLED_VERSION="
 set "CUDA_DRIVER_VERSION="
 
@@ -185,6 +183,13 @@ if %ERRORLEVEL% neq 0 (
     goto :eof
 )
 
+REM Leftover driver tools can stay on PATH with no usable GPU, so ask for the GPU list.
+nvidia-smi -L 2>nul | findstr /b /c:"GPU " >nul
+if %ERRORLEVEL% neq 0 (
+    echo [INFO] nvidia-smi lists no GPU. No NVIDIA GPU detected.
+    goto :eof
+)
+
 REM Primary method: Check for installed CUDA via nvcc
 echo [INFO] Checking for installed CUDA toolkit...
 call :detect_nvcc_version
@@ -193,7 +198,8 @@ REM Also get driver CUDA capability for reference
 call :get_driver_cuda_version
 
 REM Get GPU name - try multiple methods for compatibility
-for /f "skip=1 tokens=*" %%i in ('nvidia-smi --query-gpu=gpu_name --format=csv,noheader 2^>nul') do (
+REM Inside for /f, cmd turns an unescaped "=" or "," into a space, so both need "^".
+for /f "tokens=*" %%i in ('nvidia-smi --query-gpu^=gpu_name --format^=csv^,noheader 2^>nul') do (
     set GPU_NAME=%%i
     goto process_cuda_version
 )
@@ -219,46 +225,11 @@ if not "!CUDA_INSTALLED_VERSION!"=="" (
     goto :eof
 )
 
-REM Parse major version (e.g., "12.1" -> "12")
-for /f "tokens=1 delims=." %%i in ("!CUDA_FULL!") do set CUDA_MAJOR=%%i
-for /f "tokens=2 delims=." %%i in ("!CUDA_FULL!") do set CUDA_MINOR=%%i
-
-echo [OK] CUDA !CUDA_FULL! detected with !GPU_NAME!
-
-REM Map CUDA version to PyTorch index (PyTorch 2.13 / cu130)
-set "CUDA_NEW=0"
-if "!CUDA_MAJOR!"=="12" set "CUDA_NEW=1"
-if "!CUDA_MAJOR!"=="13" set "CUDA_NEW=1"
-if "!CUDA_NEW!"=="1" (
-    REM PyTorch 2.12+ is published for cu130, not cu128. The wheel bundles the CUDA runtime;
-    REM the NVIDIA driver must support CUDA 13.0 (R580 or newer).
-    echo [INFO] CUDA !CUDA_MAJOR!.!CUDA_MINOR! detected. Using PyTorch CUDA 13.0 build ^(cu130^)
-    echo [INFO] Requires an NVIDIA driver that supports CUDA 13.0 ^(R580 or newer^)
-    set CUDA_VERSION=13.0
-    set PYTORCH_INDEX=https://download.pytorch.org/whl/cu130
-    set CUDA_AVAILABLE=1
-) else if "!CUDA_MAJOR!"=="11" (
-    if "!CUDA_MINOR!"=="8" (
-        set CUDA_VERSION=11.8
-        set PYTORCH_INDEX=https://download.pytorch.org/whl/cu118
-        set CUDA_AVAILABLE=1
-    ) else if "!CUDA_MINOR!"=="7" (
-        echo [WARNING] CUDA 11.7 detected. PyTorch 2.8.0 recommends 11.8+
-        echo [INFO] Using CUDA 11.8 build for compatibility
-        set CUDA_VERSION=11.8
-        set PYTORCH_INDEX=https://download.pytorch.org/whl/cu118
-        set CUDA_AVAILABLE=1
-    ) else (
-        echo [WARNING] CUDA 11.!CUDA_MINOR! detected. Limited PyTorch support.
-        echo [INFO] Using CUDA 11.8 build for compatibility
-        set CUDA_VERSION=11.8
-        set PYTORCH_INDEX=https://download.pytorch.org/whl/cu118
-        set CUDA_AVAILABLE=1
-    )
-) else (
-    echo [WARNING] CUDA !CUDA_MAJOR!.!CUDA_MINOR! is not directly supported by PyTorch
-    echo [INFO] The PyTorch wheel bundles its own CUDA runtime, so Auto-Install still uses the GPU
-)
+REM The installed toolkit version does not choose the wheel: uv.lock pins the cu130 build,
+REM which bundles its own CUDA runtime.
+echo [OK] CUDA !CUDA_FULL! toolkit detected with !GPU_NAME!
+echo [INFO] The PyTorch CUDA 13.0 build requires an NVIDIA driver R580 or newer
+set CUDA_AVAILABLE=1
 goto :eof
 
 :detect_nvcc_version
@@ -512,7 +483,12 @@ if not exist ".venv\Lib\site-packages\torch-*+cpu.dist-info" (
     echo   - Hybrid Search ^(BM25 + Semantic^): [OK]
     echo   - MCP Integration: [OK]
     if not "!GPU_NAME!"=="" (
-        echo   - GPU Acceleration: [OK] !GPU_NAME!
+        ".venv\Scripts\python.exe" -c "import sys, torch; sys.exit(0 if torch.cuda.is_available() else 1)" >nul 2>&1
+        if !ERRORLEVEL! equ 0 (
+            echo   - GPU Acceleration: [OK] !GPU_NAME!
+        ) else (
+            echo   - GPU Acceleration: [WARNING] PyTorch cannot use the GPU. Update the NVIDIA driver to R580 or newer.
+        )
     ) else (
         echo   - Note: no NVIDIA GPU detected, so PyTorch runs on the CPU
     )

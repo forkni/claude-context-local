@@ -169,7 +169,7 @@ scripts\powershell\hf_auth.ps1 -Token "hf_your_token_here" -ClearCache
 $env:HF_TOKEN = "hf_your_token_here"
 
 # Or use UV CLI login
-.venv\Scripts\uv.exe run huggingface-cli login
+.venv\Scripts\uv.exe run --no-sync huggingface-cli login
 ```
 
 #### Option 3: Standalone Verification
