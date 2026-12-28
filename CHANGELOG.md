@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the CUDA choice, so a later repair does not pick an older CPU choice. Its manual fallback is
   removed: it asked a `cu118` index for a torch version that the index does not have.
 
+- **The LSP step finds calls into other packages of the project** — basedpyright got no workspace
+  folder, so it could not resolve an import from the project root (`from search.x import y` in
+  `mcp_server/`), and such calls had no LSP edge. `find_connections` showed no callers for a method that
+  only another package calls. On this repo the LSP step now gives 4,075 edges, up from 2,584 (cross-file:
+  1,849, up from 358), loses none, and takes 38 s, up from 36 s. **Needs a full reindex** to reach an
+  existing index.
+
 ### Performance
 
 - **The server uses 6 GB less commit memory after the first search** — numpy, scipy and faiss

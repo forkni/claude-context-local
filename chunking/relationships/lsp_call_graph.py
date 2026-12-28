@@ -763,12 +763,16 @@ class LSPResolver:
     ) -> list[ResolvedEdge]:
         """Drive the LSP session: initialize → didOpen + callHierarchy → results."""
 
-        # 1. initialize
+        # 1. initialize. basedpyright takes its import root from workspaceFolders,
+        # not from rootUri: without it, an import of another project package does
+        # not resolve, and calls into that package get no edge.
+        root_uri = _path_to_uri(project_root)
         init_response = client.request(
             "initialize",
             {
                 "processId": os.getpid(),
-                "rootUri": _path_to_uri(project_root),
+                "rootUri": root_uri,
+                "workspaceFolders": [{"uri": root_uri, "name": project_root.name}],
                 "capabilities": {
                     "textDocument": {"callHierarchy": {"dynamicRegistration": False}}
                 },

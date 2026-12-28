@@ -27,7 +27,11 @@ from pathlib import Path
 
 import pytest
 
-from chunking.relationships.lsp_call_graph import LSPResolver, _LspClient
+from chunking.relationships.lsp_call_graph import (
+    LSPResolver,
+    _LspClient,
+    lsp_available,
+)
 
 
 _LOG = logging.getLogger("test_lsp_subprocess")
@@ -295,3 +299,33 @@ class TestLSPResolverEndToEnd:
 
         assert edges == []
         assert elapsed < 2.0 + 4.0, f"resolve() took {elapsed:.1f}s — not bounded"
+
+
+# ---------------------------------------------------------------------------
+# The real basedpyright-langserver (skipped without the [lsp] extra)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(not lsp_available(), reason="needs the [lsp] extra")
+def test_call_to_a_function_in_another_package_gives_an_edge(tmp_path: Path) -> None:
+    """The import resolves from the project root, not from the caller's folder."""
+    (tmp_path / "app").mkdir()
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "helpers.py").write_text(
+        "def shared_helper():\n    return 1\n", encoding="utf-8"
+    )
+    (tmp_path / "app" / "main.py").write_text(
+        "from lib.helpers import shared_helper\n\n\n"
+        "def run():\n    return shared_helper()\n",
+        encoding="utf-8",
+    )
+    caller = "app/main.py:4-5:function:run"
+    callee = "lib/helpers.py:1-2:function:shared_helper"
+
+    edges = LSPResolver().resolve(
+        tmp_path,
+        {"app/main.py": [(4, 5, caller)], "lib/helpers.py": [(1, 2, callee)]},
+        _LOG,
+    )
+
+    assert [(e.caller_id, e.callee_id) for e in edges] == [(caller, callee)]
