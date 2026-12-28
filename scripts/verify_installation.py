@@ -507,7 +507,9 @@ except Exception as e:
 try:
     from sentence_transformers import SentenceTransformer
     import torch
+    from embeddings.model_loader import guard_stream_capture_query
 
+    guard_stream_capture_query()
     print('Loading EmbeddingGemma model...')
     model = SentenceTransformer('google/embeddinggemma-300m')
     print(f'Model loaded on device: {model.device}')

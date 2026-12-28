@@ -536,6 +536,10 @@ class NeuralReranker(BaseReranker):
                     self._logger.info(f"Loading reranker model: {self.model_name}")
                     from sentence_transformers import CrossEncoder
 
+                    from embeddings.model_loader import guard_stream_capture_query
+
+                    guard_stream_capture_query()
+
                     with get_activity().model_load(self.model_name):
                         self._model = CrossEncoder(
                             self.model_name,
@@ -798,6 +802,10 @@ class GenerativeReranker(BaseReranker):
                 VramBudget.reapply_cap(self._logger)
             self._logger.info(f"Loading generative reranker: {self.model_name}")
             from transformers import AutoModelForCausalLM, AutoTokenizer
+
+            from embeddings.model_loader import guard_stream_capture_query
+
+            guard_stream_capture_query()
 
             # bfloat16 is Qwen3's native training dtype; fp16 can overflow at 4B.
             # Resolved once and reused by rerank()'s autocast call (see __init__).
@@ -1253,6 +1261,9 @@ class JinaRerankerV3(BaseReranker):
         from huggingface_hub import try_to_load_from_cache
         from transformers import AutoConfig, AutoModel
 
+        from embeddings.model_loader import guard_stream_capture_query
+
+        guard_stream_capture_query()
         self._logger.info(f"Loading Jina reranker: {self.model_name}")
 
         # Pinned for v3 (REVISIONS), None (Hub "main") for any other model

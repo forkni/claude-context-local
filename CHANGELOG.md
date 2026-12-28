@@ -138,6 +138,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Embedding no longer ends the process on a Windows PC with no NVIDIA driver** — with the cu130
+  torch wheel, which every Windows install gets, the first forward pass asked torch whether a CUDA
+  stream was capturing, and that native call raised an access violation. When
+  `torch.cuda.is_available()` is false, `ModelLoader.load`, the three reranker loaders and the two
+  verification scripts now answer the query with `False`. A host with a GPU is not affected.
 - **Deadlock when the garbage collector freed an index manager** (`search/indexer.py`, ADR-0025
   amendment 2026-12-24) — `CodeIndexManager.__del__` waited for a database writer thread that could
   be waiting for the thread running the destructor. It caused CI jobs that hung until the 20-minute

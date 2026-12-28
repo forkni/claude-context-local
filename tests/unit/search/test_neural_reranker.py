@@ -288,6 +288,42 @@ class TestNeuralReranker:
 
 
 # ---------------------------------------------------------------------------
+# Capture-query guard — every reranker loader calls it before it loads
+# ---------------------------------------------------------------------------
+
+
+class _GuardCalledError(Exception):
+    """Raised by the patched guard, so that the loader stops at the call."""
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        lambda: NeuralReranker(device="cpu").model,
+        lambda: GenerativeReranker(device="cpu")._ensure_loaded(),
+        lambda: JinaRerankerV3(device="cpu").model,
+    ],
+    ids=["cross-encoder", "generative", "jina"],
+)
+def test_loader_guards_stream_capture_query(load):
+    with (
+        # Stubbed so that a loader without the guard downloads nothing.
+        patch("sentence_transformers.CrossEncoder"),
+        patch("transformers.AutoModelForCausalLM"),
+        patch("transformers.AutoTokenizer"),
+        patch("transformers.AutoConfig"),
+        patch("transformers.AutoModel"),
+        patch("huggingface_hub.try_to_load_from_cache", return_value=None),
+        patch(
+            "embeddings.model_loader.guard_stream_capture_query",
+            side_effect=_GuardCalledError,
+        ),
+        pytest.raises(_GuardCalledError),
+    ):
+        load()
+
+
+# ---------------------------------------------------------------------------
 # T4 ownership gate — BaseReranker owns lifecycle, no per-class copies
 # ---------------------------------------------------------------------------
 
