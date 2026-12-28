@@ -348,6 +348,25 @@ async def test_resolve_tier1_suffix_dot():
 
 
 @pytest.mark.asyncio
+async def test_resolve_tier2_finds_a_name_below_the_first_hits():
+    """find_path looks as deep as find_connections, so both find the symbol."""
+    from mcp_server.tools.search_handlers import _resolve_symbol_to_chunk_id
+
+    ids = [f"file.py:{i}-{i}:function:other{i}" for i in range(1, 21)]
+    ids.append("file.py:90-99:function:my_func")
+    mock_gs = Mock()
+    mock_gs.get_nodes_by_name.return_value = []
+    mock_gs.graph.nodes.return_value = []
+    mock_searcher = Mock()
+    mock_searcher.graph_storage = mock_gs
+    mock_searcher.search.side_effect = lambda _q, k: [Mock(chunk_id=c) for c in ids[:k]]
+
+    chunk_id, _ = await _resolve_symbol_to_chunk_id("my_func", mock_searcher)
+
+    assert chunk_id == ids[-1]
+
+
+@pytest.mark.asyncio
 async def test_resolve_tier2_semantic_name_match_preferred():
     """Tier-2: semantic result whose name matches the symbol is preferred over first."""
     from mcp_server.tools.search_handlers import _resolve_symbol_to_chunk_id

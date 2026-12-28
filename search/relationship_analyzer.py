@@ -60,6 +60,8 @@ def _chunk_id_path_for_hint(chunk_id: str) -> str:
 # Name matching, shared by find_connections and find_path
 # ---------------------------------------------------------------------------
 
+#: Search hits checked for the name when the graph does not have it.
+NAME_SEARCH_DEPTH = 30
 #: Most chunk_ids a not-found reply or an ``other_matches`` list offers.
 MAX_SYMBOL_CANDIDATES = 5
 #: Most of those that are the owner itself (``Type`` for ``Type.method``), so a
@@ -963,7 +965,9 @@ class RelationshipAnalyzer:
         # Tier 2: semantic search fallback
         filters = {"exclude_dirs": exclude_dirs} if exclude_dirs else None
         try:
-            results = self.searcher.search(symbol_name, k=30, filters=filters)
+            results = self.searcher.search(
+                symbol_name, k=NAME_SEARCH_DEPTH, filters=filters
+            )
         except Exception as exc:  # noqa: BLE001 - resilience: Tier 2 semantic search fallback, resolution returns None
             logger.debug(f"Tier 2 semantic search failed for '{symbol_name}': {exc}")
             return None

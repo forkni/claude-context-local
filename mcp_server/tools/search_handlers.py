@@ -30,6 +30,7 @@ from search.graph_integration import prefer_real_language_nodes
 from search.graph_view import GraphView
 from search.metadata import MetadataStore
 from search.relationship_analyzer import (
+    NAME_SEARCH_DEPTH,
     RelationshipAnalyzer,
     filter_ambiguous_edges,
     name_forms,
@@ -141,7 +142,7 @@ async def _resolve_symbol_to_chunk_id(
                 return matches[0], _graph_lookup_info(symbol_name, matches[0], view)
 
         # Tier 2 — semantic search, only hits with that name
-        results = await asyncio.to_thread(searcher.search, name, k=5)
+        results = await asyncio.to_thread(searcher.search, name, k=NAME_SEARCH_DEPTH)
         candidates = [r for r in results if name_matches(r.chunk_id, name)]
         if path_hint and candidates:
             hint = normalize_path_lower(path_hint)

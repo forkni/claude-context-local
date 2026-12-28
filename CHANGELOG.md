@@ -29,7 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `search_code("find code similar to X")` used the nearest search hit for `X`. It now uses `X` itself, or
     runs a normal search when no symbol has that name.
   - `find_path` ended on a placeholder when the target name also had a definition. It now ends on the
-    definition, and marks `target_resolved` as `unresolved` when only a call by name leads there.
+    definition, and marks `target_resolved` as `unresolved` when only a call by name leads there. For a name that the
+    graph does not have, it now checks 30 search hits, as `find_connections` does (was 5).
 
 - **"CPU-only" install now installs the PyTorch CPU build** (#127) — `install-windows.cmd`
   option 2 ran the same `uv sync` as CUDA mode, so a PC with no NVIDIA GPU downloaded the 1.9 GB
