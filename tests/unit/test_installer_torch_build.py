@@ -40,8 +40,13 @@ def _label_body(script: Path, label: str) -> str:
     return match.group(1)
 
 
-def _run_helper(tmp_path: Path, *args: str, installed: str = "", fail: str = ""):
-    """Run a copy of the helper in a fake project; return (exit code, uv calls)."""
+def _run_helper(
+    tmp_path: Path, *args: str, installed: str = "", fail: str = "", gpu: bool = True
+):
+    """Run a copy of the helper in a fake project; return (exit code, uv calls).
+
+    A stub ``nvidia-smi`` stands in for the machine's GPU: ``gpu`` says if it lists one.
+    """
     batch_dir = tmp_path / "scripts" / "batch"
     batch_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy(HELPER, batch_dir / HELPER.name)
@@ -50,10 +55,15 @@ def _run_helper(tmp_path: Path, *args: str, installed: str = "", fail: str = "")
         (site / f"torch-{installed}.dist-info").mkdir(parents=True, exist_ok=True)
     stub = tmp_path / "uv_stub.cmd"
     stub.write_bytes(UV_STUB.encode("ascii"))
+    listing = "echo GPU 0: Stub GPU" if gpu else "exit /b 6"
+    (tmp_path / "nvidia-smi.cmd").write_bytes(
+        f"@echo off\r\n{listing}\r\n".encode("ascii")
+    )
+    search_path = os.pathsep.join([str(tmp_path), os.environ["PATH"]])
 
     result = subprocess.run(
         ["cmd", "/c", str(batch_dir / HELPER.name), *args],
-        env={**os.environ, "UV_BIN": str(stub), "STUB_FAIL": fail},
+        env={**os.environ, "PATH": search_path, "UV_BIN": str(stub), "STUB_FAIL": fail},
         capture_output=True,
         text=True,
         timeout=60,
@@ -123,14 +133,19 @@ def test_cuda_build_is_a_plain_sync_even_over_a_cpu_venv(tmp_path):
 
 @windows_only
 @pytest.mark.parametrize(
-    ("installed", "uses_cpu_wheel"),
-    [("2.13.0+cpu", True), ("2.13.0+cu130", False), ("", False)],
-    ids=["cpu-venv", "cuda-venv", "no-torch"],
+    ("installed", "gpu", "uses_cpu_wheel"),
+    [
+        ("2.13.0+cpu", True, True),
+        ("2.13.0+cu130", False, False),
+        ("", True, False),
+        ("", False, True),
+    ],
+    ids=["cpu-venv", "cuda-venv", "new-venv-gpu", "new-venv-no-gpu"],
 )
 def test_without_a_build_flag_the_installed_build_is_kept(
-    tmp_path, installed, uses_cpu_wheel
+    tmp_path, installed, gpu, uses_cpu_wheel
 ):
-    code, calls = _run_helper(tmp_path, installed=installed)
+    code, calls = _run_helper(tmp_path, installed=installed, gpu=gpu)
 
     assert code == 0
     assert any("whl/cpu" in call for call in calls) is uses_cpu_wheel

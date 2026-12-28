@@ -95,7 +95,7 @@ verify-installation.cmd
 | [1] Auto-Install | Runtime deps only; CUDA build if an NVIDIA GPU is found, else CPU build | First-time setup, end users |
 | [2] CPU-Only Installation | Runtime deps only, PyTorch CPU build | No NVIDIA GPU |
 | [3] Update/Repair Existing Installation | Runtime deps only; keeps the installed PyTorch build | Refresh an existing venv |
-| [4] Developer Install/Repair | Runtime **plus all extras** (`test`, `dev`, `callgraph`, `otel`, `gpu`, `lsp`); keeps the installed PyTorch build, CUDA build in a new venv | Contributing code — needed for `pytest`, `ruff`, `pyrefly`, `pip-audit`, and the test runner scripts under `scripts/test/` |
+| [4] Developer Install/Repair | Runtime **plus all extras** (`test`, `dev`, `callgraph`, `otel`, `gpu`, `lsp`); keeps the installed PyTorch build; a new venv gets the CUDA build if an NVIDIA GPU is found, else the CPU build | Contributing code — needed for `pytest`, `ruff`, `pyrefly`, `pip-audit`, and the test runner scripts under `scripts/test/` |
 | [5] Clear Stale Snapshots/Indexes | — | Repair tool for indexing issues |
 | [6] Verify Installation Status | — | Sanity check an existing install |
 
