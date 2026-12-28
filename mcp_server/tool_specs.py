@@ -795,7 +795,8 @@ uses_type, contains, docked_to, shares_tag, clones, ... — appears solely in it
 - direct_callees: list of chunks this symbol calls (outbound), same fields
 - caller_confidence / callee_confidence: breakdown (exact/recovered/ambiguous counts)
   (always pre-filter totals — unaffected by hide_ambiguous, so a hidden-edge
-  count remains visible)
+  count remains visible), plus unresolved when not 0: calls that hold only a name
+  several symbols share; they are counted, not listed
 - indirect_callers: multi-hop callers up to max_depth. A call that names only a
   bare symbol (`new`, `push`, `get`) counts for a definition only when no other
   definition shares that name, so callers of every same-named function are not
@@ -879,7 +880,9 @@ WHEN TO USE:
 RETURNS:
 - Path as sequence of nodes with metadata
 - Edge types traversed (calls, inherits, imports, etc.)
-- Path length (number of hops)""",
+- Path length (number of hops)
+- via_symbol_name / target_resolved.unresolved: the path ends on a call the index
+  could not bind, so it can mean another symbol with that name""",
         input_schema={
             "type": "object",
             "properties": {

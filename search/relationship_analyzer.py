@@ -68,6 +68,12 @@ _MAX_OWNER_CANDIDATES = 2
 _OWNER_DEFINITION_KINDS = frozenset({"class", "struct", "trait", "interface", "enum"})
 #: Whole-file and leftover chunks: they define no symbol a caller could mean.
 _NAMELESS_KINDS = frozenset({"module", "module_preamble", "merged"})
+#: Chunks that carry the name of a symbol defined in another chunk.
+_NOT_A_DEFINITION_KINDS = _NAMELESS_KINDS | {"impl", "include"}
+
+
+class _SharedNameError(Exception):
+    """Several symbols have the name a call edge holds: none of them is the answer."""
 
 
 def name_matches(chunk_id: str, symbol_name: str) -> bool:
@@ -228,7 +234,7 @@ class RelationshipAnalyzer:
         # are surfaced in their typed `relationships` sections (Step 5), never as
         # callers. The outbound side (Step 5b) applies the same rule.
         stale_count = 0
-        exact_d = recovered_d = ambiguous_d = 0
+        exact_d = recovered_d = ambiguous_d = unresolved_d = 0
         direct_callers: list[dict[str, Any]] = []
         indirect_callers: list[dict[str, Any]] = []
 
@@ -243,10 +249,15 @@ class RelationshipAnalyzer:
             direct_raw = [e for e in inbound_calls if e.depth == 1]
             indirect_raw = [e for e in inbound_calls if e.depth > 1]
 
-            enriched_direct, stale_d, exact_d, recovered_d, ambiguous_d = (
-                self._enrich_callers(direct_raw, exclude_dirs)
-            )
-            enriched_indirect, stale_i, _ex_i, _rec_i, _amb_i = self._enrich_callers(
+            (
+                enriched_direct,
+                stale_d,
+                exact_d,
+                recovered_d,
+                ambiguous_d,
+                unresolved_d,
+            ) = self._enrich_callers(direct_raw, exclude_dirs)
+            enriched_indirect, stale_i, *_ = self._enrich_callers(
                 indirect_raw, exclude_dirs, budget
             )
             direct_callers = self._dedup_and_sort_edges(enriched_direct)
@@ -261,7 +272,7 @@ class RelationshipAnalyzer:
         # calls-only caller traversal above.
         graph_relationships: dict[str, list[dict[str, Any]]] = {}
         direct_callees: list[dict[str, Any]] = []
-        exact_ce = recovered_ce = ambiguous_ce = 0
+        exact_ce = recovered_ce = ambiguous_ce = unresolved_ce = 0
         if self.graph_engine:
             outbound = self.graph_engine.get_relationships(
                 target_id, direction="outbound", max_depth=1
@@ -276,9 +287,14 @@ class RelationshipAnalyzer:
             # Step 5b: outbound `calls` edges → direct callees (bidirectional).
             # _build_graph_relationships explicitly skips calls edges; pull them here.
             calls_outbound = [e for e in outbound if e.relationship_type == "calls"]
-            enriched_callees, _stale_ce, exact_ce, recovered_ce, ambiguous_ce = (
-                self._enrich_callees(calls_outbound, exclude_dirs)
-            )
+            (
+                enriched_callees,
+                _stale_ce,
+                exact_ce,
+                recovered_ce,
+                ambiguous_ce,
+                unresolved_ce,
+            ) = self._enrich_callees(calls_outbound, exclude_dirs)
             direct_callees = self._dedup_and_sort_edges(enriched_callees)
 
         # Step 5.5: filter to requested relationship types
@@ -302,9 +318,18 @@ class RelationshipAnalyzer:
         total_impacted = len(direct_callers) + len(indirect_callers) + len(similar_code)
 
         # A bare name can fit many symbols: say which others it could have meant.
+        # So can a chunk_id that is gone, when its name was found in another file.
         others: list[str] = []
-        if symbol_name and not chunk_id:
-            others = self._other_matches(symbol_name, target_id, exclude_dirs)
+        asked_name = symbol_name
+        if chunk_id:
+            hint = derive_symbol_hint(chunk_id)
+            asked_name = None
+            if hint is not None and normalize_path_lower(
+                _chunk_id_path_for_hint(target_id)
+            ) != normalize_path_lower(hint[0]):
+                asked_name = symbol_name or hint[1]
+        if asked_name:
+            others = self._other_matches(asked_name, target_id, exclude_dirs)
 
         return ImpactReport(
             symbol=symbol_info,
@@ -320,10 +345,12 @@ class RelationshipAnalyzer:
             direct_callers_exact=exact_d if self.graph_engine else 0,
             direct_callers_recovered=recovered_d if self.graph_engine else 0,
             direct_callers_ambiguous=ambiguous_d if self.graph_engine else 0,
+            direct_callers_unresolved=unresolved_d,
             direct_callees=direct_callees,
             direct_callees_exact=exact_ce if self.graph_engine else 0,
             direct_callees_recovered=recovered_ce if self.graph_engine else 0,
             direct_callees_ambiguous=ambiguous_ce if self.graph_engine else 0,
+            direct_callees_unresolved=unresolved_ce,
             truncated=budget is not None and budget.exhausted,
             depth_reached=(
                 budget.depth_reached
@@ -604,7 +631,7 @@ class RelationshipAnalyzer:
         entries: list[RelationshipEntry],
         exclude_dirs: list[str] | None,
         budget: TraversalBudget | None = None,
-    ) -> tuple[list[dict[str, Any]], int, int, int, int]:
+    ) -> tuple[list[dict[str, Any]], int, int, int, int, int]:
         """Convert inbound `calls` RelationshipEntry objects to caller dicts.
 
         With a *budget*, enrichment stops at the first entry after it expired
@@ -619,13 +646,15 @@ class RelationshipAnalyzer:
           - ``"ambiguous"`` — stored as ambiguous at indexing time (Phase 2 edges)
 
         Returns:
-            (callers, stale_count, exact_count, recovered_count, ambiguous_count)
+            (callers, stale_count, exact_count, recovered_count, ambiguous_count,
+            unresolved_count); unresolved entries are also in stale_count
         """
         callers: list[dict[str, Any]] = []
         stale = 0
         exact_count = 0
         recovered_count = 0
         ambiguous_count = 0
+        unresolved = 0
 
         for entry in entries:
             if budget is not None and budget.expired():
@@ -660,16 +689,8 @@ class RelationshipAnalyzer:
                 # Exact lookup missed — likely line-range drift after incremental
                 # reindex, split_block fragmentation, or graph/metadata divergence.
                 # Derive the symbol name and retry via Tier 1→2 resolution cascade.
-                symbol = caller_id.split(":")[-1] if ":" in caller_id else caller_id
-                # Skip builtins/common-method names before recovery — matches the
-                # index-time policy (graph_integration._resolve_call_target) so we
-                # don't Tier-2-guess a target for a name that's never a real caller.
-                if hasattr(builtins, symbol) or symbol in _COMMON_METHODS:
-                    recovered = None
-                else:
-                    recovered = self._resolve_by_symbol(
-                        symbol, exclude_dirs, strict_name_match=True
-                    )
+                recovered, shared = self._recover_edge_end(caller_id, exclude_dirs)
+                unresolved += shared
                 if recovered is not None:
                     result2, cid2 = recovered
                     d = self._result_to_dict(result2, cid2)
@@ -692,13 +713,20 @@ class RelationshipAnalyzer:
             logger.info(
                 f"[ENRICH_CALLERS] {stale} of {len(entries)} chunk_ids unresolvable"
             )
-        return callers, stale, exact_count, recovered_count, ambiguous_count
+        return (
+            callers,
+            stale,
+            exact_count,
+            recovered_count,
+            ambiguous_count,
+            unresolved,
+        )
 
     def _enrich_callees(
         self,
         entries: list[RelationshipEntry],
         exclude_dirs: list[str] | None,
-    ) -> tuple[list[dict[str, Any]], int, int, int, int]:
+    ) -> tuple[list[dict[str, Any]], int, int, int, int, int]:
         """Convert outbound ``calls`` RelationshipEntry objects to enriched callee dicts.
 
         Mirrors :meth:`_enrich_callers` for the outbound direction.  For each entry the
@@ -717,13 +745,15 @@ class RelationshipAnalyzer:
         edge's provenance data (populated when the edge was injected by a named resolver).
 
         Returns:
-            (callees, stale_count, exact_count, recovered_count, ambiguous_count)
+            (callees, stale_count, exact_count, recovered_count, ambiguous_count,
+            unresolved_count); unresolved entries are also in stale_count
         """
         callees: list[dict[str, Any]] = []
         stale = 0
         exact_count = 0
         recovered_count = 0
         ambiguous_count = 0
+        unresolved = 0
 
         for entry in entries:
             callee_id = entry.chunk_id
@@ -753,17 +783,8 @@ class RelationshipAnalyzer:
             else:
                 # Callee may be stored as a symbol name (in-house AST edges) or a
                 # stale/drifted chunk_id.  Derive the symbol and retry via the cascade.
-                symbol = callee_id.split(":")[-1] if ":" in callee_id else callee_id
-                # Skip builtins/common-method names before recovery — matches the
-                # index-time policy (graph_integration._resolve_call_target) so an
-                # unresolved bare call like len()/append() stays phantom instead of
-                # Tier-2-guessing an unrelated project function.
-                if hasattr(builtins, symbol) or symbol in _COMMON_METHODS:
-                    recovered = None
-                else:
-                    recovered = self._resolve_by_symbol(
-                        symbol, exclude_dirs, strict_name_match=True
-                    )
+                recovered, shared = self._recover_edge_end(callee_id, exclude_dirs)
+                unresolved += shared
                 if recovered is not None:
                     result2, cid2 = recovered
                     d = self._result_to_dict(result2, cid2)
@@ -786,7 +807,76 @@ class RelationshipAnalyzer:
             logger.info(
                 f"[ENRICH_CALLEES] {stale} of {len(entries)} chunk_ids unresolvable"
             )
-        return callees, stale, exact_count, recovered_count, ambiguous_count
+        return (
+            callees,
+            stale,
+            exact_count,
+            recovered_count,
+            ambiguous_count,
+            unresolved,
+        )
+
+    def _recover_edge_end(
+        self, node_id: str, exclude_dirs: list[str] | None
+    ) -> tuple[tuple[Any, str] | None, bool]:
+        """The chunk a call edge means when its *node_id* is no chunk in the index.
+
+        *node_id* is a bare name (a call the index could not bind) or a chunk_id
+        whose lines have moved. Returns ``(found, shared)``: ``shared`` is True
+        when several symbols have the name, so that naming one would be a guess.
+        """
+        symbol = node_id.split(":")[-1]
+        # Builtins and common method names stay unresolved, as at index time
+        # (graph_integration._resolve_call_target): len() or append() is not a
+        # project function that happens to have that name.
+        if hasattr(builtins, symbol) or symbol in _COMMON_METHODS:
+            return None, False
+        parsed = ChunkId.parse(node_id)
+        try:
+            found = self._resolve_by_symbol(
+                symbol,
+                exclude_dirs,
+                strict_name_match=True,
+                path_hint=parsed.file_path if parsed else None,
+            )
+        except _SharedNameError:
+            return None, True
+        return found, False
+
+    @staticmethod
+    def _only_definition(
+        chunk_ids: list[str], graph_storage: Any, path_hint: str | None
+    ) -> list[str]:
+        """The chunks of the one symbol that *chunk_ids* define.
+
+        Same rule as ``GraphQueryEngine._bare_name_is_unambiguous``: placeholders
+        are no definitions. The parts of a split function are one symbol, and an
+        impl block is part of its type. A definition in *path_hint* wins.
+
+        Raises:
+            _SharedNameError: Several symbols are left.
+        """
+        if graph_storage is not None:
+            view = GraphView(graph_storage)
+            chunk_ids = [
+                c for c in chunk_ids if not is_phantom_node(view.node_attrs(c))
+            ]
+        if path_hint:
+            hint = normalize_path_lower(path_hint)
+            chunk_ids = [
+                c
+                for c in chunk_ids
+                if normalize_path_lower(_chunk_id_path_for_hint(c)) == hint
+            ] or chunk_ids
+
+        def _defines(chunk_id: str) -> bool:
+            parsed = ChunkId.parse(chunk_id)
+            return parsed is None or parsed.kind not in _NOT_A_DEFINITION_KINDS
+
+        chunk_ids = [c for c in chunk_ids if _defines(c)] or chunk_ids
+        if len({dedup_key(c) for c in chunk_ids}) > 1:
+            raise _SharedNameError
+        return chunk_ids
 
     # ------------------------------------------------------------------
     # Target resolution
@@ -814,7 +904,8 @@ class RelationshipAnalyzer:
         Args:
             strict_name_match: Set by the edge-recovery callers
                 (_enrich_callers/_enrich_callees): pseudo-language nodes are
-                then never candidates (ADR-0062). The default is for user
+                then never candidates (ADR-0062), and a name that several
+                symbols share raises ``_SharedNameError``. The default is for user
                 lookups, which keep them reachable and also run the suffix scan
                 when the name index holds no loadable chunk.
             path_hint: File path recovered alongside symbol_name (from a stale or
@@ -849,6 +940,8 @@ class RelationshipAnalyzer:
                         for n in matches
                         if not is_pseudo_language_node(graph_storage, n)
                     ]
+            if strict_name_match:
+                matches = self._only_definition(matches, graph_storage, path_hint)
             found = self._first_loadable(
                 graph_storage, matches, strict_name_match, path_hint
             )
@@ -880,6 +973,11 @@ class RelationshipAnalyzer:
         if not candidates:
             # Don't guess: the nearest search hit is another symbol.
             return None
+        if strict_name_match:
+            only = self._only_definition(
+                [r.chunk_id for r in candidates], None, path_hint
+            )
+            candidates = [r for r in candidates if r.chunk_id in only]
 
         type_priority = {
             "function": 0,

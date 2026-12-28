@@ -140,7 +140,15 @@ symbol with that name is answered. `Type::method` is also tried as `Type.method`
 - No match: an error with `candidates`, at most 5 chunk_ids (the owner type first, then search
   hits). Call again with one of them as `chunk_id`. `candidates` are suggestions, not answers.
 - Several matches (`find_connections` only): one is answered, and `other_match_count` and
-  `other_matches` (at most 5 chunk_ids) report the rest.
+  `other_matches` (at most 5 chunk_ids) report the rest. A `chunk_id` that is gone and was found by
+  name in another file reports them too.
+- A `chunk_id` may leave out the line range (`path:kind:name` or `path:name`): the symbol in that file is
+  preferred.
+- `find_path` prefers a definition to a placeholder (a called name that the index could not bind). When the
+  path can only end on such a call, the reply has `via_symbol_name`, and `target_resolved` has
+  `unresolved: true`: the call can mean another symbol with that name.
+- `search_code("find code similar to X")` compares with `X` only when a symbol has that name. If none has,
+  it is a normal search.
 
 **Filter by relationship types** (v0.8.4+): Use `relationship_types` to get only specific relationship data:
 
@@ -1035,7 +1043,7 @@ Server startup:              0 MB VRAM (lazy loading)
 - **Impact severity**: Low/Medium/High based on caller count
 - **Dependency graph**: DOT-format graph for visualization
 - **Per-entry provenance**: `confidence` (string tag: `"exact"/"recovered"/"ambiguous"`), `resolver_source` (`"ast"|"pyan"|"libcst"|"lsp"`), `resolver_confidence` (float 0.5–0.98)
-- **Confidence breakdowns**: `caller_confidence` and `callee_confidence` — `{exact, recovered, ambiguous}` counts
+- **Confidence breakdowns**: `caller_confidence` and `callee_confidence` — `{exact, recovered, ambiguous}` counts, plus `unresolved` when it is not 0: calls that hold only a name which several symbols share (`new`, `push`). They are not listed, because any pick would be a guess. A name with one definition is listed as `recovered`
 
 **Example Output**:
 

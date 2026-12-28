@@ -1244,3 +1244,100 @@ class TestNameDoesNotMatch:
         report = analyzer.analyze_impact(chunk_id=first)
 
         assert "other_matches" not in report.to_dict()
+
+    def test_chunk_id_without_lines_stays_in_its_file(self, tmp_path):
+        """The kind in 'path:kind:name' is not part of the path."""
+        elsewhere = "src/a.rs:1-9:function:main"
+        wanted = "src/b.rs:1-9:function:main"
+        analyzer, _ = self._analyzer(tmp_path, [(elsewhere, "main"), (wanted, "main")])
+
+        report = analyzer.analyze_impact(chunk_id="src/b.rs:function:main")
+
+        assert report.chunk_id == wanted
+        assert "other_matches" not in report.to_dict()
+
+    def test_chunk_id_answered_from_another_file_lists_the_others(self, tmp_path):
+        first = "src/a.rs:1-9:function:main"
+        second = "src/b.rs:1-9:function:main"
+        analyzer, _ = self._analyzer(tmp_path, [(first, "main"), (second, "main")])
+
+        report = analyzer.analyze_impact(chunk_id="src/gone.rs:3-9:function:main")
+
+        assert report.chunk_id == first
+        assert report.to_dict()["other_matches"] == [second]
+
+
+class TestSharedCalleeNames:
+    """An edge that holds only a name is recovered only when one symbol has it."""
+
+    CALLER = "src/m.rs:1-9:function:run"
+    _analyzer = TestNameDoesNotMatch._analyzer
+
+    def _callees(self, tmp_path, chunks, target, hits=()):
+        analyzer, storage = self._analyzer(
+            tmp_path, [(self.CALLER, "run"), *chunks], hits
+        )
+        storage.add_call_edge(self.CALLER, target)
+        # The server reads a saved graph, and load() indexes placeholders by name.
+        storage.save()
+        storage.load()
+        report = analyzer.analyze_impact(chunk_id=self.CALLER).to_dict()
+        ids = [c["chunk_id"] for c in report["direct_callees"]]
+        return ids, report.get("callee_confidence", {})
+
+    def test_shared_name_is_counted_not_guessed(self, tmp_path):
+        ids, counts = self._callees(
+            tmp_path,
+            [
+                ("src/a.rs:1-9:method:Recorder.active", "active"),
+                ("src/b.rs:1-9:method:Work.active", "active"),
+            ],
+            "active",
+        )
+
+        assert ids == []
+        assert counts == {"exact": 0, "recovered": 0, "ambiguous": 0, "unresolved": 1}
+
+    @pytest.mark.parametrize(
+        "chunks",
+        [
+            [("src/a.rs:1-9:method:Recorder.active", "active")],
+            [
+                ("src/a.rs:1-9:split_block:active", "active"),
+                ("src/a.rs:10-19:split_block:active", "active"),
+            ],
+            [
+                ("src/a.rs:1-9:struct:active", "active"),
+                ("src/a.rs:11-19:impl:active", "active"),
+            ],
+        ],
+        ids=["one-method", "split-function", "struct-and-impl"],
+    )
+    def test_one_definition_is_recovered(self, tmp_path, chunks):
+        ids, counts = self._callees(tmp_path, chunks, "active")
+
+        assert ids == [chunks[0][0]]
+        assert counts == {"exact": 0, "recovered": 1, "ambiguous": 0}
+
+    def test_moved_chunk_id_is_recovered_in_its_own_file(self, tmp_path):
+        moved = "src/b.rs:20-29:function:active"
+        ids, counts = self._callees(
+            tmp_path,
+            [("src/a.rs:1-9:function:active", "active"), (moved, "active")],
+            "src/b.rs:1-9:function:active",
+        )
+
+        assert ids == [moved]
+        assert counts["recovered"] == 1
+
+    def test_search_hits_follow_the_same_rule(self, tmp_path):
+        """Two search hits with the name are as shared as two graph nodes."""
+        hits = ["src/a.rs:1-9:function:active", "src/b.rs:1-9:function:active"]
+
+        shared, counts = self._callees(tmp_path / "two", [], "active", hits)
+        assert shared == []
+        assert counts["unresolved"] == 1
+
+        single, counts = self._callees(tmp_path / "one", [], "active", hits[:1])
+        assert single == hits[:1]
+        assert "unresolved" not in counts

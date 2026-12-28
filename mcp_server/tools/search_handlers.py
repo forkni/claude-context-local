@@ -10,6 +10,7 @@ import time
 from typing import Any
 
 from graph.graph_queries import TraversalBudget
+from graph.schema import is_phantom_node
 from mcp_server.config_schema import arg
 from mcp_server.guidance import add_system_message
 from mcp_server.search_factory import (
@@ -61,11 +62,27 @@ def _chunk_id_path_for_hint(chunk_id: str) -> str:
     return hint[0] if hint is not None else chunk_id.split(":")[0]
 
 
+def _graph_lookup_info(symbol_name: str, node_id: str, view: GraphView) -> dict:
+    """The ``*_resolved`` block of a find_path reply for a graph name lookup.
+
+    ``unresolved`` marks a placeholder: calls to that name which the index could
+    not bind to a definition.
+    """
+    info: dict[str, Any] = {
+        "resolved_from": symbol_name,
+        "chunk_id": node_id,
+        "resolution_method": "graph_lookup",
+    }
+    if is_phantom_node(view.node_attrs(node_id)):
+        info["unresolved"] = True
+    return info
+
+
 async def _resolve_symbol_to_chunk_id(
     symbol_name: str,
     searcher: Any,
     path_hint: str | None = None,
-) -> tuple[str | None, dict[str, str] | None]:
+) -> tuple[str | None, dict[str, Any] | None]:
     """Resolve a symbol name to a chunk_id via a 2-tier cascade.
 
     Returns ``(chunk_id, resolution_info)`` on success, or ``(None, None)`` when
@@ -92,16 +109,23 @@ async def _resolve_symbol_to_chunk_id(
     for name in name_forms(symbol_name):
         # Tier 1 — graph node name index + suffix scan
         if gs:
-            matches = (
+            view = GraphView(gs)
+            indexed = (
                 gs.get_nodes_by_name(name) if hasattr(gs, "get_nodes_by_name") else []
             )
+            matches = [n for n in indexed if not is_phantom_node(view.node_attrs(n))]
             if not matches:
                 # Plain ":name" (chunk_id suffix) or class-qualified ".name"
-                matches = [
+                scanned = [
                     n
-                    for n in GraphView(gs).node_ids()
+                    for n in view.node_ids()
                     if n.endswith(f":{name}") or n.endswith(f".{name}")
                 ]
+                matches = [
+                    n for n in scanned if not is_phantom_node(view.node_attrs(n))
+                ]
+                # A name with no definition in the project: only placeholders.
+                matches = matches or indexed or scanned
             if matches:
                 # User-facing lookup: keep pseudo-language (TD operator) nodes
                 # reachable, but prefer real code when both share the name.
@@ -114,11 +138,7 @@ async def _resolve_symbol_to_chunk_id(
                             normalize_path_lower(_chunk_id_path_for_hint(cid)) != hint
                         ),
                     )
-                return matches[0], {
-                    "resolved_from": symbol_name,
-                    "chunk_id": matches[0],
-                    "resolution_method": "graph_lookup",
-                }
+                return matches[0], _graph_lookup_info(symbol_name, matches[0], view)
 
         # Tier 2 — semantic search, only hits with that name
         results = await asyncio.to_thread(searcher.search, name, k=5)
@@ -169,7 +189,7 @@ def _symbol_of(chunk_id: str) -> str | None:
 async def _recover_unindexed_chunk_id(
     chunk_id: str,
     searcher: Any,
-) -> tuple[str | None, dict[str, str] | None]:
+) -> tuple[str | None, dict[str, Any] | None]:
     """Recover a chunk_id that is not a graph node (stale ID or agent-invented
     shorthand like ``file.py:symbol``).
 
@@ -552,6 +572,10 @@ async def handle_find_path(arguments: dict[str, Any]) -> dict:
     if source_info:
         response["source_resolved"] = source_info
     if target_info:
+        if response.get("via_symbol_name"):
+            # The path ends on a call to that name which the index could not bind,
+            # so it may mean another symbol with the same name.
+            target_info["unresolved"] = True
         response["target_resolved"] = target_info
 
     # Add system message

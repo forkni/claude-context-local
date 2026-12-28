@@ -314,9 +314,11 @@ class ImpactReport:
     # - exact: caller_id was resolved directly by get_by_chunk_id
     # - recovered: stale/drifted ID re-resolved by _resolve_by_symbol
     # - ambiguous: graph edge tagged confidence="ambiguous" (multiple candidates)
+    # - unresolved: edge holds only a name that several symbols share; not listed
     direct_callers_exact: int = 0
     direct_callers_recovered: int = 0
     direct_callers_ambiguous: int = 0
+    direct_callers_unresolved: int = 0
 
     # Outbound call resolution: what the target calls.
     # Populated by RelationshipAnalyzer._enrich_callees (bidirectional Stage).
@@ -324,6 +326,7 @@ class ImpactReport:
     direct_callees_exact: int = 0
     direct_callees_recovered: int = 0
     direct_callees_ambiguous: int = 0
+    direct_callees_unresolved: int = 0
 
     # Set when a TraversalBudget ran out: the caller lists are incomplete past
     # ``depth_reached`` (the deepest finished depth). Direct callers are always
@@ -376,12 +379,17 @@ class ImpactReport:
             self.direct_callers_exact
             or self.direct_callers_recovered
             or self.direct_callers_ambiguous
+            or self.direct_callers_unresolved
         ):
             result["caller_confidence"] = {
                 "exact": self.direct_callers_exact,
                 "recovered": self.direct_callers_recovered,
                 "ambiguous": self.direct_callers_ambiguous,
             }
+            if self.direct_callers_unresolved:
+                result["caller_confidence"]["unresolved"] = (
+                    self.direct_callers_unresolved
+                )
 
         # Outbound callees (bidirectional). Unconditional for the same reason as
         # direct_callers above (D13).
@@ -390,12 +398,17 @@ class ImpactReport:
             self.direct_callees_exact
             or self.direct_callees_recovered
             or self.direct_callees_ambiguous
+            or self.direct_callees_unresolved
         ):
             result["callee_confidence"] = {
                 "exact": self.direct_callees_exact,
                 "recovered": self.direct_callees_recovered,
                 "ambiguous": self.direct_callees_ambiguous,
             }
+            if self.direct_callees_unresolved:
+                result["callee_confidence"]["unresolved"] = (
+                    self.direct_callees_unresolved
+                )
 
         if self.truncated:
             result["truncated"] = True

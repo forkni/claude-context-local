@@ -11,6 +11,7 @@ rather than re-implementing the format themselves.
 """
 
 import logging
+import re
 from dataclasses import dataclass
 
 from utils.path_utils import normalize_path
@@ -219,6 +220,44 @@ def strip_line_range(raw: str) -> str:
 # parent kind).  Extend this mapping if new synthetic kinds appear.
 _KIND_COLLAPSE = {"split_block": "method"}
 
+#: Kinds the chunkers write between the line range and the name. Used to tell
+#: the kind from the path in an id that was written without its line range.
+_CHUNK_KINDS = frozenset(
+    {
+        "class",
+        "declaration",
+        "decorated_definition",
+        "enum",
+        "function",
+        "function_expression",
+        "generator_function_declaration",
+        "impl",
+        "include",
+        "interface",
+        "macro",
+        "merged",
+        "method",
+        "module",
+        "module_preamble",
+        "namespace",
+        "network",
+        "operator",
+        "preproc_call",
+        "preproc_conditional",
+        "split_block",
+        "struct",
+        "template",
+        "trait",
+        "type",
+        "type_definition",
+        "union",
+        "whole_file",
+    }
+)
+
+#: One colon between id components; the ``::`` of ``Type::method`` is no separator.
+_SINGLE_COLON = re.compile(r"(?<!:):(?!:)")
+
 
 def _is_line_range(component: str) -> bool:
     """Return True when *component* looks like a 'start-end' line range."""
@@ -288,6 +327,10 @@ def derive_symbol_hint(raw: str) -> tuple[str, str] | None:
         ('tools/td_layout.py', 'score_layout')
         >>> derive_symbol_hint("F:/proj/a.py:10-20:function:foo")
         ('F:/proj/a.py', 'foo')
+        >>> derive_symbol_hint("tools/td_layout.py:function:score_layout")
+        ('tools/td_layout.py', 'score_layout')
+        >>> derive_symbol_hint("src/timer.rs:Timer::start")
+        ('src/timer.rs', 'Timer::start')
         >>> derive_symbol_hint("src/auth.py:10-20")  # last segment is a line range
         >>> derive_symbol_hint("src/foo.py:1-5:merged")  # nameless — kind, not a name
         >>> derive_symbol_hint("score_layout")  # no colon — use symbol_name= instead
@@ -312,10 +355,15 @@ def derive_symbol_hint(raw: str) -> tuple[str, str] | None:
             name = ":".join(parts[i + 2 :])
             return file_path, name
 
-    # No line-range component anywhere: treat as "path:symbol" shorthand — the
-    # last colon-segment is the name, everything before it is the path.
-    file_path = _canonical_path_sep(":".join(parts[:-1]))
-    return file_path, last
+    # No line-range component anywhere: "path:symbol" or "path:kind:symbol"
+    # shorthand — the last segment is the name, the rest (without a kind) the path.
+    parts = _SINGLE_COLON.split(raw)
+    name = parts.pop()
+    if not parts or name in _CHUNK_KINDS:
+        return None
+    if len(parts) > 1 and parts[-1] in _CHUNK_KINDS:
+        parts.pop()
+    return _canonical_path_sep(":".join(parts)), name
 
 
 def dedupe_results(results: list) -> list:
