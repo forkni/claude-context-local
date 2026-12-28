@@ -351,7 +351,7 @@ def test_installer_hands_over_the_build_and_stops_on_a_failed_sync(
 
 @windows_only
 @pytest.mark.parametrize("choice", ["2", "3", "4"], ids=["cpu", "update", "developer"])
-@pytest.mark.parametrize("failing", ["pip", "venv"])
+@pytest.mark.parametrize("failing", ["pip", "venv"], ids=["pip", "venv"])
 def test_a_failed_setup_step_stops_the_installer(tmp_path, choice, failing):
     _installer_project(tmp_path, venv=failing == "pip")
 
@@ -369,9 +369,9 @@ def test_a_failed_setup_step_stops_the_installer(tmp_path, choice, failing):
 @pytest.mark.parametrize(
     ("installed", "left_out", "remedy"),
     [
-        ("2.13.0+cpu", True, "sync_dependencies.bat --cpu --locked"),
+        ("2.13.0+cpu", True, "./scripts/batch/sync_dependencies.bat --cpu --locked"),
         ("2.13.0+cu130", False, "uv sync --locked"),
-        ("2.12.0+cpu", False, "sync_dependencies.bat --cpu --locked"),
+        ("2.12.0+cpu", False, "./scripts/batch/sync_dependencies.bat --cpu --locked"),
     ],
     ids=["cpu-venv", "cuda-venv", "old-cpu-venv"],
 )

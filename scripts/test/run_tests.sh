@@ -61,7 +61,7 @@ if [[ "$SYNC_CHECK" == "1" ]] && command -v uv &>/dev/null; then
     # uv.lock pins X+cu130. Leave torch out of the check, but only for the locked X.
     for info in .venv/Lib/site-packages/torch-*+cpu.dist-info .venv/lib/python*/site-packages/torch-*+cpu.dist-info; do
         [[ -d "$info" ]] || continue
-        REMEDY="scripts\\batch\\sync_dependencies.bat --cpu --locked $SYNC_EXTRAS"
+        REMEDY="./scripts/batch/sync_dependencies.bat --cpu --locked $SYNC_EXTRAS"
         version="${info##*/torch-}"
         version="${version%%+cpu*}"
         if grep -A1 '^name = "torch"' uv.lock | grep -q "^version = \"${version//./\\.}[+\"]"; then
