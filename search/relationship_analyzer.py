@@ -16,8 +16,9 @@ from typing import TYPE_CHECKING, Any
 
 from chunking.language_registry import PSEUDO_LANGUAGES
 from graph.graph_queries import GraphQueryEngine, RelationshipEntry, TraversalBudget
-from search.chunk_id import derive_symbol_hint
-from search.exceptions import SearchError
+from graph.schema import is_phantom_node
+from search.chunk_id import ChunkId, dedup_key, derive_symbol_hint
+from search.exceptions import SearchError, SymbolNotFoundError
 from search.filters import (
     matches_directory_filter,
     normalize_path,
@@ -53,6 +54,96 @@ def _chunk_id_path_for_hint(chunk_id: str) -> str:
     """
     hint = derive_symbol_hint(chunk_id)
     return hint[0] if hint is not None else chunk_id.split(":")[0]
+
+
+# ---------------------------------------------------------------------------
+# Name matching, shared by find_connections and find_path
+# ---------------------------------------------------------------------------
+
+#: Most chunk_ids a not-found reply or an ``other_matches`` list offers.
+MAX_SYMBOL_CANDIDATES = 5
+#: Most of those that are the owner itself (``Type`` for ``Type.method``), so a
+#: type with many impl blocks cannot crowd the search hits out.
+_MAX_OWNER_CANDIDATES = 2
+_OWNER_DEFINITION_KINDS = frozenset({"class", "struct", "trait", "interface", "enum"})
+#: Whole-file and leftover chunks: they define no symbol a caller could mean.
+_NAMELESS_KINDS = frozenset({"module", "module_preamble", "merged"})
+
+
+def name_matches(chunk_id: str, symbol_name: str) -> bool:
+    """True if *chunk_id* names *symbol_name*, bare or class-qualified."""
+    last_seg = chunk_id.split(":")[-1]
+    return last_seg == symbol_name or last_seg.split(".")[-1] == symbol_name
+
+
+def name_forms(symbol_name: str) -> list[str]:
+    """The name as asked, then with ``::`` written as ``.``.
+
+    Rust and C++ write ``Type::method``; chunk_ids store ``Type.method``.
+    """
+    if "::" in symbol_name:
+        return [symbol_name, symbol_name.replace("::", ".")]
+    return [symbol_name]
+
+
+def _nodes_ending_with(graph_storage: Any, symbol_name: str) -> list[str]:
+    """Graph node ids ending in ``:<name>`` (bare) or ``.<name>`` (qualified)."""
+    return [
+        n
+        for n in GraphView(graph_storage).node_ids()
+        if n.endswith(f":{symbol_name}") or n.endswith(f".{symbol_name}")
+    ]
+
+
+def _is_symbol_chunk(chunk_id: str, exclude_dirs: list[str] | None) -> bool:
+    """True if *chunk_id* is a chunk that defines a symbol, outside *exclude_dirs*."""
+    parsed = ChunkId.parse(chunk_id)
+    return (
+        parsed is not None
+        and parsed.kind not in _NAMELESS_KINDS
+        and matches_directory_filter(parsed.file_path, None, exclude_dirs)
+    )
+
+
+def symbol_candidates(
+    symbol_name: str,
+    searcher: Any,
+    graph_storage: Any = None,
+    exclude_dirs: list[str] | None = None,
+) -> list[str]:
+    """chunk_ids to offer when *symbol_name* matches nothing.
+
+    The owner's own chunks first (``Type`` for ``Type.method``), then search
+    hits in rank order. A split function is listed once. These are suggestions
+    for the caller to choose from, never an answer.
+    """
+    owner_ids: list[str] = []
+    parts = name_forms(symbol_name)[-1].split(".")
+    if (
+        len(parts) > 1
+        and graph_storage is not None
+        and hasattr(graph_storage, "get_nodes_by_name")
+    ):
+        owners = [
+            cid
+            for cid in graph_storage.get_nodes_by_name(parts[-2])
+            if _is_symbol_chunk(cid, exclude_dirs)
+        ]
+        owners.sort(key=lambda c: c.split(":")[2] not in _OWNER_DEFINITION_KINDS)
+        owner_ids = owners[:_MAX_OWNER_CANDIDATES]
+
+    filters = {"exclude_dirs": exclude_dirs} if exclude_dirs else None
+    try:
+        hits = searcher.search(symbol_name, k=10, filters=filters)
+        hit_ids = [r.chunk_id for r in hits]
+    except Exception as exc:  # noqa: BLE001 - resilience: candidates are optional, the miss is still reported
+        logger.debug(f"Candidate search failed for '{symbol_name}': {exc}")
+        hit_ids = []
+
+    by_symbol: dict[str, str] = {}
+    for cid in owner_ids + [c for c in hit_ids if _is_symbol_chunk(c, exclude_dirs)]:
+        by_symbol.setdefault(dedup_key(cid), cid)
+    return list(by_symbol.values())[:MAX_SYMBOL_CANDIDATES]
 
 
 class RelationshipAnalyzer:
@@ -210,6 +301,11 @@ class RelationshipAnalyzer:
 
         total_impacted = len(direct_callers) + len(indirect_callers) + len(similar_code)
 
+        # A bare name can fit many symbols: say which others it could have meant.
+        others: list[str] = []
+        if symbol_name and not chunk_id:
+            others = self._other_matches(symbol_name, target_id, exclude_dirs)
+
         return ImpactReport(
             symbol=symbol_info,
             chunk_id=target_id,
@@ -234,6 +330,8 @@ class RelationshipAnalyzer:
                 if budget is not None and budget.exhausted
                 else None
             ),
+            other_match_count=len(others),
+            other_matches=others[:MAX_SYMBOL_CANDIDATES],
         )
 
     # ------------------------------------------------------------------
@@ -711,16 +809,14 @@ class RelationshipAnalyzer:
           1. Graph exact-name lookup + suffix scan (":<name>" / ".<name>").
           2. Semantic search with name-match + type-priority ranking.
 
+        Neither tier ever returns a symbol with another name.
+
         Args:
-            strict_name_match: When True, Tier 2 only returns a candidate whose
-                name actually matches ``symbol_name`` — it will NOT fall back to
-                the nearest semantic neighbor when no name matches. Used by the
-                edge-recovery callers (_enrich_callers/_enrich_callees) so an
-                unresolved call-graph symbol (e.g. a bare builtin/common-method
-                name) stays unresolved rather than false-binding to an unrelated
-                top semantic hit. _resolve_target (user symbol queries) keeps the
-                lenient default so ambiguous/fuzzy lookups still return a best
-                guess.
+            strict_name_match: Set by the edge-recovery callers
+                (_enrich_callers/_enrich_callees): pseudo-language nodes are
+                then never candidates (ADR-0062). The default is for user
+                lookups, which keep them reachable and also run the suffix scan
+                when the name index holds no loadable chunk.
             path_hint: File path recovered alongside symbol_name (from a stale or
                 shorthand chunk_id) — a same-file *preference*, not a filter. Many
                 symbol names are defined in multiple files (e.g. ``onValueChange``
@@ -730,11 +826,7 @@ class RelationshipAnalyzer:
                 candidates outside path_hint remain reachable, just ranked after.
         """
         # Tier 1: graph exact-name lookup + suffix scan
-        graph_storage = None
-        if self.graph_engine is not None:
-            graph_storage = getattr(self.graph_engine, "storage", None)
-        if graph_storage is None and hasattr(self.searcher, "dense_index"):
-            graph_storage = getattr(self.searcher.dense_index, "graph_storage", None)
+        graph_storage = self._graph_storage()
 
         if graph_storage is not None and hasattr(graph_storage, "get_nodes_by_name"):
             # Name-resolution fence (ADR-0062): the strict path recovers
@@ -748,38 +840,32 @@ class RelationshipAnalyzer:
                 )
             else:
                 matches = graph_storage.get_nodes_by_name(symbol_name)
-            if not matches:
-                # Suffix scan: ":<name>" (bare) or ".<name>" (class-qualified)
-                matches = [
-                    n
-                    for n in GraphView(graph_storage).node_ids()
-                    if n.endswith(f":{symbol_name}") or n.endswith(f".{symbol_name}")
-                ]
+            scanned = not matches
+            if scanned:
+                matches = _nodes_ending_with(graph_storage, symbol_name)
                 if strict_name_match:
                     matches = [
                         n
                         for n in matches
                         if not is_pseudo_language_node(graph_storage, n)
                     ]
-            if not strict_name_match:
-                matches = prefer_real_language_nodes(graph_storage, matches)
-            if path_hint:
-                # Stable sort: same-file candidates win ties without disturbing
-                # the pseudo-language ordering just established above.
-                hint = normalize_path_lower(path_hint)
-                matches = sorted(
-                    matches,
-                    key=lambda cid: (
-                        normalize_path_lower(_chunk_id_path_for_hint(cid)) != hint
-                    ),
+            found = self._first_loadable(
+                graph_storage, matches, strict_name_match, path_hint
+            )
+            if found is None and not scanned and not strict_name_match:
+                # The name index can hold only a placeholder ("Type.method" from
+                # an unresolved self call) while the real chunk ends in the name.
+                found = self._first_loadable(
+                    graph_storage,
+                    _nodes_ending_with(graph_storage, symbol_name),
+                    strict_name_match,
+                    path_hint,
                 )
-            for cid in matches:
-                result = self.searcher.get_by_chunk_id(cid)
-                if result:
-                    logger.debug(
-                        f"[RESOLVE_SYM] '{symbol_name}' → '{cid}' (graph_lookup)"
-                    )
-                    return result, cid
+            if found is not None:
+                logger.debug(
+                    f"[RESOLVE_SYM] '{symbol_name}' → '{found[1]}' (graph_lookup)"
+                )
+                return found
 
         # Tier 2: semantic search fallback
         filters = {"exclude_dirs": exclude_dirs} if exclude_dirs else None
@@ -788,22 +874,12 @@ class RelationshipAnalyzer:
         except Exception as exc:  # noqa: BLE001 - resilience: Tier 2 semantic search fallback, resolution returns None
             logger.debug(f"Tier 2 semantic search failed for '{symbol_name}': {exc}")
             return None
-        if not results:
+        candidates = [
+            r for r in results if name_matches(getattr(r, "chunk_id", ""), symbol_name)
+        ]
+        if not candidates:
+            # Don't guess: the nearest search hit is another symbol.
             return None
-
-        def _name_matches(r: Any) -> bool:
-            last_seg = r.chunk_id.split(":")[-1] if hasattr(r, "chunk_id") else ""
-            return last_seg == symbol_name or last_seg.split(".")[-1] == symbol_name
-
-        matching = [r for r in results if _name_matches(r)]
-        if matching:
-            candidates = matching
-        elif strict_name_match:
-            # Recovery path: don't guess — an unresolved call-graph symbol
-            # should stay unresolved rather than bind to an unrelated neighbor.
-            return None
-        else:
-            candidates = results
 
         type_priority = {
             "function": 0,
@@ -889,12 +965,71 @@ class RelationshipAnalyzer:
             raise SearchError(
                 "No chunk_id or symbol_name provided for target resolution"
             )
-        resolved = self._resolve_by_symbol(
-            symbol_name, exclude_dirs, path_hint=path_hint
+        for name in name_forms(symbol_name):
+            resolved = self._resolve_by_symbol(name, exclude_dirs, path_hint=path_hint)
+            if resolved is not None:
+                return resolved
+        raise SymbolNotFoundError(
+            symbol_name,
+            symbol_candidates(
+                symbol_name, self.searcher, self._graph_storage(), exclude_dirs
+            ),
         )
-        if resolved is not None:
-            return resolved
-        raise SearchError(f"Symbol not found: {symbol_name}")
+
+    def _graph_storage(self) -> Any:
+        """The code graph behind the engine or the searcher, else None."""
+        storage = None
+        if self.graph_engine is not None:
+            storage = getattr(self.graph_engine, "storage", None)
+        if storage is None and hasattr(self.searcher, "dense_index"):
+            storage = getattr(self.searcher.dense_index, "graph_storage", None)
+        return storage
+
+    def _first_loadable(
+        self,
+        graph_storage: Any,
+        chunk_ids: list[str],
+        strict_name_match: bool,
+        path_hint: str | None,
+    ) -> tuple[Any, str] | None:
+        """The first of *chunk_ids* the searcher can load, in preference order."""
+        if not strict_name_match:
+            chunk_ids = prefer_real_language_nodes(graph_storage, chunk_ids)
+        if path_hint:
+            # Stable sort: same-file candidates win ties without disturbing
+            # the pseudo-language ordering just established above.
+            hint = normalize_path_lower(path_hint)
+            chunk_ids = sorted(
+                chunk_ids,
+                key=lambda cid: (
+                    normalize_path_lower(_chunk_id_path_for_hint(cid)) != hint
+                ),
+            )
+        for cid in chunk_ids:
+            result = self.searcher.get_by_chunk_id(cid)
+            if result:
+                return result, cid
+        return None
+
+    def _other_matches(
+        self, symbol_name: str, chosen_id: str, exclude_dirs: list[str] | None
+    ) -> list[str]:
+        """Other symbols with the same name, one chunk_id each."""
+        graph_storage = self._graph_storage()
+        if graph_storage is None or not hasattr(graph_storage, "get_nodes_by_name"):
+            return []
+        view = GraphView(graph_storage)
+        name = name_forms(symbol_name)[-1]
+        by_symbol: dict[str, str] = {}
+        for cid in graph_storage.get_nodes_by_name(name) + _nodes_ending_with(
+            graph_storage, name
+        ):
+            if _is_symbol_chunk(cid, exclude_dirs) and not is_phantom_node(
+                view.node_attrs(cid)
+            ):
+                by_symbol.setdefault(dedup_key(cid), cid)
+        by_symbol.pop(dedup_key(chosen_id), None)
+        return list(by_symbol.values())
 
     # ------------------------------------------------------------------
     # Type resolution

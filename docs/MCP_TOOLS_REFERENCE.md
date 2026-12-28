@@ -134,6 +134,14 @@ find_connections(symbol_name="UserService", exclude_dirs=["tests/"])
 
 **Note**: In `find_connections`, `exclude_dirs` applies to symbol resolution only. Callers are not filtered (to preserve test coverage visibility).
 
+**Lookup by name** (`find_connections(symbol_name=...)`, `find_path(source=..., target=...)`): only a
+symbol with that name is answered. `Type::method` is also tried as `Type.method`.
+
+- No match: an error with `candidates`, at most 5 chunk_ids (the owner type first, then search
+  hits). Call again with one of them as `chunk_id`. `candidates` are suggestions, not answers.
+- Several matches (`find_connections` only): one is answered, and `other_match_count` and
+  `other_matches` (at most 5 chunk_ids) report the rest.
+
 **Filter by relationship types** (v0.8.4+): Use `relationship_types` to get only specific relationship data:
 
 ```python

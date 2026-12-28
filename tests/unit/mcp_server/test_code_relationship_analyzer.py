@@ -1134,3 +1134,113 @@ class TestLeakPrevention:
         chunk_id = result.get("chunk_id", "")
         assert chunk_id == ""
         assert result.get("resolvable") is False
+
+
+# ============================================================================
+# Lookup by a name that does not match
+# ============================================================================
+
+
+class TestNameDoesNotMatch:
+    """A symbol_name that matches nothing gives candidates, never another symbol."""
+
+    TRAIT = "src/frames.rs:53-57:trait:ProgramFrames"
+    OTHER = "src/lib.rs:64-66:function:error"
+
+    def _analyzer(self, tmp_path, chunks, hits=()):
+        """Analyzer over a real graph; *chunks* are (chunk_id, name) pairs and
+        *hits* is what the semantic search returns, best first."""
+        from graph.graph_queries import GraphQueryEngine
+        from graph.graph_storage import CodeGraphStorage
+
+        storage = CodeGraphStorage("t", storage_dir=tmp_path)
+        for chunk_id, name in chunks:
+            path, _, kind = chunk_id.split(":")[:3]
+            storage.add_node(chunk_id, name, kind, path, "rust")
+        known = {chunk_id: _make_mock_result(chunk_id) for chunk_id, _ in chunks}
+        searcher = Mock()
+        searcher.get_by_chunk_id.side_effect = lambda cid, **kwargs: known.get(cid)
+        searcher.search.return_value = [_make_mock_result(cid) for cid in hits]
+        searcher.find_similar_to_chunk.return_value = []
+        return RelationshipAnalyzer(searcher, GraphQueryEngine(storage)), storage
+
+    def test_unmatched_name_raises_with_the_owner_first(self, tmp_path):
+        from search.exceptions import SymbolNotFoundError
+
+        module = "src/frames.rs:0-0:module:frames"
+        analyzer, _ = self._analyzer(
+            tmp_path,
+            [(self.TRAIT, "ProgramFrames"), (self.OTHER, "error")],
+            hits=[self.OTHER, module],
+        )
+
+        with pytest.raises(SymbolNotFoundError) as caught:
+            analyzer.analyze_impact(symbol_name="ProgramFrames.render")
+
+        assert caught.value.symbol_name == "ProgramFrames.render"
+        assert caught.value.candidates == [self.TRAIT, self.OTHER]
+
+    def test_split_function_is_one_candidate(self, tmp_path):
+        from search.exceptions import SymbolNotFoundError
+
+        first = "src/a.rs:1-9:split_block:big"
+        second = "src/a.rs:10-19:split_block:big"
+        analyzer, _ = self._analyzer(
+            tmp_path, [(first, "big"), (second, "big")], hits=[first, second]
+        )
+
+        with pytest.raises(SymbolNotFoundError) as caught:
+            analyzer.analyze_impact(symbol_name="bigger")
+
+        assert caught.value.candidates == [first]
+
+    def test_double_colon_name_resolves_as_dotted(self, tmp_path):
+        method = "src/w.rs:5-9:method:Widget.save"
+        analyzer, _ = self._analyzer(tmp_path, [(method, "save")], hits=[self.OTHER])
+
+        report = analyzer.analyze_impact(symbol_name="Widget::save")
+
+        assert report.chunk_id == method
+
+    def test_placeholder_name_does_not_hide_the_real_method(self, tmp_path):
+        """An unresolved self.method() call adds a placeholder named
+        'Type.method'; the name index then returns only that placeholder."""
+        method = "src/t.rs:5-9:method:Timer.start"
+        caller = "src/t.rs:11-15:method:Timer.run"
+        analyzer, storage = self._analyzer(
+            tmp_path, [(method, "start"), (caller, "run")]
+        )
+        storage.add_call_edge(caller, "Timer.start")
+        # The server reads a saved graph, and load() indexes placeholders by name.
+        storage.save()
+        storage.load()
+        assert storage.get_nodes_by_name("Timer.start") == ["Timer.start"]
+
+        report = analyzer.analyze_impact(symbol_name="Timer.start")
+
+        assert report.chunk_id == method
+
+    def test_other_matches_are_listed_once_each(self, tmp_path):
+        first = "src/a.rs:1-9:split_block:render"
+        fragment = "src/a.rs:10-19:split_block:render"
+        second = "src/b.rs:1-9:method:Card.render"
+        analyzer, storage = self._analyzer(
+            tmp_path,
+            [(first, "render"), (fragment, "render"), (second, "render")],
+        )
+        storage.add_call_edge(second, "render")
+
+        report = analyzer.analyze_impact(symbol_name="render")
+
+        assert report.chunk_id == first
+        assert report.other_match_count == 1
+        assert report.to_dict()["other_matches"] == [second]
+
+    def test_chunk_id_lookup_lists_no_other_matches(self, tmp_path):
+        first = "src/a.rs:1-9:function:render"
+        second = "src/b.rs:1-9:method:Card.render"
+        analyzer, _ = self._analyzer(tmp_path, [(first, "render"), (second, "render")])
+
+        report = analyzer.analyze_impact(chunk_id=first)
+
+        assert "other_matches" not in report.to_dict()

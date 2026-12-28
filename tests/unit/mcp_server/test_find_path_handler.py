@@ -479,3 +479,43 @@ async def test_resolve_tier2_path_hint_drive_letter_safe():
 
     assert chunk_id == "F:/proj/a.py:30-45:function:my_func"
     assert info["resolution_method"] == "semantic_search"
+
+
+@pytest.mark.asyncio
+async def test_unmatched_source_name_returns_candidates_not_a_path(
+    dec_state, passthrough_metadata
+):
+    """A source name that matches nothing is not replaced by the nearest hit."""
+    near = "file.py:1-10:function:analyze_impact"
+    hit = Mock()
+    hit.chunk_id = near
+    hit.metadata = {"name": "analyze_impact"}
+
+    mock_gs = Mock()
+    mock_gs.get_nodes_by_name.return_value = []
+    mock_gs.graph.nodes.return_value = []
+    mock_gs.graph.__contains__ = Mock(return_value=True)
+
+    mock_searcher = Mock()
+    mock_searcher.graph_storage = mock_gs
+    mock_searcher.search.return_value = [hit]
+
+    with (
+        patch("mcp_server.tools.decorators.get_state", return_value=dec_state),
+        patch("mcp_server.tools.search_handlers.MetadataStore", passthrough_metadata),
+        patch(
+            "mcp_server.tools.search_handlers.get_searcher", return_value=mock_searcher
+        ),
+    ):
+        result = await handle_find_path(
+            {
+                "source": "analyze_everything",
+                "target_chunk_id": "file.py:20-30:function:target_fn",
+            }
+        )
+
+    assert result == {
+        "error": "Could not resolve source symbol: analyze_everything",
+        "path_found": False,
+        "candidates": [near],
+    }

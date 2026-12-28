@@ -2314,3 +2314,37 @@ def test_config_manager_exposes_config_only_via_load_config():
     assert hasattr(cfg.search_mode, "dense_weight")
     assert hasattr(cfg.performance, "enable_entity_tracking")
     assert hasattr(cfg.reranker, "enabled")
+
+
+@pytest.mark.asyncio
+async def test_handle_find_connections_unknown_name_returns_candidates():
+    """A name that matches nothing is an error that lists candidates, with no
+    callers of any other symbol."""
+    from search.exceptions import SymbolNotFoundError
+
+    p_searcher, p_state, p_dec_state, p_analyzer = _patch_find_connections_deps()
+    with (
+        p_searcher,
+        p_state as mock_get_state,
+        p_dec_state as mock_dec_state,
+        p_analyzer as mock_analyzer_cls,
+    ):
+        mock_state = Mock()
+        mock_state.current_project = "/test/project"
+        mock_get_state.return_value = mock_state
+        mock_dec_state.return_value = mock_state
+
+        mock_analyzer = Mock()
+        mock_analyzer.analyze_impact.side_effect = SymbolNotFoundError(
+            "Frames.render", ["a.rs:1-5:trait:Frames"]
+        )
+        mock_analyzer_cls.from_searcher.return_value = mock_analyzer
+
+        result = await tool_specs.handle_find_connections(
+            {"symbol_name": "Frames.render"}
+        )
+
+        assert result["error"] == "Symbol not found: Frames.render"
+        assert result["candidates"] == ["a.rs:1-5:trait:Frames"]
+        assert "chunk_id" in result["message"]
+        assert "direct_callers" not in result
