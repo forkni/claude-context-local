@@ -37,6 +37,7 @@ from search.relationship_analyzer import (
     RelationshipAnalyzer,
     SharedNameError,
     filter_ambiguous_edges,
+    match_decorated,
     name_forms,
     name_matches,
     narrow_to_asked,
@@ -69,6 +70,8 @@ def _definition_of(
     """
     if chunk_id:
         chunk_ids = narrow_to_asked(chunk_ids, chunk_id, name) or chunk_ids
+        if (match := match_decorated(chunk_ids, chunk_id)) is not None:
+            return match
     load = searcher.get_by_chunk_id
     return only_definition(chunk_ids, graph_storage, path_hint, load)[0]
 
@@ -606,11 +609,15 @@ async def handle_find_path(arguments: dict[str, Any]) -> dict:
     # Add resolution info if symbols were searched
     if source_info:
         response["source_resolved"] = source_info
+    if response.get("via_symbol_name"):
+        # The path ends on a call to that name which the index could not bind,
+        # so it may mean another symbol with the same name.
+        target_info = target_info or {
+            "chunk_id": resolved_target,
+            "resolution_method": "chunk_id",
+        }
+        target_info["unresolved"] = True
     if target_info:
-        if response.get("via_symbol_name"):
-            # The path ends on a call to that name which the index could not bind,
-            # so it may mean another symbol with the same name.
-            target_info["unresolved"] = True
         response["target_resolved"] = target_info
 
     # Add system message

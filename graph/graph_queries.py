@@ -13,6 +13,7 @@ from typing import Any
 
 import networkx as nx
 
+from chunking.language_registry import language_group
 from utils.path_utils import normalize_path
 
 from .graph_storage import CodeGraphStorage
@@ -210,33 +211,23 @@ class GraphQueryEngine:
                 pass
 
         # Strategy 2: chunk_id → symbol_name (edges point to symbol names)
-        if path_nodes is None and target_symbol in self.storage.graph:
-            try:
-                # pyrefly: ignore [missing-attribute]
-                path_nodes = nx.bidirectional_shortest_path(
-                    graph, source_id, target_symbol
-                )
-                via_symbol_name = True
-                actual_target_symbol = target_symbol
-                self.logger.debug(
-                    f"Found path via symbol name: {source_id} → {target_symbol}"
-                )
-            # pyrefly: ignore [missing-attribute]
-            except (nx.NetworkXNoPath, nx.NodeNotFound):
-                pass
-
         # Strategy 3: chunk_id → bare_method_name (for qualified names)
-        if path_nodes is None and bare_target and bare_target in self.storage.graph:
+        for symbol in (target_symbol, bare_target):
+            if path_nodes is not None or not symbol or symbol not in graph:
+                continue
+            view = graph
+            if "." not in symbol:
+                # A call that holds only a name proves nothing about a target
+                # that shares it, or that its caller's language cannot call.
+                if not self._bare_name_is_unambiguous(symbol, target_id):
+                    continue
+                view = self._without_other_language_callers(graph, symbol, target_id)
             try:
                 # pyrefly: ignore [missing-attribute]
-                path_nodes = nx.bidirectional_shortest_path(
-                    graph, source_id, bare_target
-                )
+                path_nodes = nx.bidirectional_shortest_path(view, source_id, symbol)
                 via_symbol_name = True
-                actual_target_symbol = bare_target
-                self.logger.debug(
-                    f"Found path via bare name: {source_id} → {bare_target}"
-                )
+                actual_target_symbol = symbol
+                self.logger.debug(f"Found path via name: {source_id} → {symbol}")
             # pyrefly: ignore [missing-attribute]
             except (nx.NetworkXNoPath, nx.NodeNotFound):
                 pass
@@ -273,6 +264,26 @@ class GraphQueryEngine:
                 )
 
         return result
+
+    def _without_other_language_callers(
+        self, graph: Any, name_node: str, target_id: str
+    ) -> Any:
+        """*graph* without the calls of *name_node* that cannot reach *target_id*.
+
+        A caller or a target with no known language keeps its edge.
+        """
+        wanted = language_group(self.storage.get_node_language(target_id))
+        if not wanted:
+            return graph
+
+        def _can_call(source: str, target: str, key: str) -> bool:
+            if target != name_node:
+                return True
+            group = language_group(self.storage.get_node_language(source))
+            return not group or group == wanted
+
+        # pyrefly: ignore [missing-attribute]
+        return nx.subgraph_view(graph, filter_edge=_can_call)
 
     # pyrefly: ignore [missing-attribute]
     def _create_filtered_subgraph(self, edge_types: list[str]) -> nx.DiGraph:

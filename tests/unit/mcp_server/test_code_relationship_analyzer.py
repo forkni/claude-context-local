@@ -1645,3 +1645,37 @@ class TestSharedCalleeNames:
         single, counts = self._callees(tmp_path / "one", [], "active", hits[:1])
         assert single == hits[:1]
         assert "unresolved" not in counts
+
+
+class TestOldDecoratedChunkId:
+    """A property getter and setter share a file, a kind and a name."""
+
+    GETTER = "src/a.py:10-12:decorated_definition:A.size"
+    SETTER = "src/a.py:14-19:decorated_definition:A.size"
+
+    def _analyzer(self, tmp_path):
+        chunks = [(self.GETTER, "size"), (self.SETTER, "size")]
+        return TestNameDoesNotMatch()._analyzer(tmp_path, chunks)[0]
+
+    @pytest.mark.parametrize(
+        ("asked_lines", "answer", "other"),
+        [("15-20", SETTER, GETTER), ("5-7", GETTER, SETTER)],
+        ids=["setter-moved-down", "getter-moved-up"],
+    )
+    def test_line_count_picks_the_chunk(self, tmp_path, asked_lines, answer, other):
+        report = self._analyzer(tmp_path).analyze_impact(
+            chunk_id=f"src/a.py:{asked_lines}:decorated_definition:A.size"
+        )
+
+        assert report.chunk_id == answer
+        assert report.to_dict()["other_matches"] == [other]
+
+    def test_no_single_line_count_match_returns_candidates(self, tmp_path):
+        from search.exceptions import AmbiguousSymbolError
+
+        with pytest.raises(AmbiguousSymbolError) as caught:
+            self._analyzer(tmp_path).analyze_impact(
+                chunk_id="src/a.py:40-49:decorated_definition:A.size"
+            )
+
+        assert caught.value.candidates == [self.GETTER, self.SETTER]

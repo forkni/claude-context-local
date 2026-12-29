@@ -148,7 +148,11 @@ symbol with that name is answered. `Type::method` is also tried as `Type.method`
   - One symbol are: a type with its impl blocks or constructor; the parts of a split function; a
     function with its `@overload` stubs; a property with its setter; and a C or C++ prototype with its
     definition. The type or the definition is answered, and `other_match_count` and `other_matches`
-    report the other chunks.
+    report the other chunks. When the implementation of an overload is also decorated, the first
+    decorated chunk is answered, which is normally a stub.
+  - A `chunk_id` that is gone and names one of several decorated chunks (a property getter or setter)
+    means the one with the same line count. When no one chunk has that count, the reply has
+    `candidates`.
   - Two functions with one qualified name in one file are two symbols: C++ overloads, `A::run` and
     `B::run`, or `fmt` in two trait impls of a type. Call again with a `chunk_id`.
   - A prototype is a C or C++ chunk of at most 200 characters that ends in `;` and has no body. A
@@ -157,7 +161,11 @@ symbol with that name is answered. `Type::method` is also tried as `Type.method`
   preferred.
 - `find_path` prefers a definition to a placeholder (a called name that the index could not bind). When the
   path can only end on such a call, the reply has `via_symbol_name`, and `target_resolved` has
-  `unresolved: true`: the call can mean another symbol with that name.
+  `unresolved: true`, also for a `target_chunk_id`.
+- A call that holds only a bare name ends a path only when no other definition has that name and the
+  caller's language can call the target's. Two limits: a C++ definition outside its class
+  (`Foo::bar`) is not counted under `bar`, and the one definition can still be a call that the index
+  refused to bind.
 - `search_code("find code similar to X")` compares with `X` only when one symbol has that name. If none
   or several have, it is a normal search.
 

@@ -19,6 +19,7 @@ except ImportError:
     CodeGraphStorage = None
 
 from chunking.language_registry import PSEUDO_LANGUAGES
+from chunking.language_registry import language_group as _language_group
 from chunking.relationships.relationship_types import RelationshipEdge, RelationshipType
 from graph.schema import (
     EDGE_ATTR_CONFIDENCE,
@@ -621,27 +622,11 @@ _C_FAMILY_LANGUAGES: frozenset[str] = frozenset({"c", "cpp"})
 # to be identical (e.g. separator-agnostic indexing, the fan-out cap).
 _RUST_LANGUAGES: frozenset[str] = frozenset({"rust"})
 
-# Language groups (CONTEXT.md "Language group"): languages whose code can call
-# each other directly. A language not listed here is a group of its own.
-_LANGUAGE_GROUPS: dict[str, str] = {
-    "c": "c_family",
-    "cpp": "c_family",
-    "javascript": "js_ts",
-    "typescript": "js_ts",
-    "tsx": "js_ts",
-}
-
 # Real cross-group call pairs (caller group, callee group) to keep, e.g. a
 # Python package that loads a Rust extension through pyo3. Empty on purpose:
 # no measured case exists yet (hyprzero and twozero-dev 2026-11-24 had 0 real
 # edges in 427 checked). Adding a pair needs that kind of evidence.
 _CROSS_GROUP_CALL_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
-
-
-def _language_group(language: str | None) -> str:
-    """Return the language group of *language* (itself when not grouped)."""
-    lang = language or ""
-    return _LANGUAGE_GROUPS.get(lang, lang)
 
 
 def _call_target_map(

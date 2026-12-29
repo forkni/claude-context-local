@@ -90,6 +90,23 @@ COMPOUND_EXTENSIONS: dict[str, str] = {
 # chunker instead of TreeSitterChunker.
 PSEUDO_LANGUAGES: frozenset[str] = frozenset({"td_network", "wgsl"})
 
+# Language groups (CONTEXT.md "Language group"): languages whose code can call
+# each other directly. A language not listed here is a group of its own.
+_LANGUAGE_GROUPS: dict[str, str] = {
+    "c": "c_family",
+    "cpp": "c_family",
+    "javascript": "js_ts",
+    "typescript": "js_ts",
+    "tsx": "js_ts",
+}
+
+
+def language_group(language: str | None) -> str:
+    """Return the language group of *language* (itself when not grouped)."""
+    lang = language or ""
+    return _LANGUAGE_GROUPS.get(lang, lang)
+
+
 # Pseudo-language extensions that are plain suffixes (unlike the compound
 # keys above), so get_supported_extensions() adds them by name.
 WGSL_EXTENSION = ".wgsl"
