@@ -153,6 +153,11 @@ _LSP_INIT_ID = 1
 # platform makes a branch unreachable, a stub takes the place of its module. A
 # config path that does not exist makes the server use these settings instead,
 # and keeps the project root as import root.
+#
+# Two limits. Import roots that the project sets itself (extraPaths,
+# executionEnvironments) are not used, so an import through them gets no edge.
+# When a module next to the caller and one in the project root have the same
+# name, the import resolves to the one in the root.
 _SERVER_SETTINGS: dict[str, dict[str, Any]] = {
     "basedpyright": {
         "analysis": {
