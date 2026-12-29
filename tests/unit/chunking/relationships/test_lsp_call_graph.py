@@ -442,9 +442,11 @@ class TestSessionCapabilityCheck:
             self.deadline_exceeded = False
             self.stderr_tail: list[str] = []
             self._init_result = init_result
+            self.init_params: dict = {}
 
         def request(self, method, params, req_id=None):
             if method == "initialize":
+                self.init_params = params
                 if self._init_result is None:
                     return None
                 return {"jsonrpc": "2.0", "id": req_id, "result": self._init_result}
@@ -496,6 +498,22 @@ class TestSessionCapabilityCheck:
             tmp_path, {"capabilities": {"callHierarchyProvider": True}}, caplog
         )
         assert not any("callHierarchyProvider" in r.message for r in records)
+
+    def test_initialize_names_the_project_as_workspace_folder(
+        self, tmp_path: Path
+    ) -> None:
+        """basedpyright does not use rootUri. Without a workspace folder it cannot
+        resolve imports from the project root, so calls to them get no edge."""
+        client = self._FakeLspClient({"capabilities": {"callHierarchyProvider": True}})
+
+        LSPResolver()._session(client, [], tmp_path, {}, _LOG, 100.0, 0)
+
+        (folder,) = client.init_params["workspaceFolders"]
+        assert folder["uri"] == client.init_params["rootUri"]
+        assert _uri_to_path(folder["uri"]) == tmp_path
+        # Without this capability the server does not ask for our settings, and
+        # the pyright config of the project applies.
+        assert client.init_params["capabilities"]["workspace"]["configuration"] is True
 
 
 # ---------------------------------------------------------------------------
