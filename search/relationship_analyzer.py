@@ -12,6 +12,8 @@ from __future__ import annotations
 import builtins
 import dataclasses
 import logging
+import re
+from collections.abc import Callable, Hashable
 from typing import TYPE_CHECKING, Any
 
 from chunking.language_registry import PSEUDO_LANGUAGES
@@ -90,10 +92,24 @@ class SharedNameError(Exception):
         self.chunk_ids = chunk_ids
 
 
+def qualified_name(chunk_id: str) -> str:
+    """The name *chunk_id* carries, with ``::`` written as ``.``.
+
+    A C++ definition outside its class is stored as ``Type::method``.
+    """
+    hint = derive_symbol_hint(chunk_id)
+    name = hint[1] if hint is not None else re.split(r"(?<!:):(?!:)", chunk_id)[-1]
+    return name.replace("::", ".")
+
+
+def _ends_in_name(qualified: str, name: str) -> bool:
+    """True if *qualified* is *name* or ends in ``.<name>``."""
+    return qualified == name or qualified.endswith(f".{name}")
+
+
 def name_matches(chunk_id: str, symbol_name: str) -> bool:
     """True if *chunk_id* names *symbol_name*, bare or class-qualified."""
-    last_seg = chunk_id.split(":")[-1]
-    return last_seg == symbol_name or last_seg.split(".")[-1] == symbol_name
+    return _ends_in_name(qualified_name(chunk_id), symbol_name.replace("::", "."))
 
 
 def name_forms(symbol_name: str) -> list[str]:
@@ -108,11 +124,17 @@ def name_forms(symbol_name: str) -> list[str]:
 
 def _nodes_ending_with(graph_storage: Any, symbol_name: str) -> list[str]:
     """Graph node ids ending in ``:<name>`` (bare) or ``.<name>`` (qualified)."""
-    return [
-        n
-        for n in GraphView(graph_storage).node_ids()
-        if n.endswith(f":{symbol_name}") or n.endswith(f".{symbol_name}")
-    ]
+    name = symbol_name.replace("::", ".")
+    last = name.rsplit(".", 1)[-1]
+    matches: list[str] = []
+    for n in GraphView(graph_storage).node_ids():
+        if not n.endswith(last):
+            continue  # cheap test first: the graph can hold many nodes
+        qualified = qualified_name(n)
+        # A node that is only the name is a placeholder, not a chunk.
+        if qualified.endswith(f".{name}") or (qualified == name and n != name):
+            matches.append(n)
+    return matches
 
 
 def _is_symbol_chunk(chunk_id: str, exclude_dirs: list[str] | None) -> bool:
@@ -125,15 +147,82 @@ def _is_symbol_chunk(chunk_id: str, exclude_dirs: list[str] | None) -> bool:
     )
 
 
+def _one_per_symbol(chunk_ids: list[str]) -> list[str]:
+    """One chunk_id for each symbol among *chunk_ids*, in their order.
+
+    In one file, two functions with one qualified name are two symbols
+    (overloads, ``fmt`` in two trait impls). One symbol are only the parts of a
+    split function, and decorated chunks next to their implementation
+    (``@overload`` stubs) or next to each other (a property and its setter).
+    """
+    parsed_ids = []
+    for c in chunk_ids:
+        parsed = ChunkId.parse(c)
+        kind = parsed.kind if parsed is not None else None
+        name = (normalize_path_lower(_chunk_id_path_for_hint(c)), qualified_name(c))
+        parsed_ids.append((c, kind, name))
+    implemented = {
+        name
+        for _, kind, name in parsed_ids
+        if kind in _CALLABLE_KINDS and kind != "decorated_definition"
+    }
+    by_symbol: dict[Hashable, str] = {}
+    for c, kind, name in parsed_ids:
+        key: Hashable
+        if kind not in _CALLABLE_KINDS:
+            key = dedup_key(c)
+        elif kind == "split_block":
+            key = ("split", name)
+        elif kind == "decorated_definition":
+            if name in implemented:
+                continue
+            key = ("decorated", name)
+        else:
+            key = c
+        by_symbol.setdefault(key, c)
+    return list(by_symbol.values())
+
+
+def _is_prototype(result: Any) -> bool:
+    """True if the chunk is a declaration with no body (``void run(int);``)."""
+    metadata = getattr(result, "metadata", None)
+    text = metadata.get("content_preview") if isinstance(metadata, dict) else None
+    return isinstance(text, str) and text.rstrip().endswith(";") and "{" not in text
+
+
+def _drop_extra_chunks(chunk_ids: list[str], load: Callable[[str], Any]) -> list[str]:
+    """*chunk_ids* without those that only seem to be another symbol.
+
+    A graph node whose chunk is gone is dropped, and so is a prototype next to
+    its definition. The header often leaves the namespace out, so one name can
+    be the end of the other.
+    """
+    loaded = {c: result for c in chunk_ids if (result := load(c))}
+    if not loaded:
+        return chunk_ids
+    prototypes = {c for c, result in loaded.items() if _is_prototype(result)}
+    defined = [qualified_name(c) for c in loaded if c not in prototypes]
+
+    def _is_defined(chunk_id: str) -> bool:
+        name = qualified_name(chunk_id)
+        return any(_ends_in_name(d, name) or _ends_in_name(name, d) for d in defined)
+
+    return [c for c in loaded if c not in prototypes or not _is_defined(c)]
+
+
 def only_definition(
-    chunk_ids: list[str], graph_storage: Any, path_hint: str | None
+    chunk_ids: list[str],
+    graph_storage: Any,
+    path_hint: str | None,
+    load: Callable[[str], Any] | None = None,
 ) -> list[str]:
     """The chunks of the one symbol that *chunk_ids* define.
 
     Placeholders are no definitions, as in
-    ``GraphQueryEngine._bare_name_is_unambiguous``. The parts of a split function
-    are one symbol; an impl block and a constructor (``Timer.Timer``) are part of
-    their type. A definition in *path_hint* wins.
+    ``GraphQueryEngine._bare_name_is_unambiguous``. An impl block and a
+    constructor (``Timer.Timer``) are part of their type; see
+    ``_one_per_symbol`` for the rest. A definition in *path_hint* wins. *load*
+    reads a chunk, and is used only when several symbols seem to be left.
 
     Raises:
         SharedNameError: Several symbols are left.
@@ -154,22 +243,17 @@ def only_definition(
         return parsed is None or parsed.kind not in _NOT_A_DEFINITION_KINDS
 
     def _constructs(chunk_id: str) -> bool:
-        parts = chunk_id.split(":")[-1].split(".")
+        parts = qualified_name(chunk_id).split(".")
         return len(parts) > 1 and parts[-1] == parts[-2]
 
     chunk_ids = [c for c in chunk_ids if _defines(c)] or chunk_ids
     chunk_ids = [c for c in chunk_ids if not _constructs(c)] or chunk_ids
-    by_symbol: dict[str, str] = {}
-    for c in chunk_ids:
-        # An @overload stub and its implementation differ only in the kind.
-        parsed = ChunkId.parse(c)
-        is_callable = parsed is not None and parsed.kind in _CALLABLE_KINDS
-        path = normalize_path_lower(_chunk_id_path_for_hint(c))
-        by_symbol.setdefault(
-            f"{path}:{c.split(':')[-1]}" if is_callable else dedup_key(c), c
-        )
-    if len(by_symbol) > 1:
-        raise SharedNameError(list(by_symbol.values()))
+    symbols = _one_per_symbol(chunk_ids)
+    if len(symbols) > 1 and load is not None:
+        chunk_ids = _drop_extra_chunks(chunk_ids, load)
+        symbols = _one_per_symbol(chunk_ids)
+    if len(symbols) > 1:
+        raise SharedNameError(symbols)
     # An @overload stub has no body, so the implementation goes first. When every
     # chunk is decorated the order stays: the first can be a property getter.
     return sorted(chunk_ids, key=lambda c: ":decorated_definition:" in c)
@@ -961,7 +1045,9 @@ class RelationshipAnalyzer:
                         if not is_pseudo_language_node(graph_storage, n)
                     ]
             if strict_name_match:
-                matches = only_definition(matches, graph_storage, path_hint)
+                matches = only_definition(
+                    matches, graph_storage, path_hint, self.searcher.get_by_chunk_id
+                )
             found = self._first_loadable(
                 graph_storage, matches, strict_name_match, path_hint
             )
@@ -995,7 +1081,12 @@ class RelationshipAnalyzer:
         if not candidates:
             # Don't guess: the nearest search hit is another symbol.
             return None
-        only = only_definition([r.chunk_id for r in candidates], None, path_hint)
+        only = only_definition(
+            [r.chunk_id for r in candidates],
+            None,
+            path_hint,
+            self.searcher.get_by_chunk_id,
+        )
         candidates.sort(key=lambda r: r.chunk_id != only[0])
 
         best = candidates[0]
@@ -1114,7 +1205,7 @@ class RelationshipAnalyzer:
         Returns:
             The target, its chunk_id, and the other chunks with its name that
             are not symbols of their own (the impl blocks of a struct, overload
-            stubs, a TouchDesigner operator next to real code).
+            stubs, a prototype, a TouchDesigner operator next to real code).
 
         Raises:
             AmbiguousSymbolError: Several symbols have the name.
@@ -1136,11 +1227,17 @@ class RelationshipAnalyzer:
                 for c in self._same_name_chunks(asked_name, None)
                 if normalize_path_lower(_chunk_id_path_for_hint(c)) == path
             ]
-            for c in in_file:
-                if dedup_key(c) == dedup_key(chunk_id):
-                    return self.searcher.get_by_chunk_id(c), c, []
+            same = [c for c in in_file if dedup_key(c) == dedup_key(chunk_id)]
+            if same:
+                # Two overloads share the file, kind and name: that is no answer.
+                try:
+                    first = only_definition(same, None, None)[0]
+                except SharedNameError as shared:
+                    raise self._ambiguous(asked_name, shared) from None
+                return self.searcher.get_by_chunk_id(first), first, []
             # "a.py:run" means the function run before a method A.run.
-            full = [c for c in in_file if c.split(":")[-1] == asked_name]
+            wanted = asked_name.replace("::", ".")
+            full = [c for c in in_file if qualified_name(c) == wanted]
             in_file = full or in_file
 
         pool = in_file or self._same_name_chunks(asked_name, exclude_dirs)
@@ -1154,17 +1251,27 @@ class RelationshipAnalyzer:
         graph_storage = self._graph_storage()
         real_code = [c for c in pool if not is_pseudo_language_node(graph_storage, c)]
         try:
-            definitions = only_definition(real_code or pool, graph_storage, None)
+            definitions = only_definition(
+                real_code or pool,
+                graph_storage,
+                None,
+                self.searcher.get_by_chunk_id,
+            )
         except SharedNameError as shared:
             raise self._ambiguous(asked_name, shared) from None
         if found_id != definitions[0]:
             # The first match was in an excluded folder, or only a part of the type.
             found_id = definitions[0]
             found = self.searcher.get_by_chunk_id(found_id)
+
+        def _part_key(c: str) -> str:
+            # The parts of a split function are listed once.
+            return dedup_key(c) if ":split_block:" in c else c
+
         others: dict[str, str] = {}
         for c in pool:
-            others.setdefault(dedup_key(c), c)
-        others.pop(dedup_key(found_id), None)
+            others.setdefault(_part_key(c), c)
+        others.pop(_part_key(found_id), None)
         return found, found_id, list(others.values())
 
     def _not_found(

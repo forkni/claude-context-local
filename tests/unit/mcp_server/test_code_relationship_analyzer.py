@@ -1147,9 +1147,10 @@ class TestNameDoesNotMatch:
     TRAIT = "src/frames.rs:53-57:trait:ProgramFrames"
     OTHER = "src/lib.rs:64-66:function:error"
 
-    def _analyzer(self, tmp_path, chunks, hits=()):
-        """Analyzer over a real graph; *chunks* are (chunk_id, name) pairs and
-        *hits* is what the semantic search returns, best first."""
+    def _analyzer(self, tmp_path, chunks, hits=(), previews=None):
+        """Analyzer over a real graph; *chunks* are (chunk_id, name) pairs,
+        *hits* is what the semantic search returns, best first, and *previews*
+        maps a chunk_id to the text its metadata holds."""
         from graph.graph_queries import GraphQueryEngine
         from graph.graph_storage import CodeGraphStorage
 
@@ -1158,6 +1159,8 @@ class TestNameDoesNotMatch:
             path, _, kind = chunk_id.split(":")[:3]
             storage.add_node(chunk_id, name, kind, path, "rust")
         known = {chunk_id: _make_mock_result(chunk_id) for chunk_id, _ in chunks}
+        for chunk_id, text in (previews or {}).items():
+            known[chunk_id].metadata["content_preview"] = text
         searcher = Mock()
         searcher.get_by_chunk_id.side_effect = lambda cid, **kwargs: known.get(cid)
         searcher.search.return_value = [_make_mock_result(cid) for cid in hits]
@@ -1409,6 +1412,92 @@ class TestNameDoesNotMatch:
         report = analyzer.analyze_impact(chunk_id="src/gone.rs:3-9:function:main")
 
         assert report.chunk_id == moved
+
+
+class TestWhatIsOneSymbol:
+    """Chunk ids are the ones the C, C++, Rust and Python chunkers write."""
+
+    _analyzer = TestNameDoesNotMatch._analyzer
+    _ambiguous = TestNameDoesNotMatch._ambiguous
+
+    HEADER = "w.h:9-9:method:Out.execute"
+    SOURCE = "w.cpp:10-12:function:n.Out::execute"
+    PREVIEWS = {
+        HEADER: "void execute(int x);",
+        SOURCE: "void Out::execute(int x) {\n  publish(x);\n}",
+    }
+
+    def _execute(self, tmp_path):
+        chunks = [(self.HEADER, "execute"), (self.SOURCE, "Out::execute")]
+        analyzer, _ = self._analyzer(tmp_path, chunks, previews=self.PREVIEWS)
+        return analyzer
+
+    @pytest.mark.parametrize("asked", ["execute", "Out.execute", "Out::execute"])
+    def test_header_prototype_and_definition_answer_the_definition(
+        self, tmp_path, asked
+    ):
+        report = self._execute(tmp_path).analyze_impact(symbol_name=asked)
+
+        assert report.chunk_id == self.SOURCE
+        assert report.to_dict()["other_matches"] == [self.HEADER]
+
+    def test_prototype_with_no_definition_is_answered(self, tmp_path):
+        analyzer, _ = self._analyzer(
+            tmp_path,
+            [(self.HEADER, "execute")],
+            previews={self.HEADER: self.PREVIEWS[self.HEADER]},
+        )
+
+        assert analyzer.analyze_impact(symbol_name="execute").chunk_id == self.HEADER
+
+    def test_class_with_an_out_of_line_constructor_is_the_class(self, tmp_path):
+        cls = "w.h:5-12:class:n.Out"
+        declared = "w.h:7-7:method:Out.Out"
+        defined = "w.cpp:7-9:function:n.Out::Out"
+        analyzer, _ = self._analyzer(
+            tmp_path, [(cls, "Out"), (declared, "Out"), (defined, "Out::Out")]
+        )
+
+        assert analyzer.analyze_impact(symbol_name="Out").chunk_id == cls
+
+    @pytest.mark.parametrize(
+        ("first", "second", "asked"),
+        [
+            ("x.cpp:1-5:function:A::run", "x.cpp:7-9:function:B::run", "run"),
+            ("o.cpp:1-3:function:add", "o.cpp:4-6:function:add", "add"),
+            ("a.rs:3-5:method:A.fmt", "a.rs:8-10:method:A.fmt", "A.fmt"),
+        ],
+        ids=["two-classes-one-file", "overloads", "two-trait-impls"],
+    )
+    def test_two_functions_in_one_file_are_shared(self, tmp_path, first, second, asked):
+        name = first.split(":", 3)[3]
+        analyzer, _ = self._analyzer(
+            tmp_path, [(first, name), (second, second.split(":", 3)[3])]
+        )
+
+        error = self._ambiguous(analyzer, symbol_name=asked)
+
+        assert error.candidates == [first, second]
+
+    def test_old_chunk_id_that_fits_two_overloads_raises(self, tmp_path):
+        ids = ["o.cpp:1-3:function:add", "o.cpp:4-6:function:add"]
+        analyzer, _ = self._analyzer(tmp_path, [(c, "add") for c in ids])
+
+        error = self._ambiguous(analyzer, chunk_id="o.cpp:20-22:function:add")
+
+        assert error.candidates == ids
+
+    def test_two_definitions_in_two_files_stay_shared(self, tmp_path):
+        first = "a.cpp:1-5:function:publish"
+        second = "b.cpp:1-5:function:publish"
+        previews = {first: "void publish() {\n}", second: "void publish() {\n}"}
+        analyzer, _ = self._analyzer(
+            tmp_path, [(first, "publish"), (second, "publish")], previews=previews
+        )
+
+        error = self._ambiguous(analyzer, symbol_name="publish")
+
+        assert error.candidates == [first, second]
 
 
 class TestSharedCalleeNames:
