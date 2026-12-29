@@ -149,7 +149,8 @@ symbol with that name is answered. `Type::method` is also tried as `Type.method`
     report the other chunks.
   - Two functions with one qualified name in one file are two symbols: C++ overloads, `A::run` and
     `B::run`, or `fmt` in two trait impls of a type. Call again with a `chunk_id`.
-  - A prototype is a chunk of at most 200 characters that ends in `;` and has no body.
+  - A prototype is a C or C++ chunk of at most 200 characters that ends in `;` and has no body. A
+    prototype with a bare name pairs only with a definition of that exact name.
   - `find_path` still uses the first match.
 - A `chunk_id` may leave out the line range (`path:kind:name` or `path:name`): the symbol in that file is
   preferred.

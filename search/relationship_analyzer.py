@@ -16,7 +16,11 @@ import re
 from collections.abc import Callable, Hashable
 from typing import TYPE_CHECKING, Any
 
-from chunking.language_registry import PSEUDO_LANGUAGES
+from chunking.language_registry import (
+    EXT_TO_LANGUAGE,
+    PSEUDO_LANGUAGES,
+    extension_key,
+)
 from graph.graph_queries import GraphQueryEngine, RelationshipEntry, TraversalBudget
 from graph.schema import is_phantom_node
 from search.chunk_id import ChunkId, dedup_key, derive_symbol_hint
@@ -183,8 +187,14 @@ def _one_per_symbol(chunk_ids: list[str]) -> list[str]:
     return list(by_symbol.values())
 
 
-def _is_prototype(result: Any) -> bool:
-    """True if the chunk is a declaration with no body (``void run(int);``)."""
+def _is_prototype(chunk_id: str, result: Any) -> bool:
+    """True if the chunk is a C or C++ declaration with no body (``void run(int);``).
+
+    A Rust or C# method with no body is a symbol of its own.
+    """
+    path = _chunk_id_path_for_hint(chunk_id)
+    if EXT_TO_LANGUAGE.get(extension_key(path)) not in ("c", "cpp"):
+        return False
     metadata = getattr(result, "metadata", None)
     text = metadata.get("content_preview") if isinstance(metadata, dict) else None
     return isinstance(text, str) and text.rstrip().endswith(";") and "{" not in text
@@ -194,18 +204,24 @@ def _drop_extra_chunks(chunk_ids: list[str], load: Callable[[str], Any]) -> list
     """*chunk_ids* without those that only seem to be another symbol.
 
     A graph node whose chunk is gone is dropped, and so is a prototype next to
-    its definition. The header often leaves the namespace out, so one name can
-    be the end of the other.
+    its definition. The header often leaves the namespace out, so a qualified
+    name can be the end of another. A bare name must be the same name: ``run``
+    does not declare ``Worker::run``.
     """
     loaded = {c: result for c in chunk_ids if (result := load(c))}
     if not loaded:
         return chunk_ids
-    prototypes = {c for c, result in loaded.items() if _is_prototype(result)}
+    prototypes = {c for c, result in loaded.items() if _is_prototype(c, result)}
     defined = [qualified_name(c) for c in loaded if c not in prototypes]
 
     def _is_defined(chunk_id: str) -> bool:
         name = qualified_name(chunk_id)
-        return any(_ends_in_name(d, name) or _ends_in_name(name, d) for d in defined)
+        return name in defined or any(
+            "." in name
+            and "." in d
+            and (_ends_in_name(d, name) or _ends_in_name(name, d))
+            for d in defined
+        )
 
     return [c for c in loaded if c not in prototypes or not _is_defined(c)]
 
@@ -1022,6 +1038,17 @@ class RelationshipAnalyzer:
         """
         # Tier 1: graph exact-name lookup + suffix scan
         graph_storage = self._graph_storage()
+        hint_path = normalize_path_lower(path_hint) if path_hint else None
+
+        def _wanted(node_id: str) -> bool:
+            # An excluded chunk must not keep the search tier from running. The
+            # file that a chunk_id names is never excluded.
+            if not exclude_dirs or ChunkId.parse(node_id) is None:
+                return True
+            path = _chunk_id_path_for_hint(node_id)
+            return normalize_path_lower(path) == hint_path or matches_directory_filter(
+                path, None, exclude_dirs
+            )
 
         if graph_storage is not None and hasattr(graph_storage, "get_nodes_by_name"):
             # Name-resolution fence (ADR-0062): the strict path recovers
@@ -1035,9 +1062,14 @@ class RelationshipAnalyzer:
                 )
             else:
                 matches = graph_storage.get_nodes_by_name(symbol_name)
+            matches = [n for n in matches if _wanted(n)]
             scanned = not matches
             if scanned:
-                matches = _nodes_ending_with(graph_storage, symbol_name)
+                matches = [
+                    n
+                    for n in _nodes_ending_with(graph_storage, symbol_name)
+                    if _wanted(n)
+                ]
                 if strict_name_match:
                     matches = [
                         n
@@ -1056,7 +1088,11 @@ class RelationshipAnalyzer:
                 # an unresolved self call) while the real chunk ends in the name.
                 found = self._first_loadable(
                     graph_storage,
-                    _nodes_ending_with(graph_storage, symbol_name),
+                    [
+                        n
+                        for n in _nodes_ending_with(graph_storage, symbol_name)
+                        if _wanted(n)
+                    ],
                     strict_name_match,
                     path_hint,
                 )
@@ -1231,7 +1267,12 @@ class RelationshipAnalyzer:
             if same:
                 # Two overloads share the file, kind and name: that is no answer.
                 try:
-                    first = only_definition(same, None, None)[0]
+                    first = only_definition(
+                        same,
+                        self._graph_storage(),
+                        None,
+                        self.searcher.get_by_chunk_id,
+                    )[0]
                 except SharedNameError as shared:
                     raise self._ambiguous(asked_name, shared) from None
                 return self.searcher.get_by_chunk_id(first), first, []

@@ -1503,6 +1503,59 @@ class TestWhatIsOneSymbol:
 
         assert error.candidates == [first, second]
 
+    @pytest.mark.parametrize(
+        ("declared", "defined", "asked", "text"),
+        [
+            (
+                "src/r.rs:2-2:method:Runner.run",
+                "src/main.rs:10-14:function:run",
+                "run",
+                "fn run(&self);",
+            ),
+            (
+                "api.h:5-5:function:execute",
+                "w.cpp:1-4:function:Worker::execute",
+                "execute",
+                "void execute(int);",
+            ),
+        ],
+        ids=["trait-method-and-free-function", "c-prototype-and-class-method"],
+    )
+    def test_unrelated_declaration_stays_a_symbol(
+        self, tmp_path, declared, defined, asked, text
+    ):
+        analyzer, _ = self._analyzer(
+            tmp_path,
+            [(declared, asked), (defined, defined.split(":", 3)[3])],
+            previews={declared: text},
+        )
+
+        error = self._ambiguous(analyzer, symbol_name=asked)
+
+        assert error.candidates == [declared, defined]
+
+    def test_old_chunk_id_skips_a_forward_declaration(self, tmp_path):
+        declared = "w.c:3-3:function:helper"
+        defined = "w.c:20-30:function:helper"
+        analyzer, _ = self._analyzer(
+            tmp_path,
+            [(declared, "helper"), (defined, "helper")],
+            previews={declared: "static void helper(int x);"},
+        )
+
+        report = analyzer.analyze_impact(chunk_id="w.c:40-50:function:helper")
+
+        assert report.chunk_id == defined
+
+    def test_excluded_graph_match_leaves_the_search_hits(self, tmp_path):
+        double = "tests/fake.py:1-9:class:Svc"
+        real = "scripts/svc.sh:1-9:function:Svc"
+        analyzer, _ = self._analyzer(tmp_path, [(double, "Svc")], hits=[real])
+
+        report = analyzer.analyze_impact(symbol_name="Svc", exclude_dirs=["tests/"])
+
+        assert report.chunk_id == real
+
 
 class TestSharedCalleeNames:
     """An edge that holds only a name is recovered only when one symbol has it."""
