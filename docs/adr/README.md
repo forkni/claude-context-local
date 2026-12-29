@@ -102,6 +102,7 @@ for avoiding re-litigating settled questions.
 | [0094](0094-borrow-chunk-embeddings-from-sibling-checkouts.md) | Borrow chunk embeddings from the other checkouts of the same git repository | accepted | 2026-11-29 |
 | [0095](0095-rust-leading-attributes-and-doc-comments.md) | Rust chunks start at the item's attributes and doc comments | accepted | 2026-12-23 |
 | [0096](0096-resolve-call-edges-against-the-whole-graph.md) | Resolve call edges against every chunk in the graph, on every index pass | accepted | 2026-12-24 |
+| [0097](0097-follow-git-ignore-rules.md) | Keep files that Git ignores out of the index | accepted | 2026-12-29 |
 
 ## Adding a new ADR
 

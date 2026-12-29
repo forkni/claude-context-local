@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from mcp_server.config_schema import arg
 from mcp_server.enricher_specs import ENRICHER_SPECS
+from mcp_server.index_freshness import growth_warning
 from mcp_server.search_factory import get_searcher
 from mcp_server.services import get_config, get_state
 from mcp_server.storage_manager import get_project_storage_dir
@@ -373,7 +374,7 @@ class SearchOrchestrator:
 
     async def _maybe_reindex(
         self, plan: SearchPlan, deadline: float | None = None
-    ) -> tuple[bool, str] | dict:
+    ) -> tuple[bool, str, str | None] | dict:
         """Block A: auto-reindex under an exclusive write lock, if the index is stale.
 
         Split out from the former ``_execute`` so ``run()`` can hold a single
@@ -392,14 +393,16 @@ class SearchOrchestrator:
           search waits for it until the deadline, then returns the busy reply
           with the ``job_id`` while the reindex goes on.
 
-        Returns ``(reindexed, lock_project)`` on success: ``reindexed`` is
-        forwarded to ``_search`` for the ``ExecutionOutcome``, and
+        Returns ``(reindexed, lock_project, held_back)`` on success:
+        ``reindexed`` is forwarded to ``_search`` for the ``ExecutionOutcome``,
         ``lock_project`` is the read-lock key ``run()`` uses for the search
-        that follows. Returns a dict for a DimensionMismatchError or the busy
+        that follows, and ``held_back`` is the ``growth_warning`` text when the
+        reindex was not started because of it (ADR-0097), else None. Returns a dict for a DimensionMismatchError or the busy
         reply.
         """
         current_project = get_state().current_project
         reindexed_flag = False
+        held_back = None
         if plan.auto_reindex and current_project:
             # Cheap, lock-free staleness pre-check (merkle snapshot mtime + quick
             # change-detector diff) — no lock, no HybridSearcher/embedder needed.
@@ -434,6 +437,12 @@ class SearchOrchestrator:
                         f"[AUTO_REINDEX] skipped for {current_project} — "
                         "another reindex is already running"
                     )
+                elif held_back := await asyncio.to_thread(
+                    growth_warning, current_project
+                ):
+                    logger.warning(
+                        f"[AUTO_REINDEX] held back for {current_project} — {held_back}"
+                    )
                 else:
                     run = await auto_reindex.start(
                         current_project, plan.max_age_minutes
@@ -455,7 +464,7 @@ class SearchOrchestrator:
         from mcp_server.server import PROJECT_ROOT
 
         lock_project = current_project or str(PROJECT_ROOT)
-        return reindexed_flag, lock_project
+        return reindexed_flag, lock_project, held_back
 
     @staticmethod
     async def _wait_external_writer(project: str, deadline: float) -> dict | None:
@@ -920,7 +929,7 @@ class SearchOrchestrator:
         early = await self._maybe_reindex(plan, deadline)
         if isinstance(early, dict):
             return early
-        reindexed_flag, lock_project = early
+        reindexed_flag, lock_project, held_back = early
 
         # Another process (e.g. tools/batch_index.py) rewriting this index is
         # invisible to the in-process lock below: wait for it until the same
@@ -966,4 +975,10 @@ class SearchOrchestrator:
             outcome = await self._search(plan, reindexed_flag)
             if isinstance(outcome, dict):
                 return outcome
-            return self._assemble(plan, outcome)
+            response = self._assemble(plan, outcome)
+            if held_back:
+                response["index_refresh_held_back"] = True
+                response["system_message"] = (
+                    f"{held_back} {response.get('system_message') or ''}".rstrip()
+                )
+            return response
