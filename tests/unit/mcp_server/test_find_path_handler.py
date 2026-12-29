@@ -801,3 +801,95 @@ async def test_name_shared_only_in_search_hits(dec_state, tmp_path):
 
     assert result["endpoint"] == "target"
     assert result["candidates"] == hits
+
+
+@pytest.mark.asyncio
+async def test_target_chunk_id_without_an_edge_gives_no_path(dec_state, tmp_path):
+    """run calls b.py helper and a bare helper: neither is a call of a.py helper."""
+    result = await _ask(
+        dec_state,
+        tmp_path,
+        {"source": "run", "target_chunk_id": _HELPER_A},
+        _TWO_HELPERS,
+    )
+
+    assert result["path_found"] is False
+
+
+@pytest.mark.asyncio
+async def test_path_by_name_to_a_chunk_id_is_marked(dec_state, tmp_path):
+    from graph.graph_storage import CodeGraphStorage
+
+    storage = CodeGraphStorage("t", storage_dir=tmp_path)
+    storage.add_node(_CALLER, "run", "function", "a.py", "python")
+    storage.add_node(_REAL, "start", "method", "b.py", "python")
+    storage.add_call_edge(_CALLER, "start")
+    searcher = Mock()
+    searcher.graph_storage = storage
+    with (
+        patch("mcp_server.tools.decorators.get_state", return_value=dec_state),
+        patch("mcp_server.tools.search_handlers.get_searcher", return_value=searcher),
+    ):
+        result = await handle_find_path({"source": "run", "target_chunk_id": _REAL})
+
+    assert result["path_found"] is True
+    assert result["target_resolved"] == {
+        "chunk_id": _REAL,
+        "resolution_method": "chunk_id",
+        "unresolved": True,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        ["s.py:1-9:split_block:helper", "s.py:10-19:split_block:helper"],
+        ["w.rs:1-9:struct:helper", "w.rs:11-40:impl:helper"],
+        ["a.py:1-9:class:helper", "a.py:3-5:method:helper.helper"],
+        ["w.cpp:3-6:function:n.helper", "w.h:3-3:function:n.helper"],
+    ],
+    ids=["split-function", "struct-and-impl", "class-and-constructor", "prototype"],
+)
+async def test_call_by_name_reaches_a_symbol_in_several_chunks(
+    dec_state, tmp_path, chunks
+):
+    """run calls the bare name only: the chunks are still one symbol."""
+    from graph.graph_storage import CodeGraphStorage
+
+    storage = CodeGraphStorage("t", storage_dir=tmp_path)
+    storage.add_node(_CALLER, "run", "function", "a.py", "python")
+    for chunk_id in chunks:
+        path, _, kind = chunk_id.split(":")[:3]
+        storage.add_node(chunk_id, "helper", kind, path, "python")
+    storage.add_call_edge(_CALLER, "helper")
+    searcher = Mock()
+    searcher.graph_storage = storage
+    searcher.get_by_chunk_id.side_effect = lambda cid, **kwargs: Mock(
+        chunk_id=cid,
+        metadata={
+            "content_preview": "void helper();" if ".h:" in cid else "def f(): pass"
+        },
+    )
+    with (
+        patch("mcp_server.tools.decorators.get_state", return_value=dec_state),
+        patch("mcp_server.tools.search_handlers.get_searcher", return_value=searcher),
+    ):
+        result = await handle_find_path({"source": "run", "target_chunk_id": chunks[0]})
+
+    assert result["path_found"] is True
+
+
+@pytest.mark.asyncio
+async def test_old_setter_chunk_id_gives_the_setter(dec_state, tmp_path):
+    getter = "p.py:10-12:decorated_definition:T.x"
+    setter = "p.py:14-19:decorated_definition:T.x"
+
+    result = await _ask(
+        dec_state,
+        tmp_path,
+        {"source": "run", "target_chunk_id": "p.py:19-24:decorated_definition:T.x"},
+        [(getter, "x"), (setter, "x")],
+    )
+
+    assert result["target_resolved"]["chunk_id"] == setter

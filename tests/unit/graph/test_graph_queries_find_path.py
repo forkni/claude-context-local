@@ -335,3 +335,65 @@ def test_find_path_multiple_edge_types_traversed(query_engine, graph_storage):
     assert result is not None
     assert result["path_length"] == 3
     assert set(result["edge_types_traversed"]) == {"calls", "imports", "inherits"}
+
+
+# ---------------------------------------------------------------------------
+# A call that holds only a name: it proves a path to one definition only
+# ---------------------------------------------------------------------------
+
+_MAIN = "main.py:1-9:function:main"
+_A_RUN = "a.py:1-9:method:A.run"
+_B_RUN = "b.py:1-9:method:B.run"
+
+
+def _calls_by_name(storage, callers, targets, name="run"):
+    """Real nodes for *callers* and *targets*; each caller calls the bare *name*."""
+    for chunk_id, language in [*callers, *targets]:
+        path, _, kind, qualified = chunk_id.split(":")
+        bare = qualified.split(".")[-1]
+        storage.add_node(chunk_id, bare, kind, path, language=language)
+    for chunk_id, _ in callers:
+        storage.add_call_edge(chunk_id, name)
+
+
+def test_call_by_name_is_no_path_to_a_shared_name(query_engine, graph_storage):
+    _calls_by_name(
+        graph_storage, [(_MAIN, "python")], [(_A_RUN, "python"), (_B_RUN, "python")]
+    )
+
+    assert query_engine.find_path(_MAIN, _A_RUN) is None
+
+
+def test_call_by_name_reaches_the_only_definition(query_engine, graph_storage):
+    _calls_by_name(graph_storage, [(_MAIN, "python")], [(_A_RUN, "python")])
+
+    result = query_engine.find_path(_MAIN, _A_RUN)
+
+    assert result["via_symbol_name"] == "run"
+    assert result["path"][-1]["node"]["chunk_id"] == _A_RUN
+
+
+def test_call_by_name_does_not_cross_languages(query_engine, graph_storage):
+    target = "lib.rs:1-9:function:run"
+    _calls_by_name(graph_storage, [(_MAIN, "python")], [(target, "rust")])
+
+    assert query_engine.find_path(_MAIN, target) is None
+
+
+def test_call_by_name_takes_a_caller_of_the_same_language(query_engine, graph_storage):
+    """The shortest path ends on a Python caller; the longer Rust one counts."""
+    start = "start.rs:1-9:function:start"
+    helper = "main.rs:1-9:function:helper"
+    target = "lib.rs:1-9:function:run"
+    _calls_by_name(
+        graph_storage, [(_MAIN, "python"), (helper, "rust")], [(target, "rust")]
+    )
+    graph_storage.add_node(start, "start", "function", "start.rs", language="rust")
+    graph_storage.add_call_edge(start, _MAIN, is_resolved=True)
+    graph_storage.add_call_edge(start, "middle")
+    graph_storage.add_call_edge("middle", helper, is_resolved=True)
+
+    result = query_engine.find_path(start, target)
+
+    ids = [step["node"]["chunk_id"] for step in result["path"]]
+    assert ids == [start, "middle", helper, target]

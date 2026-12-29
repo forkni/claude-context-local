@@ -296,6 +296,33 @@ def narrow_to_asked(chunk_ids: list[str], chunk_id: str, symbol_name: str) -> li
     )
 
 
+def match_decorated(chunk_ids: list[str], chunk_id: str) -> str | None:
+    """Which of several decorated chunks a *chunk_id* which is gone means.
+
+    A property getter and its setter share a file, a kind and a name, and their
+    lines move together: the line count tells them apart, the start line does
+    not. None when this does not apply (fewer than two such chunks, or a
+    *chunk_id* without a line range).
+
+    Raises:
+        SharedNameError: No single chunk has the line count of *chunk_id*.
+    """
+    asked = ChunkId.parse(chunk_id)
+    if asked is None or asked.kind != "decorated_definition":
+        return None
+    same = [c for c in chunk_ids if dedup_key(c) == dedup_key(chunk_id)]
+    if len(same) < 2:
+        return None
+    fits = [
+        c
+        for c in same
+        if (parsed := ChunkId.parse(c)) and parsed.line_count == asked.line_count
+    ]
+    if len(fits) != 1:
+        raise SharedNameError(same)
+    return fits[0]
+
+
 def symbol_candidates(
     symbol_name: str,
     searcher: Any,
@@ -1283,16 +1310,21 @@ class RelationshipAnalyzer:
             )
             if in_file and dedup_key(in_file[0]) == dedup_key(chunk_id):
                 # Two overloads share the file, kind and name: that is no answer.
+                siblings: list[str] = []
                 try:
-                    first = only_definition(
-                        in_file,
-                        self._graph_storage(),
-                        None,
-                        self.searcher.get_by_chunk_id,
-                    )[0]
+                    first = match_decorated(in_file, chunk_id)
+                    if first is not None:
+                        siblings = [c for c in in_file if c != first]
+                    else:
+                        first = only_definition(
+                            in_file,
+                            self._graph_storage(),
+                            None,
+                            self.searcher.get_by_chunk_id,
+                        )[0]
                 except SharedNameError as shared:
                     raise self._ambiguous(asked_name, shared) from None
-                return self.searcher.get_by_chunk_id(first), first, []
+                return self.searcher.get_by_chunk_id(first), first, siblings
 
         pool = in_file or self._same_name_chunks(asked_name, exclude_dirs)
         if not pool:
