@@ -1577,8 +1577,16 @@ class TestSharedCalleeNames:
 
     @pytest.mark.parametrize(
         ("target", "expected"),
-        [("fs::read_all", ["src/a.cpp:1-9:function:fs.read_all"]), ("net::close", [])],
-        ids=["qualifier-picks-one", "other-qualifier"],
+        [
+            ("fs::read_all", ["src/a.cpp:1-9:function:fs.read_all"]),
+            ("net::close", []),
+            ("x::y::fs::read_all", ["src/a.cpp:1-9:function:fs.read_all"]),
+            (
+                "fs<std::pair<int, int>>::read_all",
+                ["src/a.cpp:1-9:function:fs.read_all"],
+            ),
+        ],
+        ids=["qualifier-picks-one", "other-qualifier", "long-qualifier", "template"],
     )
     def test_qualified_name_keeps_its_qualifier(self, tmp_path, target, expected):
         chunks = [

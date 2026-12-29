@@ -1030,23 +1030,33 @@ class RelationshipAnalyzer:
         """
         # Single colons only: C++ writes a call to another namespace "ns::name".
         symbol = re.split(r"(?<!:):(?!:)", node_id)[-1]
-        leaf = symbol.rsplit("::", 1)[-1]
+        # Template arguments are no part of a chunk's name (Foo<int>::bar).
+        stripped = 0 if "operator" in symbol else 1
+        while stripped:
+            symbol, stripped = re.subn(r"<[^<>]*>", "", symbol)
+        parts = symbol.split("::")
+        leaf = parts[-1]
         # Builtins and common method names stay unresolved, as at index time
         # (graph_integration._resolve_call_target): len() or append() is not a
         # project function that happens to have that name.
         if hasattr(builtins, leaf) or leaf in _COMMON_METHODS:
             return None, False
         parsed = ChunkId.parse(node_id)
-        try:
-            found = self._resolve_by_symbol(
-                symbol.replace("::", "."),
-                exclude_dirs,
-                strict_name_match=True,
-                path_hint=parsed.file_path if parsed else None,
-            )
-        except SharedNameError:
-            return None, True
-        return found, False
+        # A chunk name keeps only the innermost parent, so "b::C::m" is looked
+        # up as "b.C.m", then "C.m". A qualified call never falls back to "m".
+        for first in range(max(len(parts) - 1, 1)):
+            try:
+                found = self._resolve_by_symbol(
+                    ".".join(parts[first:]),
+                    exclude_dirs,
+                    strict_name_match=True,
+                    path_hint=parsed.file_path if parsed else None,
+                )
+            except SharedNameError:
+                return None, True
+            if found is not None:
+                return found, False
+        return None, False
 
     # ------------------------------------------------------------------
     # Target resolution

@@ -28,9 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   symbol) and the caller's language can call the target's. `target_resolved.unresolved` is now set for a `target_chunk_id` too. Paths to
   shared names such as `new` or `map` that rest on such a call are no longer found. No reindex.
 
-- **A C++ call written `ns::name` keeps its qualifier** — `find_connections` cut it to `name`. It now
-  finds `ns.name`, and no longer lists an unrelated `name` for a library call such as `json::array`.
-  No reindex.
+- **A C++ call stored as `ns::name` keeps its qualifier** — `find_connections` cut it to `name`. It now
+  finds `ns.name`, and no longer lists an unrelated `name` for a library call such as
+  `nlohmann::json::array` (stored as `json::array`). Longer qualifiers and template arguments are
+  trimmed to match. No reindex.
 
 - **Small fixes** — `install_pytorch_cuda.bat` stops when the venv cannot be made, warns when PyTorch
   cannot use the GPU, and no longer names old versions. The installation guide reinstalls a corrupted
