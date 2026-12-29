@@ -105,7 +105,13 @@ class TestLspClientDispatch:
         assert writes[0]["id"] == "srv-1"
         python, basedpyright = writes[0]["result"]
         assert python is None
-        assert basedpyright["analysis"]["autoSearchPaths"] is True
+        # These keys keep the pyright config and the stubs of the project out.
+        # The real-server tests below prove the effect, but only with [lsp].
+        assert basedpyright["analysis"] == {
+            "configFilePath": "code-search-no-config.json",
+            "stubPath": "code-search-no-stubs",
+            "autoSearchPaths": True,
+        }
         assert client._responses == {}  # server->client requests aren't responses
 
 
@@ -339,10 +345,20 @@ def test_call_to_a_function_in_another_package_gives_an_edge(tmp_path: Path) -> 
     [
         ("pyrightconfig.json", '{"defineConstant": {"DEBUG_BUILD": false}}'),
         ("pyproject.toml", "[tool.pyright.defineConstant]\nDEBUG_BUILD = false\n"),
+        (
+            "pyproject.toml",
+            "[tool.basedpyright.defineConstant]\nDEBUG_BUILD = false\n",
+        ),
         ("typings/helpers.pyi", "def helper() -> int: ...\n"),
         ("stubs/helpers.pyi", "def helper() -> int: ...\n"),
     ],
-    ids=["pyrightconfig", "pyproject", "typings-folder", "configured-stubs"],
+    ids=[
+        "pyrightconfig",
+        "pyproject-pyright",
+        "pyproject-basedpyright",
+        "typings-folder",
+        "configured-stubs",
+    ],
 )
 def test_pyright_settings_of_the_project_hide_no_edge(
     tmp_path: Path, path: str, body: str

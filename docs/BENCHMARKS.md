@@ -490,7 +490,32 @@ Relevance grades: 3 = primary target, 2 = expected, 1 = acceptable/hard-negative
 
 **Runner**: `scripts/benchmark/run_sscg_benchmark.py` (shell wrapper: `scripts/benchmark/run_benchmark.sh`)
 
-### Results (2026-11-22b, 60 new commit-mined queries — current canon-of-record)
+### Results (2026-12-28, LSP workspace folder — current canon-of-record)
+
+Provenance: HEAD `0a2d17e0` (PR #132), full reindex, 268 files / 3,771 chunks, 4,157 LSP edges
+(2,142 in the previous pin). Same runner and flags as below. 63q r1 == r2 bit-identical.
+
+| Dataset | Queries | MRR | Recall@5 | Recall@10 | Recall@20 | NDCG@5 | pool_hit_rate |
+|---|---|---|---|---|---|---|---|
+| Canonical (`golden_dataset.json`, A–F excl. D) | 63 | **0.8474** | 0.6403 | 0.7384 | 0.8129 | — | 1.0000 |
+| Expanded (`golden_dataset_expanded.json`, non-D, 193 queries) | 193 | **0.7046** | 0.6151 | 0.7522 | 0.8179 | — | 0.9534 |
+| F-via-similar (anchor-chunk view, whole-63q aggregate) | 63 | **0.8912** | 0.6321 | 0.7557 | 0.8097 | — | 1.0000 |
+
+Drift against the 11-22b pin: MRR (+0.0049 / -0.0008 / -0.0023) and recall@20 (-0.0141 / -0.0035 /
+-0.0158) are inside the ±0.02 band on every view. Recall@10 has no band; it fell by 0.0243 on 193q.
+
+The drift is not the effect of the LSP change. That was measured on its own, on two indexes of the
+same files: MRR +0.0017 / +0.0023 / 0, recall@20 +0.0327 / +0.0055 / +0.0172, recall@5 -0.0082 on
+193q (95% bootstrap CI -0.0173 to -0.0013).
+
+**An index of a clean export is not comparable with this pin.** The adaptive split size depends on the
+highest cyclomatic complexity in the project. The git-ignored `tools/summarize_audit.py` sets it to 120
+here; without that file it is 64, and unchanged functions are split at other lines. An export of tracked
+files at `03212f19`, indexed the same day, gave 193q recall@10 0.7702 (193q paired delta -0.0179, 95%
+bootstrap CI -0.0343 to -0.0022), with identical lists under the old and the new search code. How much of
+that gap comes from the split size, and how much from the files that changed in between, is not measured.
+
+### Results (2026-11-22b, 60 new commit-mined queries — superseded 2026-12-28)
 
 Provenance: `evaluation/CANON_20261122B_H_EXPANSION.md`, HEAD `a42f1300`, index of 254 files /
 3,402 chunks. The expanded set grows from 133 to 193 scored queries (H100-H159, labelled
