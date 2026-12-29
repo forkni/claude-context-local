@@ -82,9 +82,10 @@ if %ERRORLEVEL% neq 0 (
 echo =================================================
 if defined CUDA_MISSING (
     echo [WARNING] Installed, but PyTorch cannot use the GPU.
-    nvidia-smi -L 2>nul | findstr /b "GPU " >nul
+    nvidia-smi -L 2>nul | findstr /b /c:"GPU " >nul
     if errorlevel 1 (
-        echo No NVIDIA GPU was found. Use scripts\batch\sync_dependencies.bat --cpu for the CPU build.
+        echo No NVIDIA GPU was detected. If you have one, install or update the driver, R580 or newer.
+        echo Otherwise use scripts\batch\sync_dependencies.bat --cpu for the CPU build.
     ) else (
         echo Update the NVIDIA driver to R580 or newer, then run this script again.
     )
