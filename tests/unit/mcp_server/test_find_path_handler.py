@@ -650,7 +650,8 @@ async def _ask(dec_state, tmp_path, arguments, chunks, *, hits=(), previews=None
         text = (previews or {}).get(chunk_id, "def f():\n    pass")
         return Mock(chunk_id=chunk_id, metadata={"content_preview": text})
 
-    known = {chunk_id: _result(chunk_id) for chunk_id, _ in chunks}
+    # The caller has a chunk too: a graph node without one is no answer.
+    known = {chunk_id: _result(chunk_id) for chunk_id, _ in [(_CALLER, "run"), *chunks]}
     searcher = Mock()
     searcher.graph_storage = storage
     searcher.get_by_chunk_id.side_effect = lambda cid, **kwargs: known.get(cid)
@@ -893,7 +894,7 @@ async def test_node_without_a_chunk_is_no_answer(dec_state, tmp_path):
     searcher = Mock()
     searcher.graph_storage = storage
     searcher.get_by_chunk_id.side_effect = lambda cid, **kwargs: (
-        None if cid != getter else Mock(chunk_id=cid, metadata={})
+        Mock(chunk_id=cid, metadata={}) if cid in (_CALLER, getter) else None
     )
     with (
         patch("mcp_server.tools.decorators.get_state", return_value=dec_state),
