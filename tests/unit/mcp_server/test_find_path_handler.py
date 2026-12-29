@@ -650,8 +650,9 @@ async def _ask(dec_state, tmp_path, arguments, chunks, *, hits=(), previews=None
         text = (previews or {}).get(chunk_id, "def f():\n    pass")
         return Mock(chunk_id=chunk_id, metadata={"content_preview": text})
 
-    # The caller has a chunk too: a graph node without one is no answer.
-    known = {chunk_id: _result(chunk_id) for chunk_id, _ in [(_CALLER, "run"), *chunks]}
+    # The caller and the search hits have chunks too: without one, no answer.
+    with_chunk = [_CALLER, *[chunk_id for chunk_id, _ in chunks], *hits]
+    known = {chunk_id: _result(chunk_id) for chunk_id in with_chunk}
     searcher = Mock()
     searcher.graph_storage = storage
     searcher.get_by_chunk_id.side_effect = lambda cid, **kwargs: known.get(cid)
