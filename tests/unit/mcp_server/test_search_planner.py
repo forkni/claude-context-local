@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, Mock, patch
 
+import pytest
+
 from mcp_server.tools.search_orchestrator import PlanRedirect, SearchPlan, SearchPlanner
 
 
@@ -435,3 +437,64 @@ class TestAnchorCacheByModelName:
         assert "model-B" in _ic._ANCHOR_EMBEDDINGS_CACHE
         assert call_counts["a"] > 0
         assert call_counts["b"] > 0
+
+
+# ---------------------------------------------------------------------------
+# Anchor of a "similar to X" redirect
+# ---------------------------------------------------------------------------
+
+
+class TestSimilarAnchor:
+    """The redirect answers about X itself, or not at all."""
+
+    CLASS = "search/types.py:1-90:class:ImpactReport"
+    METHOD = "search/types.py:40-60:method:ImpactReport.to_dict"
+
+    def _anchor(self, symbol):
+        from mcp_server.tools.search_orchestrator import _similar_anchor
+
+        searcher = MagicMock()
+        searcher.search.return_value = [
+            MagicMock(chunk_id=self.CLASS),
+            MagicMock(chunk_id=self.METHOD),
+        ]
+        return _similar_anchor(searcher, symbol)
+
+    @pytest.mark.parametrize(
+        ("symbol", "expected"),
+        [
+            ("ImpactReport", CLASS),
+            ("ImpactReport.to_dict", METHOD),
+            ("ImpactReport::to_dict", METHOD),
+            ("ImpactReport.render_html", None),
+        ],
+        ids=["top-hit", "lower-hit", "double-colon", "no-such-symbol"],
+    )
+    def test_only_a_hit_with_the_name_is_used(self, symbol, expected):
+        assert self._anchor(symbol) == expected
+
+    @pytest.mark.parametrize(
+        ("ids", "expected"),
+        [
+            (["a.py:1-9:function:main", "b.py:1-9:function:main"], None),
+            (["a.rs:20-90:impl:main", "a.rs:1-9:struct:main"], "a.rs:1-9:struct:main"),
+            (
+                ["a.cs:5-9:constructor:main.main", "a.cs:1-90:class:main"],
+                "a.cs:1-90:class:main",
+            ),
+            (
+                [f"x.py:{i}-{i}:function:other{i}" for i in range(1, 20)]
+                + ["a.py:1-9:function:main"],
+                "a.py:1-9:function:main",
+            ),
+        ],
+        ids=["two-symbols", "struct-and-impl", "class-and-constructor", "low-rank"],
+    )
+    def test_a_shared_name_is_not_guessed(self, ids, expected):
+        from mcp_server.tools.search_orchestrator import _similar_anchor
+
+        searcher = MagicMock()
+        searcher.search.side_effect = lambda _q, k: [
+            MagicMock(chunk_id=c) for c in ids[:k]
+        ]
+        assert _similar_anchor(searcher, "main") == expected

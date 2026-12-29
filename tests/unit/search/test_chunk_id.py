@@ -531,3 +531,31 @@ class TestDeriveSymbolHint:
         path, name = derive_symbol_hint("search\\reranker.py:36-137:method:rerank")
         assert path == "search/reranker.py"
         assert name == "rerank"
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("tools/b.py:function:main", ("tools/b.py", "main")),
+            ("F:/proj/a.py:method:Cls.run", ("F:/proj/a.py", "Cls.run")),
+            ("F:/proj/a.py:main", ("F:/proj/a.py", "main")),
+            ("src/a.cs:constructor:Foo.Foo", ("src/a.cs", "Foo.Foo")),
+            ("tools/b.py:function:template", ("tools/b.py", "template")),
+            ("tools/b.py:type", ("tools/b.py", "type")),
+            ("tools/b.py:module_preamble", None),
+            ("src/a.rs:Timer::start", ("src/a.rs", "Timer::start")),
+            ("src/a.rs:method:Timer::start", ("src/a.rs", "Timer::start")),
+        ],
+        ids=[
+            "kind",
+            "kind-drive-letter",
+            "drive-letter",
+            "csharp-kind",
+            "name-like-a-kind-after-kind",
+            "name-like-a-kind",
+            "nameless-kind",
+            "double-colon",
+            "kind-double-colon",
+        ],
+    )
+    def test_shorthand_without_line_range(self, raw, expected):
+        assert derive_symbol_hint(raw) == expected

@@ -85,6 +85,7 @@ def _make_analyzer(
             name, []
         )
         storage.graph.nodes.return_value = []
+        storage.graph.nodes.get.return_value = {}  # no placeholder nodes
         graph_engine = MagicMock()
         graph_engine.storage = storage
         analyzer.graph_engine = graph_engine
@@ -235,6 +236,7 @@ def _make_fenced_analyzer(
     storage.get_nodes_by_name.side_effect = _by_name
     storage.get_node_language.side_effect = lambda cid: languages.get(cid, "")
     storage.graph.nodes.return_value = list(languages)
+    storage.graph.nodes.get.return_value = {}  # no placeholder nodes
     graph_engine = MagicMock()
     graph_engine.storage = storage
     analyzer.graph_engine = graph_engine
@@ -300,8 +302,8 @@ class TestEnrichCallers(TestCase):
             )
         )
 
-        callers, stale, exact, recovered, ambiguous = analyzer._enrich_callers(
-            [entry], None
+        callers, stale, exact, recovered, ambiguous, _unresolved = (
+            analyzer._enrich_callers([entry], None)
         )
         self.assertEqual(len(callers), 1)
         self.assertEqual(callers[0]["confidence"], "exact")
@@ -322,8 +324,8 @@ class TestEnrichCallers(TestCase):
             )
         )
 
-        callers, stale, exact, recovered, ambiguous = analyzer._enrich_callers(
-            [entry], None
+        callers, stale, exact, recovered, ambiguous, _unresolved = (
+            analyzer._enrich_callers([entry], None)
         )
         self.assertEqual(len(callers), 1)
         self.assertEqual(callers[0]["confidence"], "ambiguous")
@@ -350,8 +352,8 @@ class TestEnrichCallers(TestCase):
             graph_nodes_map=graph_nodes_map,
         )
 
-        callers, stale, exact, recovered, ambiguous = analyzer._enrich_callers(
-            [entry], None
+        callers, stale, exact, recovered, ambiguous, _unresolved = (
+            analyzer._enrich_callers([entry], None)
         )
         self.assertEqual(len(callers), 1)
         self.assertEqual(callers[0]["confidence"], "recovered")
@@ -368,8 +370,8 @@ class TestEnrichCallers(TestCase):
         # Exact lookup: always None; graph: no engine; search: empty
         analyzer, _ = _make_analyzer()
 
-        callers, stale, exact, recovered, ambiguous = analyzer._enrich_callers(
-            [entry], None
+        callers, stale, exact, recovered, ambiguous, _unresolved = (
+            analyzer._enrich_callers([entry], None)
         )
         self.assertEqual(len(callers), 0)
         self.assertEqual(stale, 1)
@@ -405,8 +407,8 @@ class TestEnrichCallers(TestCase):
             graph_nodes_map=graph_nodes_map,
         )
 
-        callers, stale, exact, recovered, ambiguous = analyzer._enrich_callers(
-            entries, None
+        callers, stale, exact, recovered, ambiguous, _unresolved = (
+            analyzer._enrich_callers(entries, None)
         )
         self.assertEqual(len(callers), 2)  # exact + recovered
         self.assertEqual(exact, 1)
@@ -436,8 +438,8 @@ class TestEnrichCallees(TestCase):
             )
         )
 
-        callees, stale, exact, recovered, ambiguous = analyzer._enrich_callees(
-            [entry], None
+        callees, stale, exact, recovered, ambiguous, _unresolved = (
+            analyzer._enrich_callees([entry], None)
         )
         self.assertEqual(len(callees), 1)
         self.assertEqual(callees[0]["confidence"], "exact")
@@ -478,8 +480,8 @@ class TestEnrichCallees(TestCase):
 
         analyzer, _ = _make_analyzer(search_side_effect=_search)
 
-        callees, stale, exact, recovered, ambiguous = analyzer._enrich_callees(
-            [entry], None
+        callees, stale, exact, recovered, ambiguous, _unresolved = (
+            analyzer._enrich_callees([entry], None)
         )
         self.assertEqual(len(callees), 0)
         self.assertEqual(stale, 1)
@@ -496,8 +498,8 @@ class TestEnrichCallees(TestCase):
 
         analyzer, _ = _make_analyzer(search_side_effect=_search)
 
-        callees, stale, exact, recovered, ambiguous = analyzer._enrich_callees(
-            [entry], None
+        callees, stale, exact, recovered, ambiguous, _unresolved = (
+            analyzer._enrich_callees([entry], None)
         )
         self.assertEqual(len(callees), 0)
         self.assertEqual(stale, 1)
@@ -514,8 +516,8 @@ class TestEnrichCallees(TestCase):
 
         analyzer, _ = _make_analyzer(search_side_effect=_search)
 
-        callees, stale, exact, recovered, ambiguous = analyzer._enrich_callees(
-            [entry], None
+        callees, stale, exact, recovered, ambiguous, _unresolved = (
+            analyzer._enrich_callees([entry], None)
         )
         self.assertEqual(len(callees), 0)
         self.assertEqual(stale, 1)
@@ -535,8 +537,8 @@ class TestEnrichCallees(TestCase):
             ),
         )
 
-        callees, stale, exact, recovered, ambiguous = analyzer._enrich_callees(
-            [entry], None
+        callees, stale, exact, recovered, ambiguous, _unresolved = (
+            analyzer._enrich_callees([entry], None)
         )
         self.assertEqual(len(callees), 1)
         self.assertEqual(callees[0]["confidence"], "recovered")
@@ -1028,9 +1030,14 @@ class TestPhantomShadowEndToEndFiltering(TestCase):
                 _FakeResult(chunk_id=cid) if cid == caller else None
             ),
         )
-        direct_callers, _stale, exact_count, _recovered_count, ambiguous_count = (
-            analyzer._enrich_callers(entries, exclude_dirs=None)
-        )
+        (
+            direct_callers,
+            _stale,
+            exact_count,
+            _recovered_count,
+            ambiguous_count,
+            _unresolved,
+        ) = analyzer._enrich_callers(entries, exclude_dirs=None)
         self.assertEqual(len(direct_callers), 1)
         self.assertEqual(
             direct_callers[0]["confidence"],

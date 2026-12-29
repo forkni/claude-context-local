@@ -290,6 +290,7 @@ async def test_resolve_tier1_graph_name_exact():
 
     mock_gs = Mock()
     mock_gs.get_nodes_by_name.return_value = ["file.py:1-10:function:my_func"]
+    mock_gs.graph.nodes.get.return_value = {}  # not a placeholder
 
     mock_searcher = Mock()
     mock_searcher.graph_storage = mock_gs
@@ -344,6 +345,25 @@ async def test_resolve_tier1_suffix_dot():
 
     assert chunk_id == "MyClass.my_method"
     assert info["resolution_method"] == "graph_lookup"
+
+
+@pytest.mark.asyncio
+async def test_resolve_tier2_finds_a_name_below_the_first_hits():
+    """find_path looks as deep as find_connections, so both find the symbol."""
+    from mcp_server.tools.search_handlers import _resolve_symbol_to_chunk_id
+
+    ids = [f"file.py:{i}-{i}:function:other{i}" for i in range(1, 21)]
+    ids.append("file.py:90-99:function:my_func")
+    mock_gs = Mock()
+    mock_gs.get_nodes_by_name.return_value = []
+    mock_gs.graph.nodes.return_value = []
+    mock_searcher = Mock()
+    mock_searcher.graph_storage = mock_gs
+    mock_searcher.search.side_effect = lambda _q, k: [Mock(chunk_id=c) for c in ids[:k]]
+
+    chunk_id, _ = await _resolve_symbol_to_chunk_id("my_func", mock_searcher)
+
+    assert chunk_id == ids[-1]
 
 
 @pytest.mark.asyncio
@@ -437,6 +457,7 @@ async def test_resolve_tier1_path_hint_drive_letter_safe():
     mock_gs = Mock()
     # Same-file match is NOT first in raw graph-index order.
     mock_gs.get_nodes_by_name.return_value = [other_file, same_file]
+    mock_gs.graph.nodes.get.return_value = {}  # not a placeholder
 
     mock_searcher = Mock()
     mock_searcher.graph_storage = mock_gs
@@ -519,3 +540,81 @@ async def test_unmatched_source_name_returns_candidates_not_a_path(
         "path_found": False,
         "candidates": [near],
     }
+
+
+# ---------------------------------------------------------------------------
+# Placeholder nodes (unresolved call targets) over a real graph
+# ---------------------------------------------------------------------------
+
+_CALLER = "a.py:1-9:function:run"
+_REAL = "b.py:1-9:method:Timer.start"
+
+
+async def _find_path_to(target, dec_state, tmp_path, *, linked):
+    """find_path from _CALLER to *target*. The call is stored under the bare
+    name; with *linked* there is also an edge to the real chunk."""
+    from graph.graph_storage import CodeGraphStorage
+
+    storage = CodeGraphStorage("t", storage_dir=tmp_path)
+    storage.add_node(_CALLER, "run", "function", "a.py", "python")
+    storage.add_call_edge(_CALLER, target)
+    storage.add_node(_REAL, "start", "method", "b.py", "python")
+    if linked:
+        storage.add_call_edge(_CALLER, _REAL, is_resolved=True)
+    # The server reads a saved graph, and load() indexes placeholders by name.
+    storage.save()
+    storage.load()
+
+    searcher = Mock()
+    searcher.graph_storage = storage
+    searcher.search.return_value = []
+    with (
+        patch("mcp_server.tools.decorators.get_state", return_value=dec_state),
+        patch("mcp_server.tools.search_handlers.get_searcher", return_value=searcher),
+    ):
+        return await handle_find_path({"source": "run", "target": target})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["start", "Timer.start"], ids=["bare", "qualified"])
+async def test_path_ends_on_the_real_symbol(dec_state, tmp_path, target):
+    result = await _find_path_to(target, dec_state, tmp_path, linked=True)
+
+    assert result["path_found"] is True
+    assert result["target_resolved"]["chunk_id"] == _REAL
+    assert "unresolved" not in result["target_resolved"]
+
+
+@pytest.mark.asyncio
+async def test_path_to_a_placeholder_is_kept_and_marked(dec_state, tmp_path):
+    """No edge reaches the real chunk: the path to the bare name still counts."""
+    result = await _find_path_to("start", dec_state, tmp_path, linked=False)
+
+    assert result["path_found"] is True
+    assert result["via_symbol_name"] == "start"
+    assert result["target_resolved"]["chunk_id"] == _REAL
+    assert result["target_resolved"]["unresolved"] is True
+
+
+@pytest.mark.asyncio
+async def test_no_path_names_the_real_symbol(dec_state, tmp_path):
+    """Neither node is reachable from Timer.start, so the reply is about run."""
+    from graph.graph_storage import CodeGraphStorage
+
+    storage = CodeGraphStorage("t", storage_dir=tmp_path)
+    storage.add_node(_CALLER, "run", "function", "a.py", "python")
+    storage.add_node(_REAL, "start", "method", "b.py", "python")
+    storage.add_call_edge(_CALLER, "run")
+    storage.save()
+    storage.load()
+    searcher = Mock()
+    searcher.graph_storage = storage
+    with (
+        patch("mcp_server.tools.decorators.get_state", return_value=dec_state),
+        patch("mcp_server.tools.search_handlers.get_searcher", return_value=searcher),
+    ):
+        result = await handle_find_path({"source": "Timer.start", "target": "run"})
+
+    assert result["path_found"] is False
+    assert result["target"]["chunk_id"] == _CALLER
+    assert "unresolved" not in result["target_resolved"]

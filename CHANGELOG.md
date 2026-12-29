@@ -19,6 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolved now returns candidates. A lookup by a name that several symbols share reports
   `other_match_count` and `other_matches`. No reindex.
 
+- **Four more replies no longer guess a symbol** — no reindex.
+  - `find_connections`: a call that holds only a name which several symbols share (`new`, `push`) was
+    listed as an arbitrary one of them, tagged "recovered". Such calls are now counted as `unresolved` in
+    `callee_confidence` / `caller_confidence` and not listed. In a sample of 401 functions of a large
+    Rust project, 1,287 of 1,652 "recovered" callees were such picks.
+  - A `chunk_id` without its line range (`path:kind:name`) could be answered from another file. The file is
+    now preferred, and `other_matches` lists the rest when the answer is in another file.
+  - `search_code("find code similar to X")` used the nearest search hit for `X`. It now uses `X` itself, or
+    runs a normal search when no symbol, or more than one, has that name.
+  - `find_path` ended on a placeholder when the target name also had a definition. It now ends on the
+    definition, and marks `target_resolved` as `unresolved` when only a call by name leads there. For a name that the
+    graph does not have, it now checks 30 search hits, as `find_connections` does (was 5).
+
 - **"CPU-only" install now installs the PyTorch CPU build** (#127) — `install-windows.cmd`
   option 2 ran the same `uv sync` as CUDA mode, so a PC with no NVIDIA GPU downloaded the 1.9 GB
   CUDA wheel. It now installs `torch 2.13.0+cpu` (122 MB) through the new
