@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A `chunk_id` without its line range (`path:kind:name`) could be answered from another file. The file is
     now preferred, and `other_matches` lists the rest when the answer is in another file.
   - `search_code("find code similar to X")` used the nearest search hit for `X`. It now uses `X` itself, or
-    runs a normal search when no symbol has that name.
+    runs a normal search when no symbol, or more than one, has that name.
   - `find_path` ended on a placeholder when the target name also had a definition. It now ends on the
     definition, and marks `target_resolved` as `unresolved` when only a call by name leads there. For a name that the
     graph does not have, it now checks 30 search hits, as `find_connections` does (was 5).

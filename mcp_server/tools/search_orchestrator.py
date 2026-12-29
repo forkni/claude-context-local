@@ -44,7 +44,13 @@ from search.exceptions import DimensionMismatchError
 from search.graph_scoring_stage import GraphScoringStage
 from search.index_write_lock import is_index_write_locked
 from search.intent_classifier import IntentClassifier, IntentDecision, QueryIntent
-from search.relationship_analyzer import name_forms, name_matches
+from search.relationship_analyzer import (
+    NAME_SEARCH_DEPTH,
+    SharedNameError,
+    name_forms,
+    name_matches,
+    only_definition,
+)
 from utils.activity import INDEX_WRITE_KINDS, get_activity
 
 
@@ -337,12 +343,22 @@ def _similar_anchor(searcher: Any, symbol_name: str) -> str | None:
     """The chunk_id of *symbol_name* for a "similar to X" query, else None.
 
     The nearest search hit can be another symbol, and code similar to that one
-    does not answer the question.
+    does not answer the question. Neither does one of several symbols with the
+    name: a normal search shows them all.
     """
-    for result in searcher.search(symbol_name, k=5):
-        if any(name_matches(result.chunk_id, n) for n in name_forms(symbol_name)):
-            return result.chunk_id
-    return None
+    names = name_forms(symbol_name)
+    matches = [
+        result.chunk_id
+        for result in searcher.search(symbol_name, k=NAME_SEARCH_DEPTH)
+        if any(name_matches(result.chunk_id, name) for name in names)
+    ]
+    # "Timer" means the class, not a constructor stored as "Timer.Timer".
+    full = [c for c in matches if c.split(":")[-1] in names]
+    try:
+        only = only_definition(full or matches, None, None)
+    except SharedNameError:
+        return None
+    return only[0] if only else None
 
 
 class SearchOrchestrator:
@@ -882,7 +898,7 @@ class SearchOrchestrator:
                             {"chunk_id": anchor, "k": redirect.k}
                         )
                     logger.info(
-                        "[INTENT] No symbol with that name; using normal search."
+                        "[INTENT] No single symbol with that name; using normal search."
                     )
                 except Exception as e:  # noqa: BLE001 - resilience: optional redirect, falls back to normal search
                     logger.warning(

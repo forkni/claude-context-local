@@ -472,3 +472,29 @@ class TestSimilarAnchor:
     )
     def test_only_a_hit_with_the_name_is_used(self, symbol, expected):
         assert self._anchor(symbol) == expected
+
+    @pytest.mark.parametrize(
+        ("ids", "expected"),
+        [
+            (["a.py:1-9:function:main", "b.py:1-9:function:main"], None),
+            (["a.rs:20-90:impl:main", "a.rs:1-9:struct:main"], "a.rs:1-9:struct:main"),
+            (
+                ["a.cs:5-9:constructor:main.main", "a.cs:1-90:class:main"],
+                "a.cs:1-90:class:main",
+            ),
+            (
+                [f"x.py:{i}-{i}:function:other{i}" for i in range(1, 20)]
+                + ["a.py:1-9:function:main"],
+                "a.py:1-9:function:main",
+            ),
+        ],
+        ids=["two-symbols", "struct-and-impl", "class-and-constructor", "low-rank"],
+    )
+    def test_a_shared_name_is_not_guessed(self, ids, expected):
+        from mcp_server.tools.search_orchestrator import _similar_anchor
+
+        searcher = MagicMock()
+        searcher.search.side_effect = lambda _q, k: [
+            MagicMock(chunk_id=c) for c in ids[:k]
+        ]
+        assert _similar_anchor(searcher, "main") == expected

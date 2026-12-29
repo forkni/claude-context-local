@@ -220,40 +220,12 @@ def strip_line_range(raw: str) -> str:
 # parent kind).  Extend this mapping if new synthetic kinds appear.
 _KIND_COLLAPSE = {"split_block": "method"}
 
-#: Kinds the chunkers write between the line range and the name. Used to tell
-#: the kind from the path in an id that was written without its line range.
-_CHUNK_KINDS = frozenset(
-    {
-        "class",
-        "declaration",
-        "decorated_definition",
-        "enum",
-        "function",
-        "function_expression",
-        "generator_function_declaration",
-        "impl",
-        "include",
-        "interface",
-        "macro",
-        "merged",
-        "method",
-        "module",
-        "module_preamble",
-        "namespace",
-        "network",
-        "operator",
-        "preproc_call",
-        "preproc_conditional",
-        "split_block",
-        "struct",
-        "template",
-        "trait",
-        "type",
-        "type_definition",
-        "union",
-        "whole_file",
-    }
-)
+#: Chunks with no name after the kind.
+_NAMELESS_KINDS = frozenset({"merged", "module_preamble", "whole_file"})
+
+#: A chunk kind is one plain word. A path has a dot or a slash, so in an id that
+#: was written without its line range the two cannot be confused.
+_KIND_SHAPE = re.compile(r"[a-z_]+")
 
 #: One colon between id components; the ``::`` of ``Type::method`` is no separator.
 _SINGLE_COLON = re.compile(r"(?<!:):(?!:)")
@@ -359,10 +331,12 @@ def derive_symbol_hint(raw: str) -> tuple[str, str] | None:
     # shorthand — the last segment is the name, the rest (without a kind) the path.
     parts = _SINGLE_COLON.split(raw)
     name = parts.pop()
-    if not parts or name in _CHUNK_KINDS:
+    if not parts:
         return None
-    if len(parts) > 1 and parts[-1] in _CHUNK_KINDS:
+    if len(parts) > 1 and _KIND_SHAPE.fullmatch(parts[-1]):
         parts.pop()
+    elif name in _NAMELESS_KINDS:
+        return None
     return _canonical_path_sep(":".join(parts)), name
 
 

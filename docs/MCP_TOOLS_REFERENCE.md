@@ -147,8 +147,8 @@ symbol with that name is answered. `Type::method` is also tried as `Type.method`
 - `find_path` prefers a definition to a placeholder (a called name that the index could not bind). When the
   path can only end on such a call, the reply has `via_symbol_name`, and `target_resolved` has
   `unresolved: true`: the call can mean another symbol with that name.
-- `search_code("find code similar to X")` compares with `X` only when a symbol has that name. If none has,
-  it is a normal search.
+- `search_code("find code similar to X")` compares with `X` only when one symbol has that name. If none
+  or several have, it is a normal search.
 
 **Filter by relationship types** (v0.8.4+): Use `relationship_types` to get only specific relationship data:
 

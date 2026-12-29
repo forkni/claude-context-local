@@ -74,7 +74,7 @@ _NAMELESS_KINDS = frozenset({"module", "module_preamble", "merged"})
 _NOT_A_DEFINITION_KINDS = _NAMELESS_KINDS | {"impl", "include"}
 
 
-class _SharedNameError(Exception):
+class SharedNameError(Exception):
     """Several symbols have the name a call edge holds: none of them is the answer."""
 
 
@@ -111,6 +111,39 @@ def _is_symbol_chunk(chunk_id: str, exclude_dirs: list[str] | None) -> bool:
         and parsed.kind not in _NAMELESS_KINDS
         and matches_directory_filter(parsed.file_path, None, exclude_dirs)
     )
+
+
+def only_definition(
+    chunk_ids: list[str], graph_storage: Any, path_hint: str | None
+) -> list[str]:
+    """The chunks of the one symbol that *chunk_ids* define.
+
+    Same rule as ``GraphQueryEngine._bare_name_is_unambiguous``: placeholders
+    are no definitions. The parts of a split function are one symbol, and an
+    impl block is part of its type. A definition in *path_hint* wins.
+
+    Raises:
+        SharedNameError: Several symbols are left.
+    """
+    if graph_storage is not None:
+        view = GraphView(graph_storage)
+        chunk_ids = [c for c in chunk_ids if not is_phantom_node(view.node_attrs(c))]
+    if path_hint:
+        hint = normalize_path_lower(path_hint)
+        chunk_ids = [
+            c
+            for c in chunk_ids
+            if normalize_path_lower(_chunk_id_path_for_hint(c)) == hint
+        ] or chunk_ids
+
+    def _defines(chunk_id: str) -> bool:
+        parsed = ChunkId.parse(chunk_id)
+        return parsed is None or parsed.kind not in _NOT_A_DEFINITION_KINDS
+
+    chunk_ids = [c for c in chunk_ids if _defines(c)] or chunk_ids
+    if len({dedup_key(c) for c in chunk_ids}) > 1:
+        raise SharedNameError
+    return chunk_ids
 
 
 def symbol_candidates(
@@ -841,44 +874,9 @@ class RelationshipAnalyzer:
                 strict_name_match=True,
                 path_hint=parsed.file_path if parsed else None,
             )
-        except _SharedNameError:
+        except SharedNameError:
             return None, True
         return found, False
-
-    @staticmethod
-    def _only_definition(
-        chunk_ids: list[str], graph_storage: Any, path_hint: str | None
-    ) -> list[str]:
-        """The chunks of the one symbol that *chunk_ids* define.
-
-        Same rule as ``GraphQueryEngine._bare_name_is_unambiguous``: placeholders
-        are no definitions. The parts of a split function are one symbol, and an
-        impl block is part of its type. A definition in *path_hint* wins.
-
-        Raises:
-            _SharedNameError: Several symbols are left.
-        """
-        if graph_storage is not None:
-            view = GraphView(graph_storage)
-            chunk_ids = [
-                c for c in chunk_ids if not is_phantom_node(view.node_attrs(c))
-            ]
-        if path_hint:
-            hint = normalize_path_lower(path_hint)
-            chunk_ids = [
-                c
-                for c in chunk_ids
-                if normalize_path_lower(_chunk_id_path_for_hint(c)) == hint
-            ] or chunk_ids
-
-        def _defines(chunk_id: str) -> bool:
-            parsed = ChunkId.parse(chunk_id)
-            return parsed is None or parsed.kind not in _NOT_A_DEFINITION_KINDS
-
-        chunk_ids = [c for c in chunk_ids if _defines(c)] or chunk_ids
-        if len({dedup_key(c) for c in chunk_ids}) > 1:
-            raise _SharedNameError
-        return chunk_ids
 
     # ------------------------------------------------------------------
     # Target resolution
@@ -907,7 +905,7 @@ class RelationshipAnalyzer:
             strict_name_match: Set by the edge-recovery callers
                 (_enrich_callers/_enrich_callees): pseudo-language nodes are
                 then never candidates (ADR-0062), and a name that several
-                symbols share raises ``_SharedNameError``. The default is for user
+                symbols share raises ``SharedNameError``. The default is for user
                 lookups, which keep them reachable and also run the suffix scan
                 when the name index holds no loadable chunk.
             path_hint: File path recovered alongside symbol_name (from a stale or
@@ -943,7 +941,7 @@ class RelationshipAnalyzer:
                         if not is_pseudo_language_node(graph_storage, n)
                     ]
             if strict_name_match:
-                matches = self._only_definition(matches, graph_storage, path_hint)
+                matches = only_definition(matches, graph_storage, path_hint)
             found = self._first_loadable(
                 graph_storage, matches, strict_name_match, path_hint
             )
@@ -978,9 +976,7 @@ class RelationshipAnalyzer:
             # Don't guess: the nearest search hit is another symbol.
             return None
         if strict_name_match:
-            only = self._only_definition(
-                [r.chunk_id for r in candidates], None, path_hint
-            )
+            only = only_definition([r.chunk_id for r in candidates], None, path_hint)
             candidates = [r for r in candidates if r.chunk_id in only]
 
         type_priority = {
