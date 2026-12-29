@@ -1328,8 +1328,8 @@ class TestNameDoesNotMatch:
 
         report = analyzer.analyze_impact(symbol_name="A.go")
 
-        assert report.chunk_id == stub
-        assert report.to_dict()["other_matches"] == [body]
+        assert report.chunk_id == body
+        assert report.to_dict()["other_matches"] == [stub]
 
     def test_type_and_its_impl_block_are_one_symbol(self, tmp_path):
         impl = "src/w.rs:11-40:impl:Widget"

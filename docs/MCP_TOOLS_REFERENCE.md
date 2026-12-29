@@ -141,10 +141,13 @@ symbol with that name is answered. `Type::method` is also tried as `Type.method`
   hits). Call again with one of them as `chunk_id`. `candidates` are suggestions, not answers.
 - Several matches (`find_connections` only): an error with `match_count` and `candidates` (at most 5
   chunk_ids), and no connections. Call again with one of them as `chunk_id`, or narrow the name with
-  `Type.method` or `exclude_dirs`. A `chunk_id` that is gone gets the
-  same reply when its name fits several symbols in its file, or in other files when its file has none.
-  A type and its impl blocks or constructor are one symbol: the type is answered, and
-  `other_match_count` and `other_matches` report the impl blocks. `find_path` still uses the first match.
+  `Type.method` or `exclude_dirs`. A `chunk_id` that is gone gets the same reply when its name fits
+  several symbols in its file, or in other files when its file has none.
+  - A type and its impl blocks or constructor are one symbol, and so are overloads and their
+    implementation. The type or the implementation is answered, and `other_match_count` and
+    `other_matches` report the other chunks.
+  - Functions with the same qualified name in one file (`fmt` in two trait impls of a type) count as one.
+  - `find_path` still uses the first match.
 - A `chunk_id` may leave out the line range (`path:kind:name` or `path:name`): the symbol in that file is
   preferred.
 - `find_path` prefers a definition to a placeholder (a called name that the index could not bind). When the

@@ -1111,8 +1111,8 @@ class RelationshipAnalyzer:
 
         Returns:
             The target, its chunk_id, and the other chunks with its name that
-            are not symbols of their own (the impl blocks of a struct, a
-            TouchDesigner operator next to real code).
+            are not symbols of their own (the impl blocks of a struct, overload
+            stubs, a TouchDesigner operator next to real code).
 
         Raises:
             AmbiguousSymbolError: Several symbols have the name.
@@ -1155,6 +1155,10 @@ class RelationshipAnalyzer:
             definitions = only_definition(real_code or pool, graph_storage, None)
         except SharedNameError as shared:
             raise self._ambiguous(asked_name, shared) from None
+        # An @overload stub has no body: answer with the implementation.
+        definitions = [
+            c for c in definitions if ":decorated_definition:" not in c
+        ] or definitions
         if found_id not in definitions:
             # The first match was in an excluded folder, or only a part of the type.
             found_id = definitions[0]
