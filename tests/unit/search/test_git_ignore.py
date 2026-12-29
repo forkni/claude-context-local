@@ -112,6 +112,7 @@ def test_include_pattern_wins_over_git(repo: Path) -> None:
         (["!*"], {"main.py", "runs/keep/a.py", "runs/b.py"}),
         (["!runs", "runs/keep"], {"main.py", "runs/b.py"}),
     ],
+    ids=["subfolder", "folder", "everything", "exclude-wins"],
 )
 def test_keep_entry(repo: Path, exclude: list[str], expected: set[str]) -> None:
     _write(repo / "runs" / "keep" / "a.py")
@@ -119,6 +120,24 @@ def test_keep_entry(repo: Path, exclude: list[str], expected: set[str]) -> None:
     _write(repo / "venv" / "c.py")  # a default name: "!" does not re-admit it
 
     assert _code(repo, exclude=exclude) == expected
+
+
+@pytest.mark.parametrize(
+    "rule", ["td/Graph/", "Graph/*.json"], ids=["folder-rule", "file-rule"]
+)
+def test_touchdesigner_export_is_kept(tmp_path: Path, rule: str) -> None:
+    repo = _repo(tmp_path / "repo", f"{rule}\nruns/\n")
+    folder = "td/Graph" if rule.startswith("td") else "Graph"
+    _write(repo / "td" / "tracked.py")
+    _git(repo, "add", "td/tracked.py")
+    for name in ("net.tdgraph.json", "other.json"):
+        _write(repo / folder / name, "{}")
+        _write(repo / "runs" / "r1" / "Graph" / name, "{}")
+    dag = MerkleDAG(str(repo))
+    dag.build()
+
+    found = {p.replace("\\", "/") for p in dag.get_all_files() if "Graph" in p}
+    assert found == {f"{folder}/net.tdgraph.json"}
 
 
 def test_keep_entry_that_matches_nothing_is_reported(repo: Path) -> None:
@@ -134,7 +153,7 @@ def test_project_in_a_subfolder_of_the_repository(repo: Path) -> None:
     assert _code(repo / "pkg") == {"a.py"}
 
 
-@pytest.mark.parametrize("project", ["runs", "runs/deep"])
+@pytest.mark.parametrize("project", ["runs", "runs/deep"], ids=["itself", "parent"])
 def test_project_that_an_outer_repository_ignores_is_indexed(
     repo: Path, project: str
 ) -> None:
@@ -160,6 +179,21 @@ def test_git_not_installed_works_as_before(repo: Path, monkeypatch) -> None:
 
     monkeypatch.setattr(git_ignore.subprocess, "run", missing)
     assert _code(repo) == {"main.py", "runs/a.py"}
+
+
+def test_git_error_works_as_before(repo: Path, monkeypatch) -> None:
+    _write(repo / "runs" / "a.py")
+    failed = subprocess.CompletedProcess([], 128, b"runs/\0", b"fatal")
+    monkeypatch.setattr(git_ignore.subprocess, "run", lambda *_a, **_k: failed)
+
+    assert _code(repo) == {"main.py", "runs/a.py"}
+
+
+def test_keep_entry_by_name_does_not_walk_other_ignored_folders(repo: Path) -> None:
+    _write(repo / "runs" / "a.py")
+    path_filter = PathFilter(None, ["!scripts"], repo)
+
+    assert not path_filter.should_traverse_dir("runs")
 
 
 def test_git_hook_environment_does_not_redirect(

@@ -18,9 +18,14 @@ that starts without the entry does not add it.
    checked-out submodule.
 2. The order of the rules stays: always-ignored folders, `exclude_dirs`, `include_dirs`, default
    names, and then Git. An include pattern re-admits an ignored path, as it does for a default name.
-3. An `exclude_dirs` entry that starts with `!` keeps an ignored folder. `"!*"` turns the rule off.
-4. A search does not start its automatic re-index when the new code files are at least 200 and at
-   least half of the indexed ones. It answers from the last index and names the new folders.
+3. An `exclude_dirs` entry that starts with `!` keeps an ignored folder. For a folder inside another
+   ignored one, the entry must be the path from the root. `"!*"` turns the rule off.
+4. `Graph/*.tdgraph.json` stays in the index when Git ignores the `Graph` folder or the file itself.
+   These exports exist only for this index (ADR-0062). In a folder that is ignored as a whole, such as
+   a test run, they stay out.
+5. A search does not start its automatic re-index when the new code files are at least 200 and at
+   least half of the indexed ones, less the removed ones. It answers from the last index, without
+   later edits, and names the new folders.
    `index_directory` accepts them.
 
 ## Reasons
@@ -37,5 +42,5 @@ that starts without the entry does not add it.
   re-index drops them.
 - Each freshness check runs Git once, plus once for each checked-out submodule.
 - A folder that is untracked but not ignored is still indexed. This includes a second checkout in
-  such a folder, whose own `.gitignore` is not read. Point 4 is the guard for that case.
+  such a folder, whose own `.gitignore` is not read. Point 5 is the guard for that case.
 - A project that indexes generated files which Git ignores loses them until it gets a `!` entry.

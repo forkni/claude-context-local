@@ -53,8 +53,8 @@ def _code_files(paths: list[str]) -> list[str]:
     return [p for p in paths if extension_key(p) in supported]
 
 
-def _new_folders(changes: FileChanges) -> list[tuple[str, int]]:
-    """Added files per folder, largest first.
+def _new_folders(changes: FileChanges, added: list[str]) -> list[tuple[str, int]]:
+    """*added* files per folder, largest first.
 
     A file counts for its topmost folder that is new to the index, or for its
     own folder when the index already knows that one.
@@ -64,7 +64,7 @@ def _new_folders(changes: FileChanges) -> list[tuple[str, int]]:
         parts = path.replace("\\", "/").split("/")[:-1]
         known.update("/".join(parts[:n]) for n in range(1, len(parts) + 1))
     counts: Counter[str] = Counter()
-    for path in changes.added:
+    for path in added:
         parts = path.replace("\\", "/").split("/")[:-1]
         chain = ["/".join(parts[:n]) for n in range(1, len(parts) + 1)] or ["."]
         counts[next((f for f in chain if f not in known), chain[-1])] += 1
@@ -75,23 +75,23 @@ def growth_warning(project_path: str) -> str | None:
     """Why a search should not index the pending files on its own, or None.
 
     Folders that nothing excludes (a new checkout, test output) can multiply
-    the index. The first index of a project is never held back.
+    the index. The first index of a project is never held back, and removed
+    files count against new ones, so a renamed folder is not growth.
     """
     detector, snapshot_mgr = build_change_detector(project_path)
     if not snapshot_mgr.has_snapshot(project_path):
         return None
     changes, _dag = detector.detect_changes_from_snapshot(project_path)
-    added = len(_code_files(changes.added))
-    indexed = len(
-        _code_files([*changes.unchanged, *changes.modified, *changes.removed])
-    )
-    if added < max(GROWTH_MIN_CODE_FILES, GROWTH_RATIO * indexed):
+    added = _code_files(changes.added)
+    removed = len(_code_files(changes.removed))
+    indexed = removed + len(_code_files([*changes.unchanged, *changes.modified]))
+    if len(added) - removed < max(GROWTH_MIN_CODE_FILES, GROWTH_RATIO * indexed):
         return None
-    folders = ", ".join(f"{name} ({n})" for name, n in _new_folders(changes)[:5])
+    folders = ", ".join(f"{name} ({n})" for name, n in _new_folders(changes, added)[:5])
     return (
-        f"The index was NOT refreshed: {added} new code files would join the "
-        f"{indexed} indexed ones. Largest new folders (all files): {folders}. "
-        "Results come from the last index. Exclude the folders (.gitignore or "
+        f"The index was NOT refreshed: {len(added)} new code files would join the "
+        f"{indexed} indexed ones. Largest new folders: {folders}. Results come "
+        "from the last index, without later edits. Exclude the folders (.gitignore or "
         "exclude_dirs), or run index_directory once to accept them."
     )
 
@@ -215,6 +215,8 @@ def compute_index_freshness(
     if len(changes.added) >= ADDED_DETAIL_MIN:
         verdict["added_detail"] = {
             "code": len(_code_files(changes.added)),
-            "folders": [list(item) for item in _new_folders(changes)[:3]],
+            "folders": [
+                list(item) for item in _new_folders(changes, changes.added)[:3]
+            ],
         }
     return verdict

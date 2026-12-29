@@ -1,5 +1,6 @@
 """A sudden mass of new files is named, and a search does not index it (ADR-0097)."""
 
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -46,7 +47,9 @@ def test_first_index_is_never_held_back(project: Path) -> None:
     assert growth_warning(str(project)) is None
 
 
-@pytest.mark.parametrize(("added", "held"), [(4, False), (5, True)])
+@pytest.mark.parametrize(
+    ("added", "held"), [(4, False), (5, True)], ids=["below-half", "half"]
+)
 def test_limit_is_half_of_the_indexed_code_files(
     project: Path, added: int, held: bool
 ) -> None:
@@ -71,18 +74,33 @@ def test_files_that_are_not_code_do_not_hold_back(project: Path) -> None:
     assert growth_warning(str(project)) is None
 
 
+def test_renamed_folder_is_not_growth(project: Path) -> None:
+    _index(project)
+    (project / "src").rename(project / "lib")
+
+    assert growth_warning(str(project)) is None
+
+
+def test_warning_names_only_folders_with_code(project: Path) -> None:
+    _index(project)
+    _add(project / "media", 50, ".bin")
+    _add(project / "copy", 7)
+
+    warning = growth_warning(str(project)) or ""
+    assert "copy (7)" in warning
+    assert "media" not in warning
+
+
 def test_warning_and_verdict_name_the_topmost_new_folder(project: Path) -> None:
     _index(project)
     _add(project / "copy" / "a", 3)
     _add(project / "copy" / "b", 4)
     _add(project / "src" / "gen", 2, ".bin")
 
-    warning = growth_warning(str(project))
-    assert warning is not None
+    warning = growth_warning(str(project)) or ""
     assert "7 new code files" in warning
-    assert "copy (7), src/gen (2)" in warning
-    verdict = compute_index_freshness(str(project))
-    assert verdict is not None
+    assert "copy (7)" in warning
+    verdict = compute_index_freshness(str(project)) or {}
     assert verdict["added_detail"] == {
         "code": 7,
         "folders": [["copy", 7], ["src/gen", 2]],
@@ -90,7 +108,9 @@ def test_warning_and_verdict_name_the_topmost_new_folder(project: Path) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("warning", [None, "NOT refreshed: copy (7)"])
+@pytest.mark.parametrize(
+    "warning", [None, "NOT refreshed: copy (7)"], ids=["normal", "held-back"]
+)
 async def test_search_starts_no_reindex_when_held_back(warning) -> None:
     module = "mcp_server.tools.search_orchestrator"
     state = Mock(current_project="/p")
@@ -110,3 +130,31 @@ async def test_search_starts_no_reindex_when_held_back(warning) -> None:
 
     assert result == (warning is None, "/p", warning)
     assert start.await_count == (1 if warning is None else 0)
+
+
+@pytest.mark.asyncio
+async def test_reply_says_that_the_refresh_was_held_back() -> None:
+    module = "mcp_server.tools.search_orchestrator"
+    state = Mock(current_project="/p")
+    state.get_reindex_rwlock.return_value.read = lambda timeout: nullcontext()
+    plan = Mock(redirect=None, query="q", k=5, search_mode="hybrid")
+    orchestrator = SearchOrchestrator()
+    with (
+        patch(f"{module}.get_state", return_value=state),
+        patch(f"{module}.SearchPlanner") as planner,
+        patch(f"{module}.take_finished_write", return_value=False),
+        patch.object(
+            orchestrator,
+            "_maybe_reindex",
+            AsyncMock(return_value=(False, "/p", "HELD")),
+        ),
+        patch.object(
+            orchestrator, "_wait_external_writer", AsyncMock(return_value=None)
+        ),
+        patch.object(orchestrator, "_search", AsyncMock(return_value=Mock())),
+        patch.object(orchestrator, "_assemble", return_value={"system_message": "tip"}),
+    ):
+        planner.return_value.plan.return_value = plan
+        reply = await orchestrator.run({"query": "q"})
+
+    assert reply == {"index_refresh_held_back": True, "system_message": "HELD tip"}

@@ -397,8 +397,8 @@ class SearchOrchestrator:
         ``reindexed`` is forwarded to ``_search`` for the ``ExecutionOutcome``,
         ``lock_project`` is the read-lock key ``run()`` uses for the search
         that follows, and ``held_back`` is the ``growth_warning`` text when the
-        reindex was not started because of it (ADR-0097), else None. Returns a dict for a DimensionMismatchError or the busy
-        reply.
+        reindex was not started because of it (ADR-0097), else None. Returns a
+        dict for a DimensionMismatchError or the busy reply.
         """
         current_project = get_state().current_project
         reindexed_flag = False
