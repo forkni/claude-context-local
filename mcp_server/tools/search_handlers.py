@@ -289,7 +289,9 @@ def _name_lookup_error(
     retry = "Call find_connections again with chunk_id set to one of the candidates"
     if isinstance(error, AmbiguousSymbolError):
         context["match_count"] = error.match_count
-        message = f"{retry}, or narrow the name with Type.method or exclude_dirs."
+        qualified = "." in error.symbol_name or "::" in error.symbol_name
+        narrow = "exclude_dirs" if qualified else "Type.method or exclude_dirs"
+        message = f"{retry}, or narrow the name with {narrow}."
     elif error.candidates:
         message = f"{retry}."
     else:

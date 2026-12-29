@@ -2344,6 +2344,9 @@ async def test_handle_find_connections_shared_name_returns_candidates():
         result = await tool_specs.handle_find_connections({"symbol_name": "Worker.run"})
 
         assert result["error"] == "7 symbols have the name: Worker.run"
+        # The name is qualified already, so Type.method is no help.
+        assert "exclude_dirs" in result["message"]
+        assert "Type.method" not in result["message"]
         assert result["match_count"] == 7
         assert result["candidates"] == candidates
         assert "direct_callers" not in result
