@@ -1599,7 +1599,7 @@ class TestSharedCalleeNames:
 
         assert ids == expected
 
-    @pytest.mark.parametrize("name", ["open", "get"])
+    @pytest.mark.parametrize("name", ["open", "get"], ids=["builtin", "common"])
     def test_qualified_name_can_end_in_a_builtin_or_common_name(self, tmp_path, name):
         defined = f"src/a.cpp:1-9:function:fs.{name}"
 
@@ -1607,7 +1607,7 @@ class TestSharedCalleeNames:
 
         assert ids == [defined]
 
-    @pytest.mark.parametrize("name", ["min", "get"])
+    @pytest.mark.parametrize("name", ["min", "get"], ids=["builtin", "common"])
     @pytest.mark.parametrize("prefix", ["std::", ""], ids=["library", "bare"])
     def test_library_name_binds_to_no_project_symbol(self, tmp_path, prefix, name):
         chunks = [(f"src/a.py:1-9:method:Writer.{name}", name)]
