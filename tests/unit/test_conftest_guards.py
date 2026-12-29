@@ -10,8 +10,38 @@ mishandled.
 """
 
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
+
+
+def test_importing_conftest_drops_the_git_hook_variables(tmp_path):
+    """A hook's GIT_DIR would point every `git init` of a test at the real repo."""
+    names = (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+    )
+    code = (
+        "import os, tests.conftest\n"
+        f"print('left=' + ','.join(n for n in {names!r} if n in os.environ))\n"
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[2],
+        env={**os.environ, **dict.fromkeys(names, str(tmp_path))},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "left="
 
 
 def test_write_ledger_tolerates_integer_file_descriptor(tmp_path):

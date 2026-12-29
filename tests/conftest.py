@@ -34,7 +34,13 @@ from search.filters import normalize_path  # noqa: E402
 
 # A Git hook in a linked worktree exports GIT_DIR, which wins over cwd: `git init` in a
 # test's temp folder then reconfigures the real repository (core.bare = true).
-for _var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+for _var in (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+):
     os.environ.pop(_var, None)
 
 

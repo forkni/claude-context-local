@@ -898,8 +898,8 @@ These utilities are interactive and will show you what will be deleted before pr
 **Solution**:
 
 ```bash
-# NVIDIA GPU: clean installation with UV
-.\scripts\batch\install_pytorch_cuda.bat
+# NVIDIA GPU: reinstall the CUDA build
+.\.venv\Scripts\uv.exe pip install --reinstall --no-deps "torch>=2.13.0,<2.14.0" --index-url https://download.pytorch.org/whl/cu130
 
 # No NVIDIA GPU: reinstall the CPU build
 .\.venv\Scripts\uv.exe pip install --reinstall --no-deps "torch>=2.13.0,<2.14.0" --index-url https://download.pytorch.org/whl/cpu

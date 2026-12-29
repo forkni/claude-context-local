@@ -49,6 +49,16 @@ class TestSplitDirList:
         assert batch_index._split_dir_list(raw, tmp_path) == []
 
 
+def test_dry_run_reports_a_keep_entry_that_matched_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "mod.py").write_text("x = 1\n", encoding="utf-8")
+
+    batch_index._dry_run(tmp_path, None, ["!scrpts"])
+
+    assert "matched 0 directories/files: ['!scrpts']" in capsys.readouterr().out
+
+
 class TestMainSpaceSeparatedFilters:
     """The menu passes the user's raw line as ONE quoted argv value."""
 

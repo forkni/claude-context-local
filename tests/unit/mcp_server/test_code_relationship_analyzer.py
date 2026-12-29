@@ -1575,6 +1575,47 @@ class TestSharedCalleeNames:
         ids = [c["chunk_id"] for c in report["direct_callees"]]
         return ids, report.get("callee_confidence", {})
 
+    @pytest.mark.parametrize(
+        ("target", "expected"),
+        [
+            ("fs::read_all", ["src/a.cpp:1-9:function:fs.read_all"]),
+            ("net::close", []),
+            ("x::y::fs::read_all", ["src/a.cpp:1-9:function:fs.read_all"]),
+            (
+                "fs<std::pair<int, int>>::read_all",
+                ["src/a.cpp:1-9:function:fs.read_all"],
+            ),
+        ],
+        ids=["qualifier-picks-one", "other-qualifier", "long-qualifier", "template"],
+    )
+    def test_qualified_name_keeps_its_qualifier(self, tmp_path, target, expected):
+        chunks = [
+            ("src/a.cpp:1-9:function:fs.read_all", "read_all"),
+            ("src/b.cpp:1-9:function:db.read_all", "read_all"),
+            ("src/c.cpp:1-9:function:close", "close"),
+        ]
+
+        ids, _ = self._callees(tmp_path, chunks, target)
+
+        assert ids == expected
+
+    @pytest.mark.parametrize("name", ["open", "get"], ids=["builtin", "common"])
+    def test_qualified_name_can_end_in_a_builtin_or_common_name(self, tmp_path, name):
+        defined = f"src/a.cpp:1-9:function:fs.{name}"
+
+        ids, _ = self._callees(tmp_path, [(defined, name)], f"fs::{name}")
+
+        assert ids == [defined]
+
+    @pytest.mark.parametrize("name", ["min", "get"], ids=["builtin", "common"])
+    @pytest.mark.parametrize("prefix", ["std::", ""], ids=["library", "bare"])
+    def test_library_name_binds_to_no_project_symbol(self, tmp_path, prefix, name):
+        chunks = [(f"src/a.py:1-9:method:Writer.{name}", name)]
+
+        ids, _ = self._callees(tmp_path, chunks, f"{prefix}{name}")
+
+        assert ids == []
+
     def test_shared_name_is_counted_not_guessed(self, tmp_path):
         ids, counts = self._callees(
             tmp_path,

@@ -157,6 +157,8 @@ symbol with that name is answered. `Type::method` is also tried as `Type.method`
     `B::run`, or `fmt` in two trait impls of a type. Call again with a `chunk_id`.
   - A prototype is a C or C++ chunk of at most 200 characters that ends in `;` and has no body. A
     prototype with a bare name pairs only with a definition of that exact name.
+- For a name that only search finds (the graph does not have it), `match_count` counts the first 30
+  hits, so it can be lower than the real number.
 - A `chunk_id` may leave out the line range (`path:kind:name` or `path:name`): the symbol in that file is
   preferred.
 - `find_path` prefers a definition to a placeholder (a called name that the index could not bind). When the

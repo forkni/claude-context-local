@@ -672,6 +672,7 @@ class TestStreamCaptureQueryGuard:
 
         result = subprocess.run(
             [sys.executable, "-c", code],
+            cwd=Path(__file__).resolve().parents[3],
             capture_output=True,
             text=True,
             timeout=120,
