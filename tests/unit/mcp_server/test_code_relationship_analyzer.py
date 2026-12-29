@@ -1432,7 +1432,11 @@ class TestWhatIsOneSymbol:
         analyzer, _ = self._analyzer(tmp_path, chunks, previews=self.PREVIEWS)
         return analyzer
 
-    @pytest.mark.parametrize("asked", ["execute", "Out.execute", "Out::execute"])
+    @pytest.mark.parametrize(
+        "asked",
+        ["execute", "Out.execute", "Out::execute"],
+        ids=["bare", "dotted", "double-colon"],
+    )
     def test_header_prototype_and_definition_answer_the_definition(
         self, tmp_path, asked
     ):
