@@ -18,7 +18,12 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from chunking.language_registry import DEFAULT_IGNORED_DIRS, DEPENDENCY_TREE_DIRS
+from chunking.language_registry import (
+    DEFAULT_IGNORED_DIRS,
+    DEPENDENCY_TREE_DIRS,
+    is_td_network_file,
+)
+from search.git_ignore import git_ignored_paths
 from utils.path_utils import normalize_path
 
 
@@ -414,6 +419,9 @@ def match_pattern(pattern: DirPattern, rel_parts: tuple[str, ...]) -> MatchKind:
 # override.
 ALWAYS_IGNORED_DIRS: set[str] = {".git", ".hg", ".svn"}
 
+# Where the TouchDesigner exporter writes its .tdgraph.json files (ADR-0062).
+TD_GRAPH_DIR = "Graph"
+
 
 class PathFilter:
     """Single source of truth for indexing-time include/exclude/default-ignore
@@ -440,7 +448,14 @@ class PathFilter:
       4. Basename in `defaults` -> reject, UNLESS the path is INSIDE or
          ANCESTOR of an include pattern (this is what lets an explicit
          include re-admit "venv", "site-packages", etc.).
-      5. Accept.
+      5. Ignored by Git (search/git_ignore.py) -> reject, UNLESS the path
+         matches an include pattern as in step 4, or a "!" entry of the
+         exclude list. "!scripts" keeps an ignored "scripts" folder in
+         the index (inside another ignored folder, give the path from the
+         root), "!*" turns this step off. A "!" entry overrides
+         this step only, never steps 1 to 4. TouchDesigner exports in an
+         ignored "Graph" folder (Graph/*.tdgraph.json) are kept.
+      6. Accept.
     """
 
     def __init__(
@@ -472,7 +487,20 @@ class PathFilter:
         self._defaults = defaults if defaults is not None else DEFAULT_IGNORED_DIRS
         self.include_exclusive = include_exclusive
         self.include_patterns = self._parse_all(include_dirs)
-        self.exclude_patterns = self._parse_all(exclude_dirs)
+        self.exclude_patterns = self._parse_all(
+            [raw for raw in exclude_dirs or [] if not raw.strip().startswith("!")]
+        )
+        # Keyed by the raw entry, "!" included: that is what a zero-match
+        # warning must show.
+        self.keep_patterns: dict[str, DirPattern] = {}
+        for raw in exclude_dirs or []:
+            if raw.strip().startswith("!"):
+                pat = parse_dir_pattern(raw.strip()[1:], self.root_path)
+                if pat is not None:
+                    self.keep_patterns[raw] = pat
+        # Asked from Git on first use: a filter restored with a snapshot
+        # never classifies a path, so it never pays for the Git calls.
+        self._git_ignored: frozenset[str] | None = None
         if include_exclusive:
             self.narrowing_patterns = self.include_patterns
             self.additive_patterns: list[DirPattern] = []
@@ -490,7 +518,7 @@ class PathFilter:
             (p.raw for p in self.include_patterns), 0
         )
         self.exclude_hits: dict[str, int] = dict.fromkeys(
-            (p.raw for p in self.exclude_patterns), 0
+            (*(p.raw for p in self.exclude_patterns), *self.keep_patterns), 0
         )
 
     def _parse_all(self, raw_list: list[str] | None) -> list[DirPattern]:
@@ -525,6 +553,41 @@ class PathFilter:
                 best_kind = MatchKind.ANCESTOR
                 best_pattern = pat
         return best_kind, best_pattern
+
+    def _is_git_ignored(self, rel_parts: tuple[str, ...], *, is_dir: bool) -> bool:
+        """Whether Git ignores this path and no "!" entry keeps it."""
+        if self._git_ignored is None:
+            self._git_ignored = git_ignored_paths(self.root_path)
+        if not self._git_ignored:
+            return False
+        # Length of the shortest ignored prefix: the entry that Git reported.
+        hit = next(
+            (
+                n
+                for n in range(1, len(rel_parts) + 1)
+                if "/".join(rel_parts[:n]) in self._git_ignored
+            ),
+            0,
+        )
+        if not hit:
+            return False
+        # TouchDesigner networks are exported to Graph/<name>.tdgraph.json for
+        # this index (ADR-0062), and projects keep these generated files out
+        # of Git. A Graph folder inside an ignored one (a test run) stays out.
+        if TD_GRAPH_DIR in rel_parts[:hit] and (
+            is_dir or is_td_network_file(rel_parts[-1])
+        ):
+            return False
+        for raw, pattern in self.keep_patterns.items():
+            kind = match_pattern(pattern, rel_parts)
+            if kind is MatchKind.INSIDE:
+                self.exclude_hits[raw] += 1
+                return False
+            # An entry without "/" is ANCESTOR for every folder: descending
+            # for it would walk all ignored folders.
+            if is_dir and pattern.anchored and kind is MatchKind.ANCESTOR:
+                return False
+        return True
 
     def _classify(
         self, rel_path: str, *, is_dir: bool
@@ -569,9 +632,9 @@ class PathFilter:
             if include_kind not in required:
                 return False, None, MatchKind.NONE
 
-        if any(part in self._defaults for part in rel_parts) and include_kind not in (
-            MatchKind.INSIDE,
-            MatchKind.ANCESTOR,
+        if include_kind is MatchKind.NONE and (
+            any(part in self._defaults for part in rel_parts)
+            or self._is_git_ignored(rel_parts, is_dir=is_dir)
         ):
             return False, None, MatchKind.NONE
 

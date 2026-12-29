@@ -28,15 +28,72 @@ callers (``search_handlers.py``, ``status_handlers.py``) already live in
 
 import json
 import logging
+from collections import Counter
 
+from chunking.language_registry import extension_key
 from chunking.tree_sitter import TreeSitterChunker
 from mcp_server.storage_manager import find_project_storage_dir
-from merkle.change_detector import ChangeDetector
+from merkle.change_detector import ChangeDetector, FileChanges
 from merkle.snapshot_manager import SnapshotManager
 from search.filters import get_effective_filters
 
 
 logger = logging.getLogger(__name__)
+
+#: From this many added files, a verdict also says where they are.
+ADDED_DETAIL_MIN = 100
+#: A search does not index this many added code files on its own when they are
+#: also at least GROWTH_RATIO of the code files the index already has (ADR-0097).
+GROWTH_MIN_CODE_FILES = 200
+GROWTH_RATIO = 0.5
+
+
+def _code_files(paths: list[str]) -> list[str]:
+    supported = set(TreeSitterChunker.get_supported_extensions())
+    return [p for p in paths if extension_key(p) in supported]
+
+
+def _new_folders(changes: FileChanges, added: list[str]) -> list[tuple[str, int]]:
+    """*added* files per folder, largest first.
+
+    A file counts for its topmost folder that is new to the index, or for its
+    own folder when the index already knows that one.
+    """
+    known: set[str] = {"."}
+    for path in (*changes.unchanged, *changes.modified, *changes.removed):
+        parts = path.replace("\\", "/").split("/")[:-1]
+        known.update("/".join(parts[:n]) for n in range(1, len(parts) + 1))
+    counts: Counter[str] = Counter()
+    for path in added:
+        parts = path.replace("\\", "/").split("/")[:-1]
+        chain = ["/".join(parts[:n]) for n in range(1, len(parts) + 1)] or ["."]
+        counts[next((f for f in chain if f not in known), chain[-1])] += 1
+    return counts.most_common()
+
+
+def growth_warning(project_path: str) -> str | None:
+    """Why a search should not index the pending files on its own, or None.
+
+    Folders that nothing excludes (a new checkout, test output) can multiply
+    the index. The first index of a project is never held back, and removed
+    files count against new ones, so a renamed folder is not growth.
+    """
+    detector, snapshot_mgr = build_change_detector(project_path)
+    if not snapshot_mgr.has_snapshot(project_path):
+        return None
+    changes, _dag = detector.detect_changes_from_snapshot(project_path)
+    added = _code_files(changes.added)
+    removed = len(_code_files(changes.removed))
+    indexed = removed + len(_code_files([*changes.unchanged, *changes.modified]))
+    if len(added) - removed < max(GROWTH_MIN_CODE_FILES, GROWTH_RATIO * indexed):
+        return None
+    folders = ", ".join(f"{name} ({n})" for name, n in _new_folders(changes, added)[:5])
+    return (
+        f"The index was NOT refreshed: {len(added)} new code files would join the "
+        f"{indexed} indexed ones. Largest new folders: {folders}. Results come "
+        "from the last index, without later edits. Exclude the folders (.gitignore or "
+        "exclude_dirs), or run index_directory once to accept them."
+    )
 
 
 def build_change_detector(
@@ -133,6 +190,10 @@ def compute_index_freshness(
                 "index_is_current": bool,
                 "pending_changes": {"added": int, "modified": int, "removed": int},
             }
+
+        With ``ADDED_DETAIL_MIN`` or more added files there is also
+        ``"added_detail": {"code": int, "folders": [[folder, files], ...]}``
+        with the three largest new folders.
     """
     change_detector, snapshot_mgr = build_change_detector(
         project_path, model_slug=model_slug, dimension=dimension
@@ -143,7 +204,7 @@ def compute_index_freshness(
         return None
 
     changes, _current_dag = change_detector.detect_changes_from_snapshot(project_path)
-    return {
+    verdict: dict = {
         "index_is_current": not changes.has_changes(),
         "pending_changes": {
             "added": len(changes.added),
@@ -151,3 +212,11 @@ def compute_index_freshness(
             "removed": len(changes.removed),
         },
     }
+    if len(changes.added) >= ADDED_DETAIL_MIN:
+        verdict["added_detail"] = {
+            "code": len(_code_files(changes.added)),
+            "folders": [
+                list(item) for item in _new_folders(changes, changes.added)[:3]
+            ],
+        }
+    return verdict

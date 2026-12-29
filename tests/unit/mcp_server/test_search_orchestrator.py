@@ -192,7 +192,7 @@ async def _run_execute(orchestrator: SearchOrchestrator, plan):
     early = await orchestrator._maybe_reindex(plan)
     if isinstance(early, dict):
         return early
-    reindexed, _lock_project = early
+    reindexed, _lock_project, _held_back = early
     return await orchestrator._search(plan, reindexed)
 
 
