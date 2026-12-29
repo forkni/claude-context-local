@@ -1220,7 +1220,14 @@ class TestNameDoesNotMatch:
 
         assert report.chunk_id == method
 
-    def test_other_matches_are_listed_once_each(self, tmp_path):
+    def _ambiguous(self, analyzer, **asked):
+        from search.exceptions import AmbiguousSymbolError
+
+        with pytest.raises(AmbiguousSymbolError) as caught:
+            analyzer.analyze_impact(**asked)
+        return caught.value
+
+    def test_shared_name_raises_with_each_symbol_once(self, tmp_path):
         first = "src/a.rs:1-9:split_block:render"
         fragment = "src/a.rs:10-19:split_block:render"
         second = "src/b.rs:1-9:method:Card.render"
@@ -1230,11 +1237,74 @@ class TestNameDoesNotMatch:
         )
         storage.add_call_edge(second, "render")
 
+        error = self._ambiguous(analyzer, symbol_name="render")
+
+        assert error.symbol_name == "render"
+        assert error.candidates == [first, second]
+        assert error.match_count == 2
+
+    def test_shared_qualified_name_raises(self, tmp_path):
+        """Two crates can each have a Worker with a run method."""
+        first = "a/src/worker.rs:5-9:method:Worker.run"
+        second = "b/src/worker.rs:7-30:method:Worker.run"
+        analyzer, _ = self._analyzer(tmp_path, [(first, "run"), (second, "run")])
+
+        for name in ("Worker.run", "Worker::run"):
+            error = self._ambiguous(analyzer, symbol_name=name)
+            assert error.candidates == [first, second]
+
+    def test_shared_name_lists_five_and_counts_all(self, tmp_path):
+        chunks = [(f"src/m{i}.rs:1-9:function:new", "new") for i in range(8)]
+        analyzer, _ = self._analyzer(tmp_path, chunks)
+
+        error = self._ambiguous(analyzer, symbol_name="new")
+
+        assert len(error.candidates) == 5
+        assert error.match_count == 8
+
+    def test_exclude_dirs_leaves_one_symbol(self, tmp_path):
+        double = "tests/fake.py:1-9:class:UserService"
+        wanted = "src/user.py:1-9:class:UserService"
+        analyzer, _ = self._analyzer(
+            tmp_path, [(double, "UserService"), (wanted, "UserService")]
+        )
+
+        report = analyzer.analyze_impact(
+            symbol_name="UserService", exclude_dirs=["tests/"]
+        )
+
+        assert report.chunk_id == wanted
+        assert "other_matches" not in report.to_dict()
+
+    def test_type_and_its_impl_block_are_one_symbol(self, tmp_path):
+        impl = "src/w.rs:11-40:impl:Widget"
+        struct = "src/w.rs:1-9:struct:Widget"
+        analyzer, _ = self._analyzer(tmp_path, [(impl, "Widget"), (struct, "Widget")])
+
+        report = analyzer.analyze_impact(symbol_name="Widget")
+
+        assert report.chunk_id == struct
+        assert report.other_match_count == 1
+        assert report.to_dict()["other_matches"] == [impl]
+
+    def test_node_without_a_chunk_does_not_make_a_name_shared(self, tmp_path):
+        """A graph node whose chunk is gone could not be looked up as a candidate."""
+        gone = "src/gone.rs:1-9:function:render"
+        wanted = "src/a.rs:1-9:function:render"
+        analyzer, storage = self._analyzer(tmp_path, [(wanted, "render")])
+        storage.add_node(gone, "render", "function", "src/gone.rs", "rust")
+
         report = analyzer.analyze_impact(symbol_name="render")
 
-        assert report.chunk_id == first
-        assert report.other_match_count == 1
-        assert report.to_dict()["other_matches"] == [second]
+        assert report.chunk_id == wanted
+        assert "other_matches" not in report.to_dict()
+
+    def test_name_shared_only_in_search_hits_raises(self, tmp_path):
+        """The graph can lack chunks that the search index has."""
+        hits = ["a.sh:1-9:function:run", "b.sh:1-9:function:run"]
+        analyzer, _ = self._analyzer(tmp_path, [], hits=hits)
+
+        assert self._ambiguous(analyzer, symbol_name="run").candidates == hits
 
     def test_chunk_id_lookup_lists_no_other_matches(self, tmp_path):
         first = "src/a.rs:1-9:function:render"
@@ -1256,15 +1326,22 @@ class TestNameDoesNotMatch:
         assert report.chunk_id == wanted
         assert "other_matches" not in report.to_dict()
 
-    def test_chunk_id_answered_from_another_file_lists_the_others(self, tmp_path):
+    def test_gone_chunk_id_with_a_shared_name_raises(self, tmp_path):
         first = "src/a.rs:1-9:function:main"
         second = "src/b.rs:1-9:function:main"
         analyzer, _ = self._analyzer(tmp_path, [(first, "main"), (second, "main")])
 
+        error = self._ambiguous(analyzer, chunk_id="src/gone.rs:3-9:function:main")
+
+        assert error.candidates == [first, second]
+
+    def test_gone_chunk_id_with_a_unique_name_is_answered(self, tmp_path):
+        moved = "src/a.rs:1-9:function:main"
+        analyzer, _ = self._analyzer(tmp_path, [(moved, "main")])
+
         report = analyzer.analyze_impact(chunk_id="src/gone.rs:3-9:function:main")
 
-        assert report.chunk_id == first
-        assert report.to_dict()["other_matches"] == [second]
+        assert report.chunk_id == moved
 
 
 class TestSharedCalleeNames:

@@ -835,7 +835,7 @@ extras to see `resolver_source: "lsp"` edges.""",
                 },
                 "symbol_name": {
                     "type": "string",
-                    "description": "Symbol name to find: 'name' or 'Type.method' ('Type::method' also works). Use chunk_id when possible. A name that matches nothing returns an error with candidate chunk_ids, never another symbol's connections. When several symbols have the name, one is answered and other_match_count / other_matches name the rest.",
+                    "description": "Symbol name to find: 'name' or 'Type.method' ('Type::method' also works). Use chunk_id when possible. A name that matches nothing returns an error with candidate chunk_ids, never another symbol's connections. A name that several symbols have returns an error with match_count and candidate chunk_ids, and no connections.",
                 },
                 "max_depth": {
                     "type": "integer",

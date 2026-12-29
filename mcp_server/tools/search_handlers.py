@@ -24,7 +24,7 @@ from mcp_server.tools.result_view import _format_search_results
 from mcp_server.tools.search_orchestrator import SearchOrchestrator
 from search.chunk_id import derive_symbol_hint
 from search.config import get_search_config
-from search.exceptions import SymbolNotFoundError
+from search.exceptions import AmbiguousSymbolError, SymbolNotFoundError
 from search.filters import normalize_path_lower
 from search.graph_integration import prefer_real_language_nodes
 from search.graph_view import GraphView
@@ -281,6 +281,29 @@ def _find_connections_busy(project: str, job_id: str | None) -> dict:
     )
 
 
+def _name_lookup_error(
+    error: SymbolNotFoundError | AmbiguousSymbolError, chunk_id: str | None
+) -> dict:
+    """The find_connections reply for a name that fits no symbol, or several."""
+    context: dict[str, Any] = {}
+    retry = "Call find_connections again with chunk_id set to one of the candidates"
+    if isinstance(error, AmbiguousSymbolError):
+        context["match_count"] = error.match_count
+        message = f"{retry}, or narrow the name with Type.method or exclude_dirs."
+    elif error.candidates:
+        message = f"{retry}."
+    else:
+        message = "Find the symbol with search_code, then pass its chunk_id."
+    return responses.error(
+        str(error),
+        symbol_name=error.symbol_name,
+        chunk_id=chunk_id,
+        candidates=error.candidates,
+        message=message,
+        **context,
+    )
+
+
 @error_handler(
     "Impact analysis",
     error_context=lambda args: {
@@ -339,20 +362,9 @@ async def handle_find_connections(arguments: dict[str, Any]) -> dict:
                 relationship_types=relationship_types,
                 budget=budget,
             )
-        except SymbolNotFoundError as e:
+        except (SymbolNotFoundError, AmbiguousSymbolError) as e:
             # Returned here, not raised, so a polled job keeps the candidates.
-            return responses.error(
-                str(e),
-                symbol_name=e.symbol_name,
-                chunk_id=chunk_id,
-                candidates=e.candidates,
-                message=(
-                    "Call find_connections again with chunk_id set to one of "
-                    "the candidates."
-                    if e.candidates
-                    else "Find the symbol with search_code, then pass its chunk_id."
-                ),
-            )
+            return _name_lookup_error(e, chunk_id)
         response = report.to_dict()
         if hide_ambiguous:
             response = filter_ambiguous_edges(response)

@@ -334,8 +334,9 @@ class ImpactReport:
     truncated: bool = False
     depth_reached: int | None = None
 
-    # Set for a lookup by name that fits more than one symbol: how many others
-    # there are, and up to five of their chunk_ids.
+    # Set for a lookup by name when other chunks carry the name but are not
+    # symbols of their own (impl blocks, a TouchDesigner operator next to real
+    # code): how many there are, and up to five of their chunk_ids.
     other_match_count: int = 0
     other_matches: list[str] = field(default_factory=list)
 

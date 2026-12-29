@@ -139,9 +139,11 @@ symbol with that name is answered. `Type::method` is also tried as `Type.method`
 
 - No match: an error with `candidates`, at most 5 chunk_ids (the owner type first, then search
   hits). Call again with one of them as `chunk_id`. `candidates` are suggestions, not answers.
-- Several matches (`find_connections` only): one is answered, and `other_match_count` and
-  `other_matches` (at most 5 chunk_ids) report the rest. A `chunk_id` that is gone and was found by
-  name in another file reports them too.
+- Several matches (`find_connections` only): an error with `match_count` and `candidates` (at most 5
+  chunk_ids), and no connections. Call again with one of them as `chunk_id`, or narrow the name with
+  `Type.method` or `exclude_dirs`. A `chunk_id` that is gone, and whose name only other files have, gets
+  the same reply. A type and its impl blocks or constructor are one symbol: the type is answered, and
+  `other_match_count` and `other_matches` report the impl blocks. `find_path` still uses the first match.
 - A `chunk_id` may leave out the line range (`path:kind:name` or `path:name`): the symbol in that file is
   preferred.
 - `find_path` prefers a definition to a placeholder (a called name that the index could not bind). When the
