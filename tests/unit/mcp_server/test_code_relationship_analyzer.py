@@ -1310,6 +1310,27 @@ class TestNameDoesNotMatch:
 
         assert analyzer.analyze_impact(chunk_id=asked).chunk_id == moved
 
+    def test_old_chunk_id_in_an_excluded_folder_keeps_its_symbol(self, tmp_path):
+        """exclude_dirs must not swap the symbol that was asked for by chunk_id."""
+        moved = "tests/fake.py:11-19:function:run"
+        analyzer, _ = self._analyzer(
+            tmp_path, [("src/a.py:1-9:function:run", "run"), (moved, "run")]
+        )
+
+        for asked in ("tests/fake.py:1-9:function:run", "tests/fake.py:run"):
+            report = analyzer.analyze_impact(chunk_id=asked, exclude_dirs=["tests/"])
+            assert report.chunk_id == moved
+
+    def test_overloads_and_their_implementation_are_one_symbol(self, tmp_path):
+        stub = "src/a.py:3-4:decorated_definition:A.go"
+        body = "src/a.py:5-9:method:A.go"
+        analyzer, _ = self._analyzer(tmp_path, [(stub, "go"), (body, "go")])
+
+        report = analyzer.analyze_impact(symbol_name="A.go")
+
+        assert report.chunk_id == stub
+        assert report.to_dict()["other_matches"] == [body]
+
     def test_type_and_its_impl_block_are_one_symbol(self, tmp_path):
         impl = "src/w.rs:11-40:impl:Widget"
         struct = "src/w.rs:1-9:struct:Widget"

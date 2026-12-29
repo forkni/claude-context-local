@@ -73,6 +73,10 @@ _NAMELESS_KINDS = frozenset({"module", "module_preamble", "merged"})
 #: Chunks that carry the name of a symbol defined in another chunk.
 _NOT_A_DEFINITION_KINDS = _NAMELESS_KINDS | {"impl", "include"}
 
+_CALLABLE_KINDS = frozenset(
+    {"function", "method", "decorated_definition", "split_block"}
+)
+
 
 class SharedNameError(Exception):
     """Several symbols have a name: none of them is the answer.
@@ -157,7 +161,13 @@ def only_definition(
     chunk_ids = [c for c in chunk_ids if not _constructs(c)] or chunk_ids
     by_symbol: dict[str, str] = {}
     for c in chunk_ids:
-        by_symbol.setdefault(dedup_key(c), c)
+        # An @overload stub and its implementation differ only in the kind.
+        parsed = ChunkId.parse(c)
+        is_callable = parsed is not None and parsed.kind in _CALLABLE_KINDS
+        path = normalize_path_lower(_chunk_id_path_for_hint(c))
+        by_symbol.setdefault(
+            f"{path}:{c.split(':')[-1]}" if is_callable else dedup_key(c), c
+        )
     if len(by_symbol) > 1:
         raise SharedNameError(list(by_symbol.values()))
     return chunk_ids
@@ -1115,31 +1125,31 @@ class RelationshipAnalyzer:
         if asked_name is None:
             return found, found_id, []
 
-        same_name = self._same_name_chunks(asked_name, exclude_dirs)
-        if not same_name:
+        in_file: list[str] = []
+        if chunk_id and hint:
+            # exclude_dirs does not apply to the file that was asked for.
+            path = normalize_path_lower(hint[0])
+            in_file = [
+                c
+                for c in self._same_name_chunks(asked_name, None)
+                if normalize_path_lower(_chunk_id_path_for_hint(c)) == path
+            ]
+            for c in in_file:
+                if dedup_key(c) == dedup_key(chunk_id):
+                    return self.searcher.get_by_chunk_id(c), c, []
+            # "a.py:run" means the function run before a method A.run.
+            full = [c for c in in_file if c.split(":")[-1] == asked_name]
+            in_file = full or in_file
+
+        pool = in_file or self._same_name_chunks(asked_name, exclude_dirs)
+        if not pool:
             if matches_directory_filter(
                 _chunk_id_path_for_hint(found_id), None, exclude_dirs
             ):
                 return found, found_id, []
             raise self._not_found(asked_name, exclude_dirs)
 
-        in_file: list[str] = []
-        if chunk_id and hint:
-            moved = [c for c in same_name if dedup_key(c) == dedup_key(chunk_id)]
-            if moved:
-                return self.searcher.get_by_chunk_id(moved[0]), moved[0], []
-            path = normalize_path_lower(hint[0])
-            in_file = [
-                c
-                for c in same_name
-                if normalize_path_lower(_chunk_id_path_for_hint(c)) == path
-            ]
-            # "a.py:run" means the function run before a method A.run.
-            full = [c for c in in_file if c.split(":")[-1] == asked_name]
-            in_file = full or in_file
-
         graph_storage = self._graph_storage()
-        pool = in_file or same_name
         real_code = [c for c in pool if not is_pseudo_language_node(graph_storage, c)]
         try:
             definitions = only_definition(real_code or pool, graph_storage, None)
@@ -1150,10 +1160,9 @@ class RelationshipAnalyzer:
             found_id = definitions[0]
             found = self.searcher.get_by_chunk_id(found_id)
         others: dict[str, str] = {}
-        if not in_file:
-            for c in same_name:
-                others.setdefault(dedup_key(c), c)
-            others.pop(dedup_key(found_id), None)
+        for c in pool:
+            others.setdefault(dedup_key(c), c)
+        others.pop(dedup_key(found_id), None)
         return found, found_id, list(others.values())
 
     def _not_found(
