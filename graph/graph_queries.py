@@ -7,7 +7,7 @@ Provides high-level query operations on code graphs.
 import logging
 import math
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -150,6 +150,7 @@ class GraphQueryEngine:
         target_id: str,
         max_hops: int = 10,
         edge_types: list[str] | None = None,
+        one_symbol: Callable[[list[str]], bool] | None = None,
     ) -> dict[str, Any] | None:
         """
         Find shortest path between two nodes with optional edge type filtering.
@@ -167,6 +168,9 @@ class GraphQueryEngine:
             target_id: Target chunk ID
             max_hops: Maximum path length
             edge_types: Filter by relationship types (None = all types)
+            one_symbol: Says whether several chunks with one name are one
+                symbol (the parts of a split function). Without it, each chunk
+                counts as its own.
 
         Returns:
             Dict with path nodes, edges, and metadata, or None if no path
@@ -219,7 +223,7 @@ class GraphQueryEngine:
             if "." not in symbol:
                 # A call that holds only a name proves nothing about a target
                 # that shares it, or that its caller's language cannot call.
-                if not self._bare_name_is_unambiguous(symbol, target_id):
+                if not self._name_means_target(symbol, target_id, one_symbol):
                     continue
                 view = self._without_other_language_callers(graph, symbol, target_id)
             try:
@@ -264,6 +268,28 @@ class GraphQueryEngine:
                 )
 
         return result
+
+    def _name_means_target(
+        self,
+        name: str,
+        target_id: str,
+        one_symbol: Callable[[list[str]], bool] | None,
+    ) -> bool:
+        """True when a call that holds only *name* can mean no symbol but
+        *target_id*."""
+        if self._bare_name_is_unambiguous(name, target_id):
+            return True
+        if one_symbol is None:
+            return False
+        nodes = self.storage.graph.nodes
+        definitions = [
+            cid
+            for cid in self.storage.get_nodes_by_name(
+                name, exclude_languages=self._FULL_ID_EDGE_LANGUAGES
+            )
+            if cid in nodes and not _is_phantom_node(nodes[cid])
+        ]
+        return target_id in definitions and one_symbol(definitions)
 
     def _without_other_language_callers(
         self, graph: Any, name_node: str, target_id: str
