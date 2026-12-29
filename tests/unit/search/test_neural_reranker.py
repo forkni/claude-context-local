@@ -308,11 +308,11 @@ class _GuardCalledError(Exception):
 def test_loader_guards_stream_capture_query(load):
     with (
         # Stubbed so that a loader without the guard downloads nothing.
-        patch("sentence_transformers.CrossEncoder"),
-        patch("transformers.AutoModelForCausalLM"),
-        patch("transformers.AutoTokenizer"),
-        patch("transformers.AutoConfig"),
-        patch("transformers.AutoModel"),
+        patch("sentence_transformers.CrossEncoder") as cross_encoder,
+        patch("transformers.AutoModelForCausalLM") as causal_lm,
+        patch("transformers.AutoTokenizer") as tokenizer,
+        patch("transformers.AutoConfig") as config,
+        patch("transformers.AutoModel") as auto_model,
         patch("huggingface_hub.try_to_load_from_cache", return_value=None),
         patch(
             "embeddings.model_loader.guard_stream_capture_query",
@@ -321,6 +321,11 @@ def test_loader_guards_stream_capture_query(load):
         pytest.raises(_GuardCalledError),
     ):
         load()
+
+    # The guard must run first: no model was loaded before it raised.
+    cross_encoder.assert_not_called()
+    for factory in (causal_lm, tokenizer, config, auto_model):
+        factory.from_pretrained.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

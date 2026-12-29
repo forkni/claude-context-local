@@ -514,6 +514,8 @@ control:
 | 193q | +0.0023 | -0.0082 | -0.0001 | +0.0055 |
 | F-via-similar | 0 | -0.0093 | +0.0026 | +0.0172 |
 
+The table has no paired pool_hit_rate value.
+
 So the LSP change does not explain the lower recall@10 and recall@20. It can explain part of the lower
 recall@5: on 193q its 95% bootstrap CI is -0.0173 to -0.0013. The rest of the drift comes with the other
 changes to the code and the index since 11-22; it was not split further.

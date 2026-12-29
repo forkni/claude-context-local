@@ -5,6 +5,7 @@ pushd "%~dp0..\.." || (echo ERROR: Failed to change directory & exit /b 1)
 REM uv cache must share a volume with .venv -- NTFS hardlinks cannot span
 REM volumes, which silently degrades every sync to a full byte-copy.
 set "UV_CACHE_DIR=%CD%\.uv-cache"
+set "CUDA_MISSING="
 
 echo =================================================
 echo claude-context-local: PyTorch CUDA Installation Script
@@ -15,7 +16,7 @@ echo Step 1: Checking virtual environment...
 if not exist ".venv\Scripts\python.exe" (
     echo [ERROR] Virtual environment not found. Creating new one...
     python -m venv .venv
-    if %ERRORLEVEL% neq 0 (
+    if errorlevel 1 (
         echo [ERROR] Failed to create virtual environment
         pause
         exit /b 1
@@ -59,6 +60,8 @@ if %ERRORLEVEL% neq 0 (
     pause
     exit /b 1
 )
+.venv\Scripts\python.exe -c "import sys, torch; sys.exit(0 if torch.cuda.is_available() else 1)" >nul 2>&1
+if errorlevel 1 set "CUDA_MISSING=1"
 
 echo   Testing EmbeddingGemma model loading (gemma3_text architecture)...
 .venv\Scripts\python.exe -c "from sentence_transformers import SentenceTransformer; model = SentenceTransformer('google/embeddinggemma-300m'); print('[OK] EmbeddingGemma loaded successfully'); print('[OK] Model device:', model.device)"
@@ -77,13 +80,18 @@ if %ERRORLEVEL% neq 0 (
 )
 
 echo =================================================
-echo [SUCCESS] All Dependency Issues RESOLVED!
+if defined CUDA_MISSING (
+    echo [WARNING] Installed, but PyTorch cannot use the GPU.
+    echo Update the NVIDIA driver to R580 or newer, then run this script again.
+) else (
+    echo [SUCCESS] All Dependency Issues RESOLVED!
+)
 echo =================================================
 echo Resolved Issues:
 echo   - PyTorch version detection (importlib.metadata returning None)
-echo   - transformers compatibility with PyTorch 2.6.0+cu118
+echo   - transformers compatibility with the locked PyTorch build
 echo   - EmbeddingGemma gemma3_text architecture support
-echo   - CUDA 11.8/12.x acceleration working properly
+if not defined CUDA_MISSING echo   - CUDA acceleration working
 echo   - MCP server operational with semantic search
 echo =================================================
 echo Next Steps:

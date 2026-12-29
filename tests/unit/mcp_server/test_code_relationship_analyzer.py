@@ -1575,6 +1575,22 @@ class TestSharedCalleeNames:
         ids = [c["chunk_id"] for c in report["direct_callees"]]
         return ids, report.get("callee_confidence", {})
 
+    @pytest.mark.parametrize(
+        ("target", "expected"),
+        [("fs::read_all", ["src/a.cpp:1-9:function:fs.read_all"]), ("net::close", [])],
+        ids=["qualifier-picks-one", "other-qualifier"],
+    )
+    def test_qualified_name_keeps_its_qualifier(self, tmp_path, target, expected):
+        chunks = [
+            ("src/a.cpp:1-9:function:fs.read_all", "read_all"),
+            ("src/b.cpp:1-9:function:db.read_all", "read_all"),
+            ("src/c.cpp:1-9:function:close", "close"),
+        ]
+
+        ids, _ = self._callees(tmp_path, chunks, target)
+
+        assert ids == expected
+
     def test_shared_name_is_counted_not_guessed(self, tmp_path):
         ids, counts = self._callees(
             tmp_path,

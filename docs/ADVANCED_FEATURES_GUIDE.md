@@ -262,6 +262,7 @@ prefix-matching, post-search filters described above for `search_code`/`find_con
   segments.
 - An `exclude_dirs` entry that starts with `!` keeps a folder that Git ignores: `"!scripts"`
   keeps `scripts`, `"!*"` keeps everything Git ignores. It does not override another exclusion.
+  For a folder inside another ignored folder, give the path from the root (`"!build/scripts"`).
 - Absolute paths are accepted and resolved against the project root. An absolute path that
   doesn't resolve under the root is dropped with a warning, not silently ignored.
 

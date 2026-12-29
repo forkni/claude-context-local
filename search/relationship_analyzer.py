@@ -1028,16 +1028,18 @@ class RelationshipAnalyzer:
         whose lines have moved. Returns ``(found, shared)``: ``shared`` is True
         when several symbols have the name, so that naming one would be a guess.
         """
-        symbol = node_id.split(":")[-1]
+        # Single colons only: C++ writes a call to another namespace "ns::name".
+        symbol = re.split(r"(?<!:):(?!:)", node_id)[-1]
+        leaf = symbol.rsplit("::", 1)[-1]
         # Builtins and common method names stay unresolved, as at index time
         # (graph_integration._resolve_call_target): len() or append() is not a
         # project function that happens to have that name.
-        if hasattr(builtins, symbol) or symbol in _COMMON_METHODS:
+        if hasattr(builtins, leaf) or leaf in _COMMON_METHODS:
             return None, False
         parsed = ChunkId.parse(node_id)
         try:
             found = self._resolve_by_symbol(
-                symbol,
+                symbol.replace("::", "."),
                 exclude_dirs,
                 strict_name_match=True,
                 path_hint=parsed.file_path if parsed else None,

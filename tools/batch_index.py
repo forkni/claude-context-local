@@ -170,9 +170,7 @@ def _dry_run(
         print(f"{file_count} files, {total_size / 1_048_576:.2f} MB")
 
     unmatched_excludes = [
-        pat.raw
-        for pat in path_filter.exclude_patterns
-        if path_filter.exclude_hits.get(pat.raw, 0) == 0
+        raw for raw, count in path_filter.exclude_hits.items() if count == 0
     ]
     if unmatched_excludes:
         print()
