@@ -1034,13 +1034,13 @@ class RelationshipAnalyzer:
         stripped = 0 if "operator" in symbol else 1
         while stripped:
             symbol, stripped = re.subn(r"<[^<>]*>", "", symbol)
-        parts = symbol.split("::")
-        leaf = parts[-1]
         # Builtins and common method names stay unresolved, as at index time
         # (graph_integration._resolve_call_target): len() or append() is not a
-        # project function that happens to have that name.
-        if hasattr(builtins, leaf) or leaf in _COMMON_METHODS:
+        # project function that happens to have that name. "fs::open" is not
+        # such a name: only a definition with its qualifier matches it.
+        if hasattr(builtins, symbol) or symbol in _COMMON_METHODS:
             return None, False
+        parts = symbol.split("::")
         parsed = ChunkId.parse(node_id)
         # A chunk name keeps only the innermost parent, so "b::C::m" is looked
         # up as "b.C.m", then "C.m". A qualified call never falls back to "m".
