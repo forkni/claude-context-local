@@ -24,12 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`find_path` no longer reports a path to a function that a bare-name call cannot mean** — a call that
   the index could not bind (`helper`) ended a path to any function of that name, also with
-  `target_chunk_id`. It now does so only when no other definition has the name and the caller's language
-  can call the target's. `target_resolved.unresolved` is now set for a `target_chunk_id` too. Paths to
+  `target_chunk_id`. It now does so only when no other symbol has the name (a split function is one
+  symbol) and the caller's language can call the target's. `target_resolved.unresolved` is now set for a `target_chunk_id` too. Paths to
   shared names such as `new` or `map` that rest on such a call are no longer found. No reindex.
 
 - **An old chunk_id of a property setter is no longer answered with the getter** — the chunk with the
-  same line count is answered, and `other_matches` lists the rest. When no one chunk has that count,
+  same line count is answered, and `find_connections` lists the rest in `other_matches`. When no one chunk has that count,
   the reply has candidates. No reindex.
 
 - **`find_connections` and `find_path` no longer answer about a symbol with another name** — when a

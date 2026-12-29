@@ -564,12 +564,21 @@ async def handle_find_path(arguments: dict[str, Any]) -> dict:
 
     query_engine = GraphQueryEngine(graph_storage)
 
+    def _one_symbol(chunk_ids: list[str]) -> bool:
+        """Whether the chunks of one name are one symbol, as the lookups see it."""
+        try:
+            only_definition(chunk_ids, graph_storage, None, searcher.get_by_chunk_id)
+        except SharedNameError:
+            return False
+        return True
+
     result = await asyncio.to_thread(
         query_engine.find_path,
         source_id=resolved_source,
         target_id=resolved_target,
         max_hops=max_hops,
         edge_types=edge_types,
+        one_symbol=_one_symbol,
     )
 
     if result is None:
