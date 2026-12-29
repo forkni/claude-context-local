@@ -323,9 +323,11 @@ def test_loader_guards_stream_capture_query(load):
         load()
 
     # The guard must run first: no model was loaded before it raised.
-    cross_encoder.assert_not_called()
-    for factory in (causal_lm, tokenizer, config, auto_model):
-        factory.from_pretrained.assert_not_called()
+    loads = [cross_encoder] + [
+        factory.from_pretrained
+        for factory in (causal_lm, tokenizer, config, auto_model)
+    ]
+    assert [load_call.call_count for load_call in loads] == [0] * len(loads)
 
 
 # ---------------------------------------------------------------------------
