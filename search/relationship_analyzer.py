@@ -118,9 +118,10 @@ def only_definition(
 ) -> list[str]:
     """The chunks of the one symbol that *chunk_ids* define.
 
-    Same rule as ``GraphQueryEngine._bare_name_is_unambiguous``: placeholders
-    are no definitions. The parts of a split function are one symbol, and an
-    impl block is part of its type. A definition in *path_hint* wins.
+    Placeholders are no definitions, as in
+    ``GraphQueryEngine._bare_name_is_unambiguous``. The parts of a split function
+    are one symbol; an impl block and a constructor (``Timer.Timer``) are part of
+    their type. A definition in *path_hint* wins.
 
     Raises:
         SharedNameError: Several symbols are left.
@@ -140,7 +141,12 @@ def only_definition(
         parsed = ChunkId.parse(chunk_id)
         return parsed is None or parsed.kind not in _NOT_A_DEFINITION_KINDS
 
+    def _constructs(chunk_id: str) -> bool:
+        parts = chunk_id.split(":")[-1].split(".")
+        return len(parts) > 1 and parts[-1] == parts[-2]
+
     chunk_ids = [c for c in chunk_ids if _defines(c)] or chunk_ids
+    chunk_ids = [c for c in chunk_ids if not _constructs(c)] or chunk_ids
     if len({dedup_key(c) for c in chunk_ids}) > 1:
         raise SharedNameError
     return chunk_ids

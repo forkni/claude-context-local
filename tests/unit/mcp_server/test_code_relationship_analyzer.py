@@ -1310,8 +1310,12 @@ class TestSharedCalleeNames:
                 ("src/a.rs:1-9:struct:active", "active"),
                 ("src/a.rs:11-19:impl:active", "active"),
             ],
+            [
+                ("src/a.cs:1-90:class:active", "active"),
+                ("src/a.cs:5-9:constructor:active.active", "active"),
+            ],
         ],
-        ids=["one-method", "split-function", "struct-and-impl"],
+        ids=["one-method", "split-function", "struct-and-impl", "class-and-ctor"],
     )
     def test_one_definition_is_recovered(self, tmp_path, chunks):
         ids, counts = self._callees(tmp_path, chunks, "active")
