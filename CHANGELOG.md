@@ -30,8 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   folder, so it could not resolve an import from the project root (`from search.x import y` in
   `mcp_server/`), and such calls had no LSP edge. `find_connections` showed no callers for a method that
   only another package calls. On this repo the LSP step now gives 4,075 edges, up from 2,584 (cross-file:
-  1,849, up from 358), loses none, and takes 38 s, up from 36 s. **Needs a full reindex** to reach an
-  existing index.
+  1,849, up from 358), loses none, and takes 38 s, up from 36 s. The pyright settings and the `typings/`
+  stubs of the project are not used for this step: they can hide calls. **Needs a full reindex** to reach
+  an existing index.
 
 ### Performance
 

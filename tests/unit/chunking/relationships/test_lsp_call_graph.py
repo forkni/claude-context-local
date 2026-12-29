@@ -511,6 +511,9 @@ class TestSessionCapabilityCheck:
         (folder,) = client.init_params["workspaceFolders"]
         assert folder["uri"] == client.init_params["rootUri"]
         assert _uri_to_path(folder["uri"]) == tmp_path
+        # Without this capability the server does not ask for our settings, and
+        # the pyright config of the project applies.
+        assert client.init_params["capabilities"]["workspace"]["configuration"] is True
 
 
 # ---------------------------------------------------------------------------

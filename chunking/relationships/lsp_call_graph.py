@@ -147,6 +147,22 @@ def lsp_unavailable_reason() -> str:
 _JSONRPC_VERSION = "2.0"
 _LSP_INIT_ID = 1
 
+# Our answer to workspace/configuration, by section. With a workspace folder,
+# basedpyright reads the project's pyrightconfig.json or pyproject.toml, and the
+# stubs in typings/. Those are for type checks and hide calls: a configured
+# platform makes a branch unreachable, a stub takes the place of its module. A
+# config path that does not exist makes the server use these settings instead,
+# and keeps the project root as import root.
+_SERVER_SETTINGS: dict[str, dict[str, Any]] = {
+    "basedpyright": {
+        "analysis": {
+            "configFilePath": "code-search-no-config.json",
+            "stubPath": "code-search-no-stubs",
+            "autoSearchPaths": True,  # else src/ is no import root
+        }
+    }
+}
+
 
 def _encode(obj: dict[str, Any]) -> bytes:
     body = json.dumps(obj, separators=(",", ":")).encode()
@@ -533,7 +549,10 @@ class _LspClient:
             stub: Any = None
             if msg["method"] == "workspace/configuration":
                 params = msg.get("params") or {}
-                stub = [None] * len(params.get("items") or [])
+                stub = [
+                    _SERVER_SETTINGS.get(item.get("section"))
+                    for item in params.get("items") or []
+                ]
             self._write({"jsonrpc": _JSONRPC_VERSION, "id": msg["id"], "result": stub})
             return
         # Notification (no 'id') -- discard silently.
@@ -774,7 +793,9 @@ class LSPResolver:
                 "rootUri": root_uri,
                 "workspaceFolders": [{"uri": root_uri, "name": project_root.name}],
                 "capabilities": {
-                    "textDocument": {"callHierarchy": {"dynamicRegistration": False}}
+                    "textDocument": {"callHierarchy": {"dynamicRegistration": False}},
+                    # The server then asks for _SERVER_SETTINGS.
+                    "workspace": {"configuration": True},
                 },
                 "initializationOptions": {},
             },

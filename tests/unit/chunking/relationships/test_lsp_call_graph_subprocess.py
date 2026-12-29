@@ -97,13 +97,15 @@ class TestLspClientDispatch:
             "jsonrpc": "2.0",
             "id": "srv-1",
             "method": "workspace/configuration",
-            "params": {"items": [{"section": "a"}, {"section": "b"}]},
+            "params": {"items": [{"section": "python"}, {"section": "basedpyright"}]},
         }
         client._dispatch(msg)
 
         assert len(writes) == 1
         assert writes[0]["id"] == "srv-1"
-        assert writes[0]["result"] == [None, None]
+        python, basedpyright = writes[0]["result"]
+        assert python is None
+        assert basedpyright["analysis"]["autoSearchPaths"] is True
         assert client._responses == {}  # server->client requests aren't responses
 
 
@@ -325,6 +327,48 @@ def test_call_to_a_function_in_another_package_gives_an_edge(tmp_path: Path) -> 
     edges = LSPResolver().resolve(
         tmp_path,
         {"app/main.py": [(4, 5, caller)], "lib/helpers.py": [(1, 2, callee)]},
+        _LOG,
+    )
+
+    assert [(e.caller_id, e.callee_id) for e in edges] == [(caller, callee)]
+
+
+@pytest.mark.skipif(not lsp_available(), reason="needs the [lsp] extra")
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("pyrightconfig.json", '{"defineConstant": {"DEBUG_BUILD": false}}'),
+        ("pyproject.toml", "[tool.pyright.defineConstant]\nDEBUG_BUILD = false\n"),
+        ("typings/helpers.pyi", "def helper() -> int: ...\n"),
+        ("stubs/helpers.pyi", "def helper() -> int: ...\n"),
+    ],
+    ids=["pyrightconfig", "pyproject", "typings-folder", "configured-stubs"],
+)
+def test_pyright_settings_of_the_project_hide_no_edge(
+    tmp_path: Path, path: str, body: str
+) -> None:
+    """A project's settings can make code unreachable or put a stub in the place
+    of a module. Both are for type checks, and both hide calls that are there."""
+    if path.startswith("stubs/"):
+        (tmp_path / "pyrightconfig.json").write_text(
+            '{"stubPath": "stubs"}', encoding="utf-8"
+        )
+    (tmp_path / path).parent.mkdir(exist_ok=True)
+    (tmp_path / path).write_text(body, encoding="utf-8")
+    (tmp_path / "helpers.py").write_text(
+        "def helper():\n    return 1\n", encoding="utf-8"
+    )
+    (tmp_path / "main.py").write_text(
+        "from helpers import helper\n\n\n"
+        "def run():\n    if DEBUG_BUILD:\n        return helper()\n    return 0\n",
+        encoding="utf-8",
+    )
+    caller = "main.py:4-7:function:run"
+    callee = "helpers.py:1-2:function:helper"
+
+    edges = LSPResolver().resolve(
+        tmp_path,
+        {"main.py": [(4, 7, caller)], "helpers.py": [(1, 2, callee)]},
         _LOG,
     )
 
