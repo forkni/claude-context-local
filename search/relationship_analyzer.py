@@ -51,8 +51,7 @@ def _chunk_id_path_for_hint(chunk_id: str) -> str:
     so the same-file preference below never matches on Windows. Falls back to
     that naive split only when ``derive_symbol_hint`` can't parse *chunk_id*
     (e.g. a nameless module chunk) -- narrower than the preference this
-    feeds, so the fallback never widens what counts as a match. Mirrors
-    ``mcp_server.tools.search_handlers._chunk_id_path_for_hint``.
+    feeds, so the fallback never widens what counts as a match.
     """
     hint = derive_symbol_hint(chunk_id)
     return hint[0] if hint is not None else chunk_id.split(":")[0]
@@ -122,7 +121,7 @@ def name_forms(symbol_name: str) -> list[str]:
     return [symbol_name]
 
 
-def _nodes_ending_with(graph_storage: Any, symbol_name: str) -> list[str]:
+def nodes_ending_with(graph_storage: Any, symbol_name: str) -> list[str]:
     """Graph node ids ending in ``:<name>`` (bare) or ``.<name>`` (qualified)."""
     name = symbol_name.replace("::", ".")
     last = name.rsplit(".", 1)[-1]
@@ -257,6 +256,28 @@ def only_definition(
     # An @overload stub has no body, so the implementation goes first. When every
     # chunk is decorated the order stays: the first can be a property getter.
     return sorted(chunk_ids, key=lambda c: ":decorated_definition:" in c)
+
+
+def narrow_to_asked(chunk_ids: list[str], chunk_id: str, symbol_name: str) -> list[str]:
+    """The chunks among *chunk_ids* that a *chunk_id* which is gone can mean.
+
+    Only those in its file: the ones with its kind and name, else the ones with
+    the full name, else all of them ("a.py:run" means the function run before a
+    method A.run). Empty when its file has none.
+    """
+    hint = derive_symbol_hint(chunk_id)
+    if hint is None:
+        return []
+    path = normalize_path_lower(hint[0])
+    in_file = [
+        c for c in chunk_ids if normalize_path_lower(_chunk_id_path_for_hint(c)) == path
+    ]
+    wanted = symbol_name.replace("::", ".")
+    return (
+        [c for c in in_file if dedup_key(c) == dedup_key(chunk_id)]
+        or [c for c in in_file if qualified_name(c) == wanted]
+        or in_file
+    )
 
 
 def symbol_candidates(
@@ -1037,7 +1058,7 @@ class RelationshipAnalyzer:
                 matches = graph_storage.get_nodes_by_name(symbol_name)
             scanned = not matches
             if scanned:
-                matches = _nodes_ending_with(graph_storage, symbol_name)
+                matches = nodes_ending_with(graph_storage, symbol_name)
                 if strict_name_match:
                     matches = [
                         n
@@ -1056,7 +1077,7 @@ class RelationshipAnalyzer:
                 # an unresolved self call) while the real chunk ends in the name.
                 found = self._first_loadable(
                     graph_storage,
-                    _nodes_ending_with(graph_storage, symbol_name),
+                    nodes_ending_with(graph_storage, symbol_name),
                     strict_name_match,
                     path_hint,
                 )
@@ -1221,24 +1242,16 @@ class RelationshipAnalyzer:
         in_file: list[str] = []
         if chunk_id and hint:
             # exclude_dirs does not apply to the file that was asked for.
-            path = normalize_path_lower(hint[0])
-            in_file = [
-                c
-                for c in self._same_name_chunks(asked_name, None)
-                if normalize_path_lower(_chunk_id_path_for_hint(c)) == path
-            ]
-            same = [c for c in in_file if dedup_key(c) == dedup_key(chunk_id)]
-            if same:
+            in_file = narrow_to_asked(
+                self._same_name_chunks(asked_name, None), chunk_id, asked_name
+            )
+            if in_file and dedup_key(in_file[0]) == dedup_key(chunk_id):
                 # Two overloads share the file, kind and name: that is no answer.
                 try:
-                    first = only_definition(same, None, None)[0]
+                    first = only_definition(in_file, None, None)[0]
                 except SharedNameError as shared:
                     raise self._ambiguous(asked_name, shared) from None
                 return self.searcher.get_by_chunk_id(first), first, []
-            # "a.py:run" means the function run before a method A.run.
-            wanted = asked_name.replace("::", ".")
-            full = [c for c in in_file if qualified_name(c) == wanted]
-            in_file = full or in_file
 
         pool = in_file or self._same_name_chunks(asked_name, exclude_dirs)
         if not pool:
@@ -1303,7 +1316,7 @@ class RelationshipAnalyzer:
         name = name_forms(symbol_name)[-1]
         chunk_ids = dict.fromkeys(
             graph_storage.get_nodes_by_name(name)
-            + _nodes_ending_with(graph_storage, name)
+            + nodes_ending_with(graph_storage, name)
         )
         return [
             cid

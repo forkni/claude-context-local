@@ -25,16 +25,23 @@ from mcp_server.tools.search_orchestrator import SearchOrchestrator
 from search.chunk_id import derive_symbol_hint
 from search.config import get_search_config
 from search.exceptions import AmbiguousSymbolError, SymbolNotFoundError
-from search.filters import normalize_path_lower
-from search.graph_integration import prefer_real_language_nodes
+from search.graph_integration import (
+    is_pseudo_language_node,
+    prefer_real_language_nodes,
+)
 from search.graph_view import GraphView
 from search.metadata import MetadataStore
 from search.relationship_analyzer import (
+    MAX_SYMBOL_CANDIDATES,
     NAME_SEARCH_DEPTH,
     RelationshipAnalyzer,
+    SharedNameError,
     filter_ambiguous_edges,
     name_forms,
     name_matches,
+    narrow_to_asked,
+    nodes_ending_with,
+    only_definition,
     symbol_candidates,
 )
 
@@ -47,42 +54,63 @@ logger = logging.getLogger(__name__)
 # ----------------------------------------------------------------------------
 
 
-def _chunk_id_path_for_hint(chunk_id: str) -> str:
-    """Drive-letter-safe file-path prefix of *chunk_id*, for same-file
-    preference comparison against a ``path_hint``.
+def _definition_of(
+    chunk_ids: list[str],
+    name: str,
+    searcher: Any,
+    graph_storage: Any,
+    path_hint: str | None,
+    chunk_id: str | None,
+) -> str:
+    """The chunk_id of the one symbol that *chunk_ids* define.
 
-    A naive ``chunk_id.split(":")[0]`` truncates a Windows absolute path at
-    its drive-letter colon (``"F:/proj/a.py:10-20:function:foo"`` -> ``"F"``),
-    so the same-file preference below never matches on Windows. Falls back to
-    that naive split only when ``derive_symbol_hint`` can't parse *chunk_id*
-    (e.g. a nameless module chunk) -- narrower than the preference this
-    feeds, so the fallback never widens what counts as a match. Mirrors
-    ``search.relationship_analyzer._chunk_id_path_for_hint``.
+    Raises:
+        SharedNameError: Several symbols have the name.
     """
-    hint = derive_symbol_hint(chunk_id)
-    return hint[0] if hint is not None else chunk_id.split(":")[0]
+    if chunk_id:
+        chunk_ids = narrow_to_asked(chunk_ids, chunk_id, name) or chunk_ids
+    load = searcher.get_by_chunk_id
+    return only_definition(chunk_ids, graph_storage, path_hint, load)[0]
 
 
-def _graph_lookup_info(symbol_name: str, node_id: str, view: GraphView) -> dict:
-    """The ``*_resolved`` block of a find_path reply for a graph name lookup.
+def _match_name(
+    name: str, searcher: Any, path_hint: str | None, chunk_id: str | None
+) -> tuple[str, str, bool] | None:
+    """``(chunk_id, resolution_method, unresolved)`` for one form of a name."""
+    from mcp_server.tools.searcher_view import SearcherView
 
-    ``unresolved`` marks a placeholder: calls to that name which the index could
-    not bind to a definition.
-    """
-    info: dict[str, Any] = {
-        "resolved_from": symbol_name,
-        "chunk_id": node_id,
-        "resolution_method": "graph_lookup",
-    }
-    if is_phantom_node(view.node_attrs(node_id)):
-        info["unresolved"] = True
-    return info
+    gs = SearcherView(searcher).graph_storage
+    # Tier 1: the graph name index and every node whose id ends in the name
+    if gs:
+        view = GraphView(gs)
+        indexed = gs.get_nodes_by_name(name) if hasattr(gs, "get_nodes_by_name") else []
+        nodes = list(dict.fromkeys([*indexed, *nodes_ending_with(gs, name)]))
+        defined = [n for n in nodes if not is_phantom_node(view.node_attrs(n))]
+        if defined:
+            # A TD operator stays reachable, but real code with the name wins.
+            real = [n for n in defined if not is_pseudo_language_node(gs, n)]
+            found = _definition_of(
+                real or defined, name, searcher, gs, path_hint, chunk_id
+            )
+            return found, "graph_lookup", False
+        if nodes:
+            # A name with no definition in the project: only placeholders.
+            return prefer_real_language_nodes(gs, nodes)[0], "graph_lookup", True
+
+    # Tier 2: semantic search, only hits with that name
+    results = searcher.search(name, k=NAME_SEARCH_DEPTH)
+    hits = [r.chunk_id for r in results if name_matches(r.chunk_id, name)]
+    if not hits:
+        return None
+    found = _definition_of(hits, name, searcher, None, path_hint, chunk_id)
+    return found, "semantic_search", False
 
 
 async def _resolve_symbol_to_chunk_id(
     symbol_name: str,
     searcher: Any,
     path_hint: str | None = None,
+    chunk_id: str | None = None,
 ) -> tuple[str | None, dict[str, Any] | None]:
     """Resolve a symbol name to a chunk_id via a 2-tier cascade.
 
@@ -90,75 +118,44 @@ async def _resolve_symbol_to_chunk_id(
     the symbol cannot be resolved.  Callers are responsible for returning an
     appropriate error response.
 
-    Tier 1: graph node name index + suffix scan (both ``:name`` and ``.name`` so
-            class-qualified names like ``ClassName.method_name`` are handled)
+    Tier 1: graph node name index and the ids that end in the name
     Tier 2: semantic search, keeping only hits with that name
 
     A name written ``Type::method`` is tried again as ``Type.method``. A symbol
-    with another name is never returned.
+    with another name is never returned, and neither is one of several symbols
+    with the name.
 
     Args:
         path_hint: File path recovered alongside symbol_name (e.g. from
-            ``derive_symbol_hint`` on an unresolvable chunk_id) — a same-file
-            *preference*, not a filter. Without it, a common symbol name (a
-            TouchDesigner callback defined in 100+ files, say) can resolve to
-            an unrelated file. Mirrors ``RelationshipAnalyzer._resolve_by_symbol``.
+            ``derive_symbol_hint`` on an unresolvable chunk_id). A symbol in that
+            file wins: a TouchDesigner callback can be defined in 100+ files.
+        chunk_id: The chunk_id that is gone, if the name came from one.
+
+    Raises:
+        AmbiguousSymbolError: Several symbols have the name.
     """
-    from mcp_server.tools.searcher_view import SearcherView
-
-    gs = SearcherView(searcher).graph_storage
     for name in name_forms(symbol_name):
-        # Tier 1 — graph node name index + suffix scan
-        if gs:
-            view = GraphView(gs)
-            indexed = (
-                gs.get_nodes_by_name(name) if hasattr(gs, "get_nodes_by_name") else []
+        try:
+            match = await asyncio.to_thread(
+                _match_name, name, searcher, path_hint, chunk_id
             )
-            matches = [n for n in indexed if not is_phantom_node(view.node_attrs(n))]
-            if not matches:
-                # Plain ":name" (chunk_id suffix) or class-qualified ".name"
-                scanned = [
-                    n
-                    for n in view.node_ids()
-                    if n.endswith(f":{name}") or n.endswith(f".{name}")
-                ]
-                matches = [
-                    n for n in scanned if not is_phantom_node(view.node_attrs(n))
-                ]
-                # A name with no definition in the project: only placeholders.
-                matches = matches or indexed or scanned
-            if matches:
-                # User-facing lookup: keep pseudo-language (TD operator) nodes
-                # reachable, but prefer real code when both share the name.
-                matches = prefer_real_language_nodes(gs, matches)
-                if path_hint:
-                    hint = normalize_path_lower(path_hint)
-                    matches = sorted(
-                        matches,
-                        key=lambda cid: (
-                            normalize_path_lower(_chunk_id_path_for_hint(cid)) != hint
-                        ),
-                    )
-                return matches[0], _graph_lookup_info(symbol_name, matches[0], view)
-
-        # Tier 2 — semantic search, only hits with that name
-        results = await asyncio.to_thread(searcher.search, name, k=NAME_SEARCH_DEPTH)
-        candidates = [r for r in results if name_matches(r.chunk_id, name)]
-        if path_hint and candidates:
-            hint = normalize_path_lower(path_hint)
-            candidates = sorted(
-                candidates,
-                key=lambda r: (
-                    normalize_path_lower(_chunk_id_path_for_hint(r.chunk_id)) != hint
-                ),
-            )
-        if candidates:
-            best = candidates[0]
-            return best.chunk_id, {
+        except SharedNameError as shared:
+            raise AmbiguousSymbolError(
+                symbol_name,
+                shared.chunk_ids[:MAX_SYMBOL_CANDIDATES],
+                len(shared.chunk_ids),
+            ) from None
+        if match is not None:
+            found, method, unresolved = match
+            info: dict[str, Any] = {
                 "resolved_from": symbol_name,
-                "chunk_id": best.chunk_id,
-                "resolution_method": "semantic_search",
+                "chunk_id": found,
+                "resolution_method": method,
             }
+            if unresolved:
+                # Calls to that name which the index could not bind.
+                info["unresolved"] = True
+            return found, info
 
     return None, None
 
@@ -204,7 +201,9 @@ async def _recover_unindexed_chunk_id(
     if hint is None:
         return None, None
     path_hint, symbol_name = hint
-    return await _resolve_symbol_to_chunk_id(symbol_name, searcher, path_hint=path_hint)
+    return await _resolve_symbol_to_chunk_id(
+        symbol_name, searcher, path_hint=path_hint, chunk_id=chunk_id
+    )
 
 
 # ----------------------------------------------------------------------------
@@ -417,6 +416,22 @@ async def handle_find_connections(arguments: dict[str, Any]) -> dict:
     return response
 
 
+def _shared_endpoint_reply(endpoint: str, error: AmbiguousSymbolError) -> dict:
+    """find_path error for an endpoint whose name several symbols have."""
+    return responses.error(
+        str(error),
+        path_found=False,
+        endpoint=endpoint,
+        symbol_name=error.symbol_name,
+        match_count=error.match_count,
+        candidates=error.candidates,
+        message=(
+            f"Call find_path again with {endpoint}_chunk_id set to one of the "
+            "candidates."
+        ),
+    )
+
+
 @error_handler(
     "Find path",
     error_context=lambda args: {
@@ -474,67 +489,72 @@ async def handle_find_path(arguments: dict[str, Any]) -> dict:
     source_info = None
     target_info = None
 
-    if not resolved_source and source:
-        resolved_source, source_info = await _resolve_symbol_to_chunk_id(
-            source, searcher
-        )
-        if not resolved_source:
-            return await _unresolved_reply(
-                f"Could not resolve source symbol: {source}",
-                source,
-                searcher,
-                graph_storage,
-                path_found=False,
+    endpoint = "source"
+    try:
+        if not resolved_source and source:
+            resolved_source, source_info = await _resolve_symbol_to_chunk_id(
+                source, searcher
             )
-    elif resolved_source and not GraphView(graph_storage).contains(resolved_source):
-        # A supplied source_chunk_id that isn't a graph node used to be handed
-        # straight to find_path, which silently reported "no path" instead of
-        # "this ID doesn't exist" (H5 — worse than a loud error, since the
-        # answer looks like a real "not connected" result). Recover the same
-        # way search_code / find_connections do: derive a symbol+path hint
-        # from the bad ID and re-resolve through the symbol cascade.
-        recovered, recovered_info = await _recover_unindexed_chunk_id(
-            resolved_source, searcher
-        )
-        if recovered:
-            resolved_source, source_info = recovered, recovered_info
-        else:
-            return await _unresolved_reply(
-                f"Chunk not found: {source_chunk_id}. Expected "
-                f"'path:start-end:type:name' from search_code results, "
-                f"or pass source= instead.",
-                _symbol_of(resolved_source),
-                searcher,
-                graph_storage,
+            if not resolved_source:
+                return await _unresolved_reply(
+                    f"Could not resolve source symbol: {source}",
+                    source,
+                    searcher,
+                    graph_storage,
+                    path_found=False,
+                )
+        elif resolved_source and not GraphView(graph_storage).contains(resolved_source):
+            # A supplied source_chunk_id that isn't a graph node used to be handed
+            # straight to find_path, which silently reported "no path" instead of
+            # "this ID doesn't exist" (H5 — worse than a loud error, since the
+            # answer looks like a real "not connected" result). Recover the same
+            # way search_code / find_connections do: derive a symbol+path hint
+            # from the bad ID and re-resolve through the symbol cascade.
+            recovered, recovered_info = await _recover_unindexed_chunk_id(
+                resolved_source, searcher
             )
+            if recovered:
+                resolved_source, source_info = recovered, recovered_info
+            else:
+                return await _unresolved_reply(
+                    f"Chunk not found: {source_chunk_id}. Expected "
+                    f"'path:start-end:type:name' from search_code results, "
+                    f"or pass source= instead.",
+                    _symbol_of(resolved_source),
+                    searcher,
+                    graph_storage,
+                )
 
-    if not resolved_target and target:
-        resolved_target, target_info = await _resolve_symbol_to_chunk_id(
-            target, searcher
-        )
-        if not resolved_target:
-            return await _unresolved_reply(
-                f"Could not resolve target symbol: {target}",
-                target,
-                searcher,
-                graph_storage,
-                path_found=False,
+        endpoint = "target"
+        if not resolved_target and target:
+            resolved_target, target_info = await _resolve_symbol_to_chunk_id(
+                target, searcher
             )
-    elif resolved_target and not GraphView(graph_storage).contains(resolved_target):
-        recovered, recovered_info = await _recover_unindexed_chunk_id(
-            resolved_target, searcher
-        )
-        if recovered:
-            resolved_target, target_info = recovered, recovered_info
-        else:
-            return await _unresolved_reply(
-                f"Chunk not found: {target_chunk_id}. Expected "
-                f"'path:start-end:type:name' from search_code results, "
-                f"or pass target= instead.",
-                _symbol_of(resolved_target),
-                searcher,
-                graph_storage,
+            if not resolved_target:
+                return await _unresolved_reply(
+                    f"Could not resolve target symbol: {target}",
+                    target,
+                    searcher,
+                    graph_storage,
+                    path_found=False,
+                )
+        elif resolved_target and not GraphView(graph_storage).contains(resolved_target):
+            recovered, recovered_info = await _recover_unindexed_chunk_id(
+                resolved_target, searcher
             )
+            if recovered:
+                resolved_target, target_info = recovered, recovered_info
+            else:
+                return await _unresolved_reply(
+                    f"Chunk not found: {target_chunk_id}. Expected "
+                    f"'path:start-end:type:name' from search_code results, "
+                    f"or pass target= instead.",
+                    _symbol_of(resolved_target),
+                    searcher,
+                    graph_storage,
+                )
+    except AmbiguousSymbolError as shared:
+        return _shared_endpoint_reply(endpoint, shared)
 
     # Create query engine and find path
     from graph.graph_queries import GraphQueryEngine

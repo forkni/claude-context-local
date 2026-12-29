@@ -3850,17 +3850,14 @@
       "split": "train",
       "expected": [
         "search/relationship_analyzer.py:function:_chunk_id_path_for_hint",
-        "mcp_server/tools/search_handlers.py:function:_chunk_id_path_for_hint",
         "search/chunk_id.py:function:derive_symbol_hint",
         "search/relationship_analyzer.py:method:RelationshipAnalyzer._resolve_by_symbol"
       ],
       "expected_primary": [
-        "search/relationship_analyzer.py:function:_chunk_id_path_for_hint",
-        "mcp_server/tools/search_handlers.py:function:_chunk_id_path_for_hint"
+        "search/relationship_analyzer.py:function:_chunk_id_path_for_hint"
       ],
       "relevance_grades": {
         "search/relationship_analyzer.py:function:_chunk_id_path_for_hint": 3,
-        "mcp_server/tools/search_handlers.py:function:_chunk_id_path_for_hint": 3,
         "search/chunk_id.py:function:derive_symbol_hint": 2,
         "search/relationship_analyzer.py:method:RelationshipAnalyzer._resolve_by_symbol": 2
       },

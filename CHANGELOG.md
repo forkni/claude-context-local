@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trait impls) are two symbols. `exclude_dirs` now applies to a lookup by name as documented: a test
   double in an excluded folder is no longer the answer when the real symbol is outside it. No reindex.
 
+- **`find_path` no longer picks one of several symbols with the same name** — it used the first match,
+  and could report a path to a function that the source never calls. It now returns an error with
+  `endpoint`, `match_count` and up to 5 candidate chunk_ids, and no path. A client that passes a shared
+  name calls again with `source_chunk_id` or `target_chunk_id`. No reindex.
+
 - **Four more replies no longer guess a symbol** — no reindex.
   - `find_connections`: a call that holds only a name which several symbols share (`new`, `push`) was
     listed as an arbitrary one of them, tagged "recovered". Such calls are now counted as `unresolved` in

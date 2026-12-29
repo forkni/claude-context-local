@@ -139,10 +139,12 @@ symbol with that name is answered. `Type::method` is also tried as `Type.method`
 
 - No match: an error with `candidates`, at most 5 chunk_ids (the owner type first, then search
   hits). Call again with one of them as `chunk_id`. `candidates` are suggestions, not answers.
-- Several matches (`find_connections` only): an error with `match_count` and `candidates` (at most 5
-  chunk_ids), and no connections. Call again with one of them as `chunk_id`, or narrow the name with
-  `Type.method` or `exclude_dirs`. A `chunk_id` that is gone gets the same reply when its name fits
-  several symbols in its file, or in other files when its file has none.
+- Several matches: an error with `match_count` and `candidates` (at most 5 chunk_ids), and no
+  connections or path. `find_connections`: call again with one of them as `chunk_id`, or narrow the
+  name with `Type.method` or `exclude_dirs`. `find_path`: the reply names the `endpoint` (`source`
+  before `target`); call again with `source_chunk_id` or `target_chunk_id`. A `chunk_id` that is gone
+  gets the same reply when its name fits several symbols in its file, or in other files when its file
+  has none.
   - One symbol are: a type with its impl blocks or constructor; the parts of a split function; a
     function with its `@overload` stubs; a property with its setter; and a C or C++ prototype with its
     definition. The type or the definition is answered, and `other_match_count` and `other_matches`
@@ -150,7 +152,6 @@ symbol with that name is answered. `Type::method` is also tried as `Type.method`
   - Two functions with one qualified name in one file are two symbols: C++ overloads, `A::run` and
     `B::run`, or `fmt` in two trait impls of a type. Call again with a `chunk_id`.
   - A prototype is a chunk of at most 200 characters that ends in `;` and has no body.
-  - `find_path` still uses the first match.
 - A `chunk_id` may leave out the line range (`path:kind:name` or `path:name`): the symbol in that file is
   preferred.
 - `find_path` prefers a definition to a placeholder (a called name that the index could not bind). When the
