@@ -502,11 +502,21 @@ Provenance: HEAD `0a2d17e0` (PR #132), full reindex, 268 files / 3,771 chunks, 4
 | F-via-similar (anchor-chunk view, whole-63q aggregate) | 63 | **0.8912** | 0.6321 | 0.7557 | 0.8097 | — | 1.0000 |
 
 Drift against the 11-22b pin: MRR (+0.0049 / -0.0008 / -0.0023) and recall@20 (-0.0141 / -0.0035 /
--0.0158) are inside the ±0.02 band on every view. Recall@10 has no band; it fell by 0.0243 on 193q.
+-0.0158) are inside the ±0.02 band on every view. The other measures have no band: recall@5 -0.0079 /
+-0.0169 / -0.0132, recall@10 -0.0160 / -0.0243 / -0.0027, and pool_hit_rate -0.0051 on 193q.
 
-The drift is not the effect of the LSP change. That was measured on its own, on two indexes of the
-same files: MRR +0.0017 / +0.0023 / 0, recall@20 +0.0327 / +0.0055 / +0.0172, recall@5 -0.0082 on
-193q (95% bootstrap CI -0.0173 to -0.0013).
+The LSP change was also measured on its own, on two indexes of the same files (PR #132). Fixed minus
+control:
+
+| View | MRR | Recall@5 | Recall@10 | Recall@20 |
+|---|---|---|---|---|
+| 63q | +0.0017 | -0.0093 | +0.0076 | +0.0327 |
+| 193q | +0.0023 | -0.0082 | -0.0001 | +0.0055 |
+| F-via-similar | 0 | -0.0093 | +0.0026 | +0.0172 |
+
+So the LSP change does not explain the lower recall@10 and recall@20. It can explain part of the lower
+recall@5: on 193q its 95% bootstrap CI is -0.0173 to -0.0013. The rest of the drift comes with the other
+changes to the code and the index since 11-22; it was not split further.
 
 **An index of a clean export is not comparable with this pin.** The adaptive split size depends on the
 highest cyclomatic complexity in the project. The git-ignored `tools/summarize_audit.py` sets it to 120

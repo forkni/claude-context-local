@@ -178,7 +178,8 @@ jobs:
           sha256sum -c dist/BUILD_INFO.sha256
 
       - name: Install dependencies (without project)
-        run: uv sync --locked --extra test --extra callgraph --extra otel --extra gpu --no-install-project
+        # lsp: without it, the tests against the real basedpyright server are skipped.
+        run: uv sync --locked --extra test --extra callgraph --extra otel --extra gpu --extra lsp --no-install-project
 
       - name: Install promoted wheel
         run: uv pip install --no-deps dist/*.whl
