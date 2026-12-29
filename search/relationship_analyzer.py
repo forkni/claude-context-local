@@ -1048,12 +1048,7 @@ class RelationshipAnalyzer:
                 raise self._ambiguous(symbol_name, shared) from None
             if resolved is not None:
                 return resolved
-        raise SymbolNotFoundError(
-            symbol_name,
-            symbol_candidates(
-                symbol_name, self.searcher, self._graph_storage(), exclude_dirs
-            ),
-        )
+        raise self._not_found(symbol_name, exclude_dirs)
 
     def _graph_storage(self) -> Any:
         """The code graph behind the engine or the searcher, else None."""
@@ -1100,8 +1095,9 @@ class RelationshipAnalyzer:
     ) -> tuple[Any, str, list[str]]:
         """Check that the name the target was found by fits one symbol only.
 
-        A lookup by a chunk_id that exists, or whose name was found in its own
-        file, asked for one symbol: it passes as it is.
+        A chunk_id that is gone names one symbol when the index still has its
+        file, kind and name. When only its file has the name, the other files do
+        not count.
 
         Returns:
             The target, its chunk_id, and the other chunks with its name that
@@ -1110,36 +1106,65 @@ class RelationshipAnalyzer:
 
         Raises:
             AmbiguousSymbolError: Several symbols have the name.
+            SymbolNotFoundError: Only an excluded folder has the name.
         """
-        asked_name = symbol_name
-        if chunk_id:
-            hint = derive_symbol_hint(chunk_id)
-            if hint is None or normalize_path_lower(
-                _chunk_id_path_for_hint(found_id)
-            ) == normalize_path_lower(hint[0]):
-                return found, found_id, []
-            asked_name = symbol_name or hint[1]
+        if chunk_id == found_id:
+            return found, found_id, []
+        hint = derive_symbol_hint(chunk_id) if chunk_id else None
+        asked_name = symbol_name or (hint[1] if hint else None)
         if asked_name is None:
             return found, found_id, []
 
         same_name = self._same_name_chunks(asked_name, exclude_dirs)
         if not same_name:
-            return found, found_id, []
+            if matches_directory_filter(
+                _chunk_id_path_for_hint(found_id), None, exclude_dirs
+            ):
+                return found, found_id, []
+            raise self._not_found(asked_name, exclude_dirs)
+
+        in_file: list[str] = []
+        if chunk_id and hint:
+            moved = [c for c in same_name if dedup_key(c) == dedup_key(chunk_id)]
+            if moved:
+                return self.searcher.get_by_chunk_id(moved[0]), moved[0], []
+            path = normalize_path_lower(hint[0])
+            in_file = [
+                c
+                for c in same_name
+                if normalize_path_lower(_chunk_id_path_for_hint(c)) == path
+            ]
+            # "a.py:run" means the function run before a method A.run.
+            full = [c for c in in_file if c.split(":")[-1] == asked_name]
+            in_file = full or in_file
+
         graph_storage = self._graph_storage()
-        real_code = [
-            c for c in same_name if not is_pseudo_language_node(graph_storage, c)
-        ]
+        pool = in_file or same_name
+        real_code = [c for c in pool if not is_pseudo_language_node(graph_storage, c)]
         try:
-            definitions = only_definition(real_code or same_name, graph_storage, None)
+            definitions = only_definition(real_code or pool, graph_storage, None)
         except SharedNameError as shared:
             raise self._ambiguous(asked_name, shared) from None
         if found_id not in definitions:
             # The first match was in an excluded folder, or only a part of the type.
             found_id = definitions[0]
             found = self.searcher.get_by_chunk_id(found_id)
-        others = {dedup_key(c): c for c in reversed(same_name)}
-        others.pop(dedup_key(found_id), None)
-        return found, found_id, list(reversed(others.values()))
+        others: dict[str, str] = {}
+        if not in_file:
+            for c in same_name:
+                others.setdefault(dedup_key(c), c)
+            others.pop(dedup_key(found_id), None)
+        return found, found_id, list(others.values())
+
+    def _not_found(
+        self, symbol_name: str, exclude_dirs: list[str] | None
+    ) -> SymbolNotFoundError:
+        return SymbolNotFoundError(
+            symbol_name,
+            symbol_candidates(
+                symbol_name, self.searcher, self._graph_storage(), exclude_dirs
+            ),
+        )
 
     @staticmethod
     def _ambiguous(symbol_name: str, shared: SharedNameError) -> AmbiguousSymbolError:

@@ -1276,6 +1276,40 @@ class TestNameDoesNotMatch:
         assert report.chunk_id == wanted
         assert "other_matches" not in report.to_dict()
 
+    def test_name_only_in_an_excluded_folder_is_not_found(self, tmp_path):
+        from search.exceptions import SymbolNotFoundError
+
+        analyzer, _ = self._analyzer(tmp_path, [("tests/fake.py:1-9:class:Svc", "Svc")])
+
+        with pytest.raises(SymbolNotFoundError) as caught:
+            analyzer.analyze_impact(symbol_name="Svc", exclude_dirs=["tests/"])
+
+        assert caught.value.candidates == []
+
+    def test_short_chunk_id_shared_inside_its_file_raises(self, tmp_path):
+        methods = ["src/a.py:1-9:method:A.run", "src/a.py:11-19:method:B.run"]
+        other = "src/b.py:1-9:method:C.run"
+        analyzer, _ = self._analyzer(
+            tmp_path, [(cid, "run") for cid in [other, *methods]]
+        )
+
+        error = self._ambiguous(analyzer, chunk_id="src/a.py:run")
+
+        assert error.candidates == methods
+        assert error.match_count == 2
+
+    @pytest.mark.parametrize(
+        "asked",
+        ["src/a.py:40-49:function:run", "src/a.py:function:run", "src/a.py:run"],
+        ids=["old-lines", "no-lines", "name-only"],
+    )
+    def test_moved_function_wins_over_a_method_in_its_file(self, tmp_path, asked):
+        method = "src/a.py:1-9:method:A.run"
+        moved = "src/a.py:11-19:function:run"
+        analyzer, _ = self._analyzer(tmp_path, [(method, "run"), (moved, "run")])
+
+        assert analyzer.analyze_impact(chunk_id=asked).chunk_id == moved
+
     def test_type_and_its_impl_block_are_one_symbol(self, tmp_path):
         impl = "src/w.rs:11-40:impl:Widget"
         struct = "src/w.rs:1-9:struct:Widget"
