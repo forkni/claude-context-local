@@ -1331,6 +1331,18 @@ class TestNameDoesNotMatch:
         assert report.chunk_id == body
         assert report.to_dict()["other_matches"] == [stub]
 
+    def test_overload_stub_loses_in_every_lookup(self):
+        """Edge recovery and "similar to X" take the first of only_definition."""
+        from search.relationship_analyzer import only_definition
+
+        stub = "src/a.py:3-4:decorated_definition:go"
+        body = "src/a.py:5-9:function:go"
+        getter = "src/a.py:11-12:decorated_definition:A.size"
+        setter = "src/a.py:13-14:decorated_definition:A.size"
+
+        assert only_definition([stub, body], None, None) == [body, stub]
+        assert only_definition([getter, setter], None, None) == [getter, setter]
+
     def test_type_and_its_impl_block_are_one_symbol(self, tmp_path):
         impl = "src/w.rs:11-40:impl:Widget"
         struct = "src/w.rs:1-9:struct:Widget"
@@ -1443,11 +1455,21 @@ class TestSharedCalleeNames:
                 ("src/a.rs:11-19:impl:active", "active"),
             ],
             [
+                ("src/a.py:5-9:function:active", "active"),
+                ("src/a.py:1-2:decorated_definition:active", "active"),
+            ],
+            [
                 ("src/a.cs:1-90:class:active", "active"),
                 ("src/a.cs:5-9:constructor:active.active", "active"),
             ],
         ],
-        ids=["one-method", "split-function", "struct-and-impl", "class-and-ctor"],
+        ids=[
+            "one-method",
+            "split-function",
+            "struct-and-impl",
+            "overloads",
+            "class-and-ctor",
+        ],
     )
     def test_one_definition_is_recovered(self, tmp_path, chunks):
         ids, counts = self._callees(tmp_path, chunks, "active")

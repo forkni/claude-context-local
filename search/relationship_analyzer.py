@@ -170,7 +170,9 @@ def only_definition(
         )
     if len(by_symbol) > 1:
         raise SharedNameError(list(by_symbol.values()))
-    return chunk_ids
+    # An @overload stub has no body, so the implementation goes first. When every
+    # chunk is decorated the order stays: the first can be a property getter.
+    return sorted(chunk_ids, key=lambda c: ":decorated_definition:" in c)
 
 
 def symbol_candidates(
@@ -994,7 +996,7 @@ class RelationshipAnalyzer:
             # Don't guess: the nearest search hit is another symbol.
             return None
         only = only_definition([r.chunk_id for r in candidates], None, path_hint)
-        candidates = [r for r in candidates if r.chunk_id in only]
+        candidates.sort(key=lambda r: r.chunk_id != only[0])
 
         best = candidates[0]
         cid = best.chunk_id
@@ -1155,11 +1157,7 @@ class RelationshipAnalyzer:
             definitions = only_definition(real_code or pool, graph_storage, None)
         except SharedNameError as shared:
             raise self._ambiguous(asked_name, shared) from None
-        # An @overload stub has no body: answer with the implementation.
-        definitions = [
-            c for c in definitions if ":decorated_definition:" not in c
-        ] or definitions
-        if found_id not in definitions:
+        if found_id != definitions[0]:
             # The first match was in an excluded folder, or only a part of the type.
             found_id = definitions[0]
             found = self.searcher.get_by_chunk_id(found_id)
