@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   symbol) and the caller's language can call the target's. `target_resolved.unresolved` is now set for a `target_chunk_id` too. Paths to
   shared names such as `new` or `map` that rest on such a call are no longer found. No reindex.
 
+- **Follow-ups to the `find_path` fixes** — a function of the same name in another language no longer
+  blocks a bare-name path. A graph node whose chunk is gone is no longer answered. A C++ name such as
+  `operator_count` has its template arguments removed again. `install_pytorch_cuda.bat` exits with 1
+  when PyTorch cannot use the GPU, and suggests the CPU build when there is no NVIDIA GPU. No reindex.
+
 - **A C++ call stored as `ns::name` keeps its qualifier** — `find_connections` cut it to `name`. It now
   finds `ns.name`, and no longer lists an unrelated `name` for a library call such as
   `nlohmann::json::array` (stored as `json::array`). Longer qualifiers and template arguments are

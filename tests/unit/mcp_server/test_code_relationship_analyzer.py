@@ -1711,6 +1711,14 @@ class TestOldDecoratedChunkId:
         assert report.chunk_id == answer
         assert report.to_dict()["other_matches"] == [other]
 
+    def test_an_asked_candidate_is_answered(self):
+        """Equal lengths do not matter when the chunk_id itself is offered."""
+        from search.relationship_analyzer import match_decorated
+
+        twin = "src/a.py:20-22:decorated_definition:A.size"
+
+        assert match_decorated([self.GETTER, twin], twin) == twin
+
     def test_no_single_line_count_match_returns_candidates(self, tmp_path):
         from search.exceptions import AmbiguousSymbolError
 

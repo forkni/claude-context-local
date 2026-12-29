@@ -164,8 +164,8 @@ symbol with that name is answered. `Type::method` is also tried as `Type.method`
 - `find_path` prefers a definition to a placeholder (a called name that the index could not bind). When the
   path can only end on such a call, the reply has `via_symbol_name`, and `target_resolved` has
   `unresolved: true`, also for a `target_chunk_id`.
-- A call that holds only a bare name ends a path only when no other symbol has that name and the
-  caller's language can call the target's. Limits: a C++ definition outside its class (`Foo::bar`) is
+- A call that holds only a bare name ends a path only when the caller's language can call the
+  target's and no other symbol in that language group has the name. Limits: a C++ definition outside its class (`Foo::bar`) is
   not counted under `bar`; the one symbol can still be a call that the index refused to bind; and a
   call that holds a dotted name (`A.run`) is not checked.
 - The line-count match for a gone `chunk_id` can pick the other accessor after an edit changed the

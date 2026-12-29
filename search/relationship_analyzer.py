@@ -311,6 +311,8 @@ def match_decorated(chunk_ids: list[str], chunk_id: str) -> str | None:
     if asked is None or asked.kind != "decorated_definition":
         return None
     same = [c for c in chunk_ids if dedup_key(c) == dedup_key(chunk_id)]
+    if chunk_id in same:
+        return chunk_id
     if len(same) < 2:
         return None
     fits = [
@@ -1031,7 +1033,8 @@ class RelationshipAnalyzer:
         # Single colons only: C++ writes a call to another namespace "ns::name".
         symbol = re.split(r"(?<!:):(?!:)", node_id)[-1]
         # Template arguments are no part of a chunk's name (Foo<int>::bar).
-        stripped = 0 if "operator" in symbol else 1
+        # The "<" of operator<< is part of the name; "operator_count" is no operator.
+        stripped = 0 if re.search(r"(?<!\w)operator(?!\w)", symbol) else 1
         while stripped:
             symbol, stripped = re.subn(r"<[^<>]*>", "", symbol)
         # Builtins and common method names stay unresolved, as at index time

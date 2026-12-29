@@ -882,7 +882,7 @@ RETURNS:
 - Edge types traversed (calls, inherits, imports, etc.)
 - Path length (number of hops)
 - via_symbol_name / target_resolved.unresolved: the path ends on a call the index
-  could not bind. A bare name ends a path only when no other definition has it""",
+  could not bind. A bare name ends a path only when no other symbol has it""",
         input_schema={
             "type": "object",
             "properties": {

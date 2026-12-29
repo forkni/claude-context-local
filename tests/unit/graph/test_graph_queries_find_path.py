@@ -373,6 +373,34 @@ def test_call_by_name_reaches_the_only_definition(query_engine, graph_storage):
     assert result["path"][-1]["node"]["chunk_id"] == _A_RUN
 
 
+@pytest.mark.parametrize(
+    ("caller", "caller_language", "target", "target_language"),
+    [
+        ("main.c:1-9:function:main", "c", "lib.cpp:1-9:function:run", "cpp"),
+        ("main.js:1-9:function:main", "javascript", "lib.ts:1-9:function:run", "tsx"),
+    ],
+    ids=["c-calls-cpp", "js-calls-tsx"],
+)
+def test_call_by_name_crosses_one_language_group(
+    query_engine, graph_storage, caller, caller_language, target, target_language
+):
+    _calls_by_name(
+        graph_storage, [(caller, caller_language)], [(target, target_language)]
+    )
+
+    assert query_engine.find_path(caller, target)["via_symbol_name"] == "run"
+
+
+def test_namesake_in_another_language_does_not_block(query_engine, graph_storage):
+    """A Python call of ``run`` cannot mean the Rust function."""
+    rust = "lib.rs:1-9:function:run"
+    _calls_by_name(
+        graph_storage, [(_MAIN, "python")], [(_A_RUN, "python"), (rust, "rust")]
+    )
+
+    assert query_engine.find_path(_MAIN, _A_RUN)["via_symbol_name"] == "run"
+
+
 def test_call_by_name_does_not_cross_languages(query_engine, graph_storage):
     target = "lib.rs:1-9:function:run"
     _calls_by_name(graph_storage, [(_MAIN, "python")], [(target, "rust")])

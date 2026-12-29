@@ -881,6 +881,35 @@ async def test_call_by_name_reaches_a_symbol_in_several_chunks(
 
 
 @pytest.mark.asyncio
+async def test_node_without_a_chunk_is_no_answer(dec_state, tmp_path):
+    gone = "p.py:30-35:decorated_definition:T.x"
+    getter = "p.py:10-12:decorated_definition:T.x"
+    from graph.graph_storage import CodeGraphStorage
+
+    storage = CodeGraphStorage("t", storage_dir=tmp_path)
+    storage.add_node(_CALLER, "run", "function", "a.py", "python")
+    for chunk_id in (getter, gone):
+        storage.add_node(chunk_id, "x", "decorated_definition", "p.py", "python")
+    searcher = Mock()
+    searcher.graph_storage = storage
+    searcher.get_by_chunk_id.side_effect = lambda cid, **kwargs: (
+        None if cid != getter else Mock(chunk_id=cid, metadata={})
+    )
+    with (
+        patch("mcp_server.tools.decorators.get_state", return_value=dec_state),
+        patch("mcp_server.tools.search_handlers.get_searcher", return_value=searcher),
+    ):
+        result = await handle_find_path(
+            {
+                "source": "run",
+                "target_chunk_id": "p.py:40-45:decorated_definition:T.x",
+            }
+        )
+
+    assert result["target_resolved"]["chunk_id"] == getter
+
+
+@pytest.mark.asyncio
 async def test_old_setter_chunk_id_gives_the_setter(dec_state, tmp_path):
     getter = "p.py:10-12:decorated_definition:T.x"
     setter = "p.py:14-19:decorated_definition:T.x"

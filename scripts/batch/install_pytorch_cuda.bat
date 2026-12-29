@@ -82,7 +82,12 @@ if %ERRORLEVEL% neq 0 (
 echo =================================================
 if defined CUDA_MISSING (
     echo [WARNING] Installed, but PyTorch cannot use the GPU.
-    echo Update the NVIDIA driver to R580 or newer, then run this script again.
+    nvidia-smi -L 2>nul | findstr /b "GPU " >nul
+    if errorlevel 1 (
+        echo No NVIDIA GPU was found. Use scripts\batch\sync_dependencies.bat --cpu for the CPU build.
+    ) else (
+        echo Update the NVIDIA driver to R580 or newer, then run this script again.
+    )
 ) else (
     echo [SUCCESS] All Dependency Issues RESOLVED!
 )
@@ -100,5 +105,6 @@ echo   2. Index a project: tools/batch_index.py
 echo   3. Enjoy 40-45%% token reduction with semantic search!
 echo =================================================
 popd
-endlocal
 pause
+if defined CUDA_MISSING exit /b 1
+exit /b 0

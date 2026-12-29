@@ -68,11 +68,13 @@ def _definition_of(
     Raises:
         SharedNameError: Several symbols have the name.
     """
+    load = searcher.get_by_chunk_id
+    # A graph node whose chunk is gone is no answer.
+    chunk_ids = [c for c in chunk_ids if load(c)] or chunk_ids
     if chunk_id:
         chunk_ids = narrow_to_asked(chunk_ids, chunk_id, name) or chunk_ids
         if (match := match_decorated(chunk_ids, chunk_id)) is not None:
             return match
-    load = searcher.get_by_chunk_id
     return only_definition(chunk_ids, graph_storage, path_hint, load)[0]
 
 
