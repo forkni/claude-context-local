@@ -56,7 +56,7 @@ jobs:
             huggingface-${{ runner.os }}-
 
       - name: Install dependencies
-        # lsp: the tests against the real basedpyright server run only here and below.
+        # lsp: without it, the tests against the real basedpyright server are skipped.
         run: uv sync --locked --extra test --extra callgraph --extra otel --extra gpu --extra lsp
 
       - name: Run tests
