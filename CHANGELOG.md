@@ -16,8 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   asked for, with callers marked "exact". They now return "not found" with up to 5 candidate
   chunk_ids. `Type::method` resolves as `Type.method`, and a placeholder node named `Type.method` no
   longer hides the real method from the lookup. A `module.function` name that only the guess
-  resolved now returns candidates. A lookup by a name that several symbols share reports
-  `other_match_count` and `other_matches`. No reindex.
+  resolved now returns candidates. No reindex.
+
+- **`find_connections` no longer picks one of several symbols with the same name** — it answered for the
+  first one and named the rest in `other_matches`, so the callers of one `Worker.run` read as the callers
+  of another. It now returns an error with `match_count` and up to 5 candidate chunk_ids, and no
+  connections. A struct and its impl blocks, or a class and its constructor, count as one symbol, and the
+  type itself is answered. A C or C++ prototype and its definition are one symbol, also for
+  `Type::method` and for a constructor defined outside its class, and the definition is answered. Two
+  functions with one qualified name in one file (C++ overloads, `A::run` and `B::run`, `fmt` in two
+  trait impls) are two symbols. `exclude_dirs` now applies to a lookup by name as documented: a test
+  double in an excluded folder is no longer the answer when the real symbol is outside it. No reindex.
 
 - **Four more replies no longer guess a symbol** — no reindex.
   - `find_connections`: a call that holds only a name which several symbols share (`new`, `push`) was

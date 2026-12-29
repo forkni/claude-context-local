@@ -1147,9 +1147,10 @@ class TestNameDoesNotMatch:
     TRAIT = "src/frames.rs:53-57:trait:ProgramFrames"
     OTHER = "src/lib.rs:64-66:function:error"
 
-    def _analyzer(self, tmp_path, chunks, hits=()):
-        """Analyzer over a real graph; *chunks* are (chunk_id, name) pairs and
-        *hits* is what the semantic search returns, best first."""
+    def _analyzer(self, tmp_path, chunks, hits=(), previews=None):
+        """Analyzer over a real graph; *chunks* are (chunk_id, name) pairs,
+        *hits* is what the semantic search returns, best first, and *previews*
+        maps a chunk_id to the text its metadata holds."""
         from graph.graph_queries import GraphQueryEngine
         from graph.graph_storage import CodeGraphStorage
 
@@ -1158,6 +1159,8 @@ class TestNameDoesNotMatch:
             path, _, kind = chunk_id.split(":")[:3]
             storage.add_node(chunk_id, name, kind, path, "rust")
         known = {chunk_id: _make_mock_result(chunk_id) for chunk_id, _ in chunks}
+        for chunk_id, text in (previews or {}).items():
+            known[chunk_id].metadata["content_preview"] = text
         searcher = Mock()
         searcher.get_by_chunk_id.side_effect = lambda cid, **kwargs: known.get(cid)
         searcher.search.return_value = [_make_mock_result(cid) for cid in hits]
@@ -1220,7 +1223,14 @@ class TestNameDoesNotMatch:
 
         assert report.chunk_id == method
 
-    def test_other_matches_are_listed_once_each(self, tmp_path):
+    def _ambiguous(self, analyzer, **asked):
+        from search.exceptions import AmbiguousSymbolError
+
+        with pytest.raises(AmbiguousSymbolError) as caught:
+            analyzer.analyze_impact(**asked)
+        return caught.value
+
+    def test_shared_name_raises_with_each_symbol_once(self, tmp_path):
         first = "src/a.rs:1-9:split_block:render"
         fragment = "src/a.rs:10-19:split_block:render"
         second = "src/b.rs:1-9:method:Card.render"
@@ -1230,11 +1240,141 @@ class TestNameDoesNotMatch:
         )
         storage.add_call_edge(second, "render")
 
+        error = self._ambiguous(analyzer, symbol_name="render")
+
+        assert error.symbol_name == "render"
+        assert error.candidates == [first, second]
+        assert error.match_count == 2
+
+    def test_shared_qualified_name_raises(self, tmp_path):
+        """Two crates can each have a Worker with a run method."""
+        first = "a/src/worker.rs:5-9:method:Worker.run"
+        second = "b/src/worker.rs:7-30:method:Worker.run"
+        analyzer, _ = self._analyzer(tmp_path, [(first, "run"), (second, "run")])
+
+        for name in ("Worker.run", "Worker::run"):
+            error = self._ambiguous(analyzer, symbol_name=name)
+            assert error.candidates == [first, second]
+
+    def test_shared_name_lists_five_and_counts_all(self, tmp_path):
+        chunks = [(f"src/m{i}.rs:1-9:function:new", "new") for i in range(8)]
+        analyzer, _ = self._analyzer(tmp_path, chunks)
+
+        error = self._ambiguous(analyzer, symbol_name="new")
+
+        assert len(error.candidates) == 5
+        assert error.match_count == 8
+
+    def test_exclude_dirs_leaves_one_symbol(self, tmp_path):
+        double = "tests/fake.py:1-9:class:UserService"
+        wanted = "src/user.py:1-9:class:UserService"
+        analyzer, _ = self._analyzer(
+            tmp_path, [(double, "UserService"), (wanted, "UserService")]
+        )
+
+        report = analyzer.analyze_impact(
+            symbol_name="UserService", exclude_dirs=["tests/"]
+        )
+
+        assert report.chunk_id == wanted
+        assert "other_matches" not in report.to_dict()
+
+    def test_name_only_in_an_excluded_folder_is_not_found(self, tmp_path):
+        from search.exceptions import SymbolNotFoundError
+
+        analyzer, _ = self._analyzer(tmp_path, [("tests/fake.py:1-9:class:Svc", "Svc")])
+
+        with pytest.raises(SymbolNotFoundError) as caught:
+            analyzer.analyze_impact(symbol_name="Svc", exclude_dirs=["tests/"])
+
+        assert caught.value.candidates == []
+
+    def test_short_chunk_id_shared_inside_its_file_raises(self, tmp_path):
+        methods = ["src/a.py:1-9:method:A.run", "src/a.py:11-19:method:B.run"]
+        other = "src/b.py:1-9:method:C.run"
+        analyzer, _ = self._analyzer(
+            tmp_path, [(cid, "run") for cid in [other, *methods]]
+        )
+
+        error = self._ambiguous(analyzer, chunk_id="src/a.py:run")
+
+        assert error.candidates == methods
+        assert error.match_count == 2
+
+    @pytest.mark.parametrize(
+        "asked",
+        ["src/a.py:40-49:function:run", "src/a.py:function:run", "src/a.py:run"],
+        ids=["old-lines", "no-lines", "name-only"],
+    )
+    def test_moved_function_wins_over_a_method_in_its_file(self, tmp_path, asked):
+        method = "src/a.py:1-9:method:A.run"
+        moved = "src/a.py:11-19:function:run"
+        analyzer, _ = self._analyzer(tmp_path, [(method, "run"), (moved, "run")])
+
+        assert analyzer.analyze_impact(chunk_id=asked).chunk_id == moved
+
+    def test_old_chunk_id_in_an_excluded_folder_keeps_its_symbol(self, tmp_path):
+        """exclude_dirs must not swap the symbol that was asked for by chunk_id."""
+        moved = "tests/fake.py:11-19:function:run"
+        analyzer, _ = self._analyzer(
+            tmp_path, [("src/a.py:1-9:function:run", "run"), (moved, "run")]
+        )
+
+        for asked in ("tests/fake.py:1-9:function:run", "tests/fake.py:run"):
+            report = analyzer.analyze_impact(chunk_id=asked, exclude_dirs=["tests/"])
+            assert report.chunk_id == moved
+
+    def test_overloads_and_their_implementation_are_one_symbol(self, tmp_path):
+        stub = "src/a.py:3-4:decorated_definition:A.go"
+        body = "src/a.py:5-9:method:A.go"
+        analyzer, _ = self._analyzer(tmp_path, [(stub, "go"), (body, "go")])
+
+        report = analyzer.analyze_impact(symbol_name="A.go")
+
+        assert report.chunk_id == body
+        assert report.to_dict()["other_matches"] == [stub]
+
+    def test_overload_stub_loses_in_every_lookup(self):
+        """Edge recovery and "similar to X" take the first of only_definition."""
+        from search.relationship_analyzer import only_definition
+
+        stub = "src/a.py:3-4:decorated_definition:go"
+        body = "src/a.py:5-9:function:go"
+        getter = "src/a.py:11-12:decorated_definition:A.size"
+        setter = "src/a.py:13-14:decorated_definition:A.size"
+
+        assert only_definition([stub, body], None, None) == [body, stub]
+        assert only_definition([getter, setter], None, None) == [getter, setter]
+
+    def test_type_and_its_impl_block_are_one_symbol(self, tmp_path):
+        impl = "src/w.rs:11-40:impl:Widget"
+        struct = "src/w.rs:1-9:struct:Widget"
+        analyzer, _ = self._analyzer(tmp_path, [(impl, "Widget"), (struct, "Widget")])
+
+        report = analyzer.analyze_impact(symbol_name="Widget")
+
+        assert report.chunk_id == struct
+        assert report.other_match_count == 1
+        assert report.to_dict()["other_matches"] == [impl]
+
+    def test_node_without_a_chunk_does_not_make_a_name_shared(self, tmp_path):
+        """A graph node whose chunk is gone could not be looked up as a candidate."""
+        gone = "src/gone.rs:1-9:function:render"
+        wanted = "src/a.rs:1-9:function:render"
+        analyzer, storage = self._analyzer(tmp_path, [(wanted, "render")])
+        storage.add_node(gone, "render", "function", "src/gone.rs", "rust")
+
         report = analyzer.analyze_impact(symbol_name="render")
 
-        assert report.chunk_id == first
-        assert report.other_match_count == 1
-        assert report.to_dict()["other_matches"] == [second]
+        assert report.chunk_id == wanted
+        assert "other_matches" not in report.to_dict()
+
+    def test_name_shared_only_in_search_hits_raises(self, tmp_path):
+        """The graph can lack chunks that the search index has."""
+        hits = ["a.sh:1-9:function:run", "b.sh:1-9:function:run"]
+        analyzer, _ = self._analyzer(tmp_path, [], hits=hits)
+
+        assert self._ambiguous(analyzer, symbol_name="run").candidates == hits
 
     def test_chunk_id_lookup_lists_no_other_matches(self, tmp_path):
         first = "src/a.rs:1-9:function:render"
@@ -1256,15 +1396,165 @@ class TestNameDoesNotMatch:
         assert report.chunk_id == wanted
         assert "other_matches" not in report.to_dict()
 
-    def test_chunk_id_answered_from_another_file_lists_the_others(self, tmp_path):
+    def test_gone_chunk_id_with_a_shared_name_raises(self, tmp_path):
         first = "src/a.rs:1-9:function:main"
         second = "src/b.rs:1-9:function:main"
         analyzer, _ = self._analyzer(tmp_path, [(first, "main"), (second, "main")])
 
+        error = self._ambiguous(analyzer, chunk_id="src/gone.rs:3-9:function:main")
+
+        assert error.candidates == [first, second]
+
+    def test_gone_chunk_id_with_a_unique_name_is_answered(self, tmp_path):
+        moved = "src/a.rs:1-9:function:main"
+        analyzer, _ = self._analyzer(tmp_path, [(moved, "main")])
+
         report = analyzer.analyze_impact(chunk_id="src/gone.rs:3-9:function:main")
 
-        assert report.chunk_id == first
-        assert report.to_dict()["other_matches"] == [second]
+        assert report.chunk_id == moved
+
+
+class TestWhatIsOneSymbol:
+    """Chunk ids are the ones the C, C++, Rust and Python chunkers write."""
+
+    _analyzer = TestNameDoesNotMatch._analyzer
+    _ambiguous = TestNameDoesNotMatch._ambiguous
+
+    HEADER = "w.h:9-9:method:Out.execute"
+    SOURCE = "w.cpp:10-12:function:n.Out::execute"
+    PREVIEWS = {
+        HEADER: "void execute(int x);",
+        SOURCE: "void Out::execute(int x) {\n  publish(x);\n}",
+    }
+
+    def _execute(self, tmp_path):
+        chunks = [(self.HEADER, "execute"), (self.SOURCE, "Out::execute")]
+        analyzer, _ = self._analyzer(tmp_path, chunks, previews=self.PREVIEWS)
+        return analyzer
+
+    @pytest.mark.parametrize(
+        "asked",
+        ["execute", "Out.execute", "Out::execute"],
+        ids=["bare", "dotted", "double-colon"],
+    )
+    def test_header_prototype_and_definition_answer_the_definition(
+        self, tmp_path, asked
+    ):
+        report = self._execute(tmp_path).analyze_impact(symbol_name=asked)
+
+        assert report.chunk_id == self.SOURCE
+        assert report.to_dict()["other_matches"] == [self.HEADER]
+
+    def test_prototype_with_no_definition_is_answered(self, tmp_path):
+        analyzer, _ = self._analyzer(
+            tmp_path,
+            [(self.HEADER, "execute")],
+            previews={self.HEADER: self.PREVIEWS[self.HEADER]},
+        )
+
+        assert analyzer.analyze_impact(symbol_name="execute").chunk_id == self.HEADER
+
+    def test_class_with_an_out_of_line_constructor_is_the_class(self, tmp_path):
+        cls = "w.h:5-12:class:n.Out"
+        declared = "w.h:7-7:method:Out.Out"
+        defined = "w.cpp:7-9:function:n.Out::Out"
+        analyzer, _ = self._analyzer(
+            tmp_path, [(cls, "Out"), (declared, "Out"), (defined, "Out::Out")]
+        )
+
+        assert analyzer.analyze_impact(symbol_name="Out").chunk_id == cls
+
+    @pytest.mark.parametrize(
+        ("first", "second", "asked"),
+        [
+            ("x.cpp:1-5:function:A::run", "x.cpp:7-9:function:B::run", "run"),
+            ("o.cpp:1-3:function:add", "o.cpp:4-6:function:add", "add"),
+            ("a.rs:3-5:method:A.fmt", "a.rs:8-10:method:A.fmt", "A.fmt"),
+        ],
+        ids=["two-classes-one-file", "overloads", "two-trait-impls"],
+    )
+    def test_two_functions_in_one_file_are_shared(self, tmp_path, first, second, asked):
+        name = first.split(":", 3)[3]
+        analyzer, _ = self._analyzer(
+            tmp_path, [(first, name), (second, second.split(":", 3)[3])]
+        )
+
+        error = self._ambiguous(analyzer, symbol_name=asked)
+
+        assert error.candidates == [first, second]
+
+    def test_old_chunk_id_that_fits_two_overloads_raises(self, tmp_path):
+        ids = ["o.cpp:1-3:function:add", "o.cpp:4-6:function:add"]
+        analyzer, _ = self._analyzer(tmp_path, [(c, "add") for c in ids])
+
+        error = self._ambiguous(analyzer, chunk_id="o.cpp:20-22:function:add")
+
+        assert error.candidates == ids
+
+    def test_two_definitions_in_two_files_stay_shared(self, tmp_path):
+        first = "a.cpp:1-5:function:publish"
+        second = "b.cpp:1-5:function:publish"
+        previews = {first: "void publish() {\n}", second: "void publish() {\n}"}
+        analyzer, _ = self._analyzer(
+            tmp_path, [(first, "publish"), (second, "publish")], previews=previews
+        )
+
+        error = self._ambiguous(analyzer, symbol_name="publish")
+
+        assert error.candidates == [first, second]
+
+    @pytest.mark.parametrize(
+        ("declared", "defined", "asked", "text"),
+        [
+            (
+                "src/r.rs:2-2:method:Runner.run",
+                "src/main.rs:10-14:function:run",
+                "run",
+                "fn run(&self);",
+            ),
+            (
+                "api.h:5-5:function:execute",
+                "w.cpp:1-4:function:Worker::execute",
+                "execute",
+                "void execute(int);",
+            ),
+        ],
+        ids=["trait-method-and-free-function", "c-prototype-and-class-method"],
+    )
+    def test_unrelated_declaration_stays_a_symbol(
+        self, tmp_path, declared, defined, asked, text
+    ):
+        analyzer, _ = self._analyzer(
+            tmp_path,
+            [(declared, asked), (defined, defined.split(":", 3)[3])],
+            previews={declared: text},
+        )
+
+        error = self._ambiguous(analyzer, symbol_name=asked)
+
+        assert error.candidates == [declared, defined]
+
+    def test_old_chunk_id_skips_a_forward_declaration(self, tmp_path):
+        declared = "w.c:3-3:function:helper"
+        defined = "w.c:20-30:function:helper"
+        analyzer, _ = self._analyzer(
+            tmp_path,
+            [(declared, "helper"), (defined, "helper")],
+            previews={declared: "static void helper(int x);"},
+        )
+
+        report = analyzer.analyze_impact(chunk_id="w.c:40-50:function:helper")
+
+        assert report.chunk_id == defined
+
+    def test_excluded_graph_match_leaves_the_search_hits(self, tmp_path):
+        double = "tests/fake.py:1-9:class:Svc"
+        real = "scripts/svc.sh:1-9:function:Svc"
+        analyzer, _ = self._analyzer(tmp_path, [(double, "Svc")], hits=[real])
+
+        report = analyzer.analyze_impact(symbol_name="Svc", exclude_dirs=["tests/"])
+
+        assert report.chunk_id == real
 
 
 class TestSharedCalleeNames:
@@ -1311,11 +1601,21 @@ class TestSharedCalleeNames:
                 ("src/a.rs:11-19:impl:active", "active"),
             ],
             [
+                ("src/a.py:5-9:function:active", "active"),
+                ("src/a.py:1-2:decorated_definition:active", "active"),
+            ],
+            [
                 ("src/a.cs:1-90:class:active", "active"),
                 ("src/a.cs:5-9:constructor:active.active", "active"),
             ],
         ],
-        ids=["one-method", "split-function", "struct-and-impl", "class-and-ctor"],
+        ids=[
+            "one-method",
+            "split-function",
+            "struct-and-impl",
+            "overloads",
+            "class-and-ctor",
+        ],
     )
     def test_one_definition_is_recovered(self, tmp_path, chunks):
         ids, counts = self._callees(tmp_path, chunks, "active")

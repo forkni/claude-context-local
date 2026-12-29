@@ -74,6 +74,24 @@ class SymbolNotFoundError(SearchError):
         self.candidates = list(candidates or [])
 
 
+class AmbiguousSymbolError(SearchError):
+    """Several symbols have the name that was asked for.
+
+    Attributes:
+        symbol_name: The name as asked.
+        candidates: chunk_ids of the first few symbols with that name.
+        match_count: How many symbols have that name.
+    """
+
+    def __init__(
+        self, symbol_name: str, candidates: list[str], match_count: int
+    ) -> None:
+        super().__init__(f"{match_count} symbols have the name: {symbol_name}")
+        self.symbol_name = symbol_name
+        self.candidates = list(candidates)
+        self.match_count = match_count
+
+
 class ModelLoadError(CodeSearchError):
     """Exception raised when embedding model loading fails.
 

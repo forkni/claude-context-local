@@ -50,6 +50,7 @@ from search.relationship_analyzer import (
     name_forms,
     name_matches,
     only_definition,
+    qualified_name,
 )
 from utils.activity import INDEX_WRITE_KINDS, get_activity
 
@@ -352,10 +353,12 @@ def _similar_anchor(searcher: Any, symbol_name: str) -> str | None:
         for result in searcher.search(symbol_name, k=NAME_SEARCH_DEPTH)
         if any(name_matches(result.chunk_id, name) for name in names)
     ]
-    # "Timer" means the class, not a constructor stored as "Timer.Timer".
-    full = [c for c in matches if c.split(":")[-1] in names]
+    # "Timer" means the class, not a constructor stored as "Timer.Timer". A
+    # dotted name keeps every match: a header leaves the namespace out.
+    wanted = names[-1]
+    full = [c for c in matches if "." not in wanted and qualified_name(c) == wanted]
     try:
-        only = only_definition(full or matches, None, None)
+        only = only_definition(full or matches, None, None, searcher.get_by_chunk_id)
     except SharedNameError:
         return None
     return only[0] if only else None

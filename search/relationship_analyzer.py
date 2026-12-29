@@ -12,13 +12,19 @@ from __future__ import annotations
 import builtins
 import dataclasses
 import logging
+import re
+from collections.abc import Callable, Hashable
 from typing import TYPE_CHECKING, Any
 
-from chunking.language_registry import PSEUDO_LANGUAGES
+from chunking.language_registry import (
+    EXT_TO_LANGUAGE,
+    PSEUDO_LANGUAGES,
+    extension_key,
+)
 from graph.graph_queries import GraphQueryEngine, RelationshipEntry, TraversalBudget
 from graph.schema import is_phantom_node
 from search.chunk_id import ChunkId, dedup_key, derive_symbol_hint
-from search.exceptions import SearchError, SymbolNotFoundError
+from search.exceptions import AmbiguousSymbolError, SearchError, SymbolNotFoundError
 from search.filters import (
     matches_directory_filter,
     normalize_path,
@@ -73,15 +79,41 @@ _NAMELESS_KINDS = frozenset({"module", "module_preamble", "merged"})
 #: Chunks that carry the name of a symbol defined in another chunk.
 _NOT_A_DEFINITION_KINDS = _NAMELESS_KINDS | {"impl", "include"}
 
+_CALLABLE_KINDS = frozenset(
+    {"function", "method", "decorated_definition", "split_block"}
+)
+
 
 class SharedNameError(Exception):
-    """Several symbols have the name a call edge holds: none of them is the answer."""
+    """Several symbols have a name: none of them is the answer.
+
+    Attributes:
+        chunk_ids: One chunk_id for each of them.
+    """
+
+    def __init__(self, chunk_ids: list[str]) -> None:
+        super().__init__(f"{len(chunk_ids)} symbols share a name")
+        self.chunk_ids = chunk_ids
+
+
+def qualified_name(chunk_id: str) -> str:
+    """The name *chunk_id* carries, with ``::`` written as ``.``.
+
+    A C++ definition outside its class is stored as ``Type::method``.
+    """
+    hint = derive_symbol_hint(chunk_id)
+    name = hint[1] if hint is not None else re.split(r"(?<!:):(?!:)", chunk_id)[-1]
+    return name.replace("::", ".")
+
+
+def _ends_in_name(qualified: str, name: str) -> bool:
+    """True if *qualified* is *name* or ends in ``.<name>``."""
+    return qualified == name or qualified.endswith(f".{name}")
 
 
 def name_matches(chunk_id: str, symbol_name: str) -> bool:
     """True if *chunk_id* names *symbol_name*, bare or class-qualified."""
-    last_seg = chunk_id.split(":")[-1]
-    return last_seg == symbol_name or last_seg.split(".")[-1] == symbol_name
+    return _ends_in_name(qualified_name(chunk_id), symbol_name.replace("::", "."))
 
 
 def name_forms(symbol_name: str) -> list[str]:
@@ -96,11 +128,17 @@ def name_forms(symbol_name: str) -> list[str]:
 
 def _nodes_ending_with(graph_storage: Any, symbol_name: str) -> list[str]:
     """Graph node ids ending in ``:<name>`` (bare) or ``.<name>`` (qualified)."""
-    return [
-        n
-        for n in GraphView(graph_storage).node_ids()
-        if n.endswith(f":{symbol_name}") or n.endswith(f".{symbol_name}")
-    ]
+    name = symbol_name.replace("::", ".")
+    last = name.rsplit(".", 1)[-1]
+    matches: list[str] = []
+    for n in GraphView(graph_storage).node_ids():
+        if not n.endswith(last):
+            continue  # cheap test first: the graph can hold many nodes
+        qualified = qualified_name(n)
+        # A node that is only the name is a placeholder, not a chunk.
+        if qualified.endswith(f".{name}") or (qualified == name and n != name):
+            matches.append(n)
+    return matches
 
 
 def _is_symbol_chunk(chunk_id: str, exclude_dirs: list[str] | None) -> bool:
@@ -113,15 +151,94 @@ def _is_symbol_chunk(chunk_id: str, exclude_dirs: list[str] | None) -> bool:
     )
 
 
+def _one_per_symbol(chunk_ids: list[str]) -> list[str]:
+    """One chunk_id for each symbol among *chunk_ids*, in their order.
+
+    In one file, two functions with one qualified name are two symbols
+    (overloads, ``fmt`` in two trait impls). One symbol are only the parts of a
+    split function, and decorated chunks next to their implementation
+    (``@overload`` stubs) or next to each other (a property and its setter).
+    """
+    parsed_ids = []
+    for c in chunk_ids:
+        parsed = ChunkId.parse(c)
+        kind = parsed.kind if parsed is not None else None
+        name = (normalize_path_lower(_chunk_id_path_for_hint(c)), qualified_name(c))
+        parsed_ids.append((c, kind, name))
+    implemented = {
+        name
+        for _, kind, name in parsed_ids
+        if kind in _CALLABLE_KINDS and kind != "decorated_definition"
+    }
+    by_symbol: dict[Hashable, str] = {}
+    for c, kind, name in parsed_ids:
+        key: Hashable
+        if kind not in _CALLABLE_KINDS:
+            key = dedup_key(c)
+        elif kind == "split_block":
+            key = ("split", name)
+        elif kind == "decorated_definition":
+            if name in implemented:
+                continue
+            key = ("decorated", name)
+        else:
+            key = c
+        by_symbol.setdefault(key, c)
+    return list(by_symbol.values())
+
+
+def _is_prototype(chunk_id: str, result: Any) -> bool:
+    """True if the chunk is a C or C++ declaration with no body (``void run(int);``).
+
+    A Rust or C# method with no body is a symbol of its own.
+    """
+    path = _chunk_id_path_for_hint(chunk_id)
+    if EXT_TO_LANGUAGE.get(extension_key(path)) not in ("c", "cpp"):
+        return False
+    metadata = getattr(result, "metadata", None)
+    text = metadata.get("content_preview") if isinstance(metadata, dict) else None
+    return isinstance(text, str) and text.rstrip().endswith(";") and "{" not in text
+
+
+def _drop_extra_chunks(chunk_ids: list[str], load: Callable[[str], Any]) -> list[str]:
+    """*chunk_ids* without those that only seem to be another symbol.
+
+    A graph node whose chunk is gone is dropped, and so is a prototype next to
+    its definition. The header often leaves the namespace out, so a qualified
+    name can be the end of another. A bare name must be the same name: ``run``
+    does not declare ``Worker::run``.
+    """
+    loaded = {c: result for c in chunk_ids if (result := load(c))}
+    if not loaded:
+        return chunk_ids
+    prototypes = {c for c, result in loaded.items() if _is_prototype(c, result)}
+    defined = [qualified_name(c) for c in loaded if c not in prototypes]
+
+    def _is_defined(chunk_id: str) -> bool:
+        name = qualified_name(chunk_id)
+        return name in defined or any(
+            "." in name
+            and "." in d
+            and (_ends_in_name(d, name) or _ends_in_name(name, d))
+            for d in defined
+        )
+
+    return [c for c in loaded if c not in prototypes or not _is_defined(c)]
+
+
 def only_definition(
-    chunk_ids: list[str], graph_storage: Any, path_hint: str | None
+    chunk_ids: list[str],
+    graph_storage: Any,
+    path_hint: str | None,
+    load: Callable[[str], Any] | None = None,
 ) -> list[str]:
     """The chunks of the one symbol that *chunk_ids* define.
 
     Placeholders are no definitions, as in
-    ``GraphQueryEngine._bare_name_is_unambiguous``. The parts of a split function
-    are one symbol; an impl block and a constructor (``Timer.Timer``) are part of
-    their type. A definition in *path_hint* wins.
+    ``GraphQueryEngine._bare_name_is_unambiguous``. An impl block and a
+    constructor (``Timer.Timer``) are part of their type; see
+    ``_one_per_symbol`` for the rest. A definition in *path_hint* wins. *load*
+    reads a chunk, and is used only when several symbols seem to be left.
 
     Raises:
         SharedNameError: Several symbols are left.
@@ -142,14 +259,20 @@ def only_definition(
         return parsed is None or parsed.kind not in _NOT_A_DEFINITION_KINDS
 
     def _constructs(chunk_id: str) -> bool:
-        parts = chunk_id.split(":")[-1].split(".")
+        parts = qualified_name(chunk_id).split(".")
         return len(parts) > 1 and parts[-1] == parts[-2]
 
     chunk_ids = [c for c in chunk_ids if _defines(c)] or chunk_ids
     chunk_ids = [c for c in chunk_ids if not _constructs(c)] or chunk_ids
-    if len({dedup_key(c) for c in chunk_ids}) > 1:
-        raise SharedNameError
-    return chunk_ids
+    symbols = _one_per_symbol(chunk_ids)
+    if len(symbols) > 1 and load is not None:
+        chunk_ids = _drop_extra_chunks(chunk_ids, load)
+        symbols = _one_per_symbol(chunk_ids)
+    if len(symbols) > 1:
+        raise SharedNameError(symbols)
+    # An @overload stub has no body, so the implementation goes first. When every
+    # chunk is decorated the order stays: the first can be a property getter.
+    return sorted(chunk_ids, key=lambda c: ":decorated_definition:" in c)
 
 
 def symbol_candidates(
@@ -240,7 +363,7 @@ class RelationshipAnalyzer:
 
         Args:
             chunk_id: Direct chunk ID lookup (preferred).
-            symbol_name: Symbol name (requires search, may be ambiguous).
+            symbol_name: Symbol name; it must fit one symbol only.
             max_depth: Maximum depth for caller traversal.
             exclude_dirs: Directories to exclude.
             relationship_types: Edge types to include in the typed
@@ -256,6 +379,8 @@ class RelationshipAnalyzer:
         Raises:
             SearchError: If neither chunk_id nor symbol_name is provided,
                 or the target cannot be found.
+            SymbolNotFoundError: No symbol has the name.
+            AmbiguousSymbolError: Several symbols have the name.
         """
         if not chunk_id and not symbol_name:
             raise SearchError("Must provide either chunk_id or symbol_name")
@@ -267,6 +392,9 @@ class RelationshipAnalyzer:
         # Step 1: resolve target
         target_result, target_id = self._resolve_target(
             chunk_id, symbol_name, exclude_dirs
+        )
+        target_result, target_id, others = self._settle_name(
+            chunk_id, symbol_name, target_result, target_id, exclude_dirs
         )
         symbol_info = self._extract_symbol_info(target_result, target_id, symbol_name)
 
@@ -357,20 +485,6 @@ class RelationshipAnalyzer:
                 unique_files.add(path)
 
         total_impacted = len(direct_callers) + len(indirect_callers) + len(similar_code)
-
-        # A bare name can fit many symbols: say which others it could have meant.
-        # So can a chunk_id that is gone, when its name was found in another file.
-        others: list[str] = []
-        asked_name = symbol_name
-        if chunk_id:
-            hint = derive_symbol_hint(chunk_id)
-            asked_name = None
-            if hint is not None and normalize_path_lower(
-                _chunk_id_path_for_hint(target_id)
-            ) != normalize_path_lower(hint[0]):
-                asked_name = symbol_name or hint[1]
-        if asked_name:
-            others = self._other_matches(asked_name, target_id, exclude_dirs)
 
         return ImpactReport(
             symbol=symbol_info,
@@ -903,7 +1017,7 @@ class RelationshipAnalyzer:
 
         Tiers:
           1. Graph exact-name lookup + suffix scan (":<name>" / ".<name>").
-          2. Semantic search with name-match + type-priority ranking.
+          2. Semantic search, keeping only hits with that name.
 
         Neither tier ever returns a symbol with another name.
 
@@ -924,6 +1038,17 @@ class RelationshipAnalyzer:
         """
         # Tier 1: graph exact-name lookup + suffix scan
         graph_storage = self._graph_storage()
+        hint_path = normalize_path_lower(path_hint) if path_hint else None
+
+        def _wanted(node_id: str) -> bool:
+            # An excluded chunk must not keep the search tier from running. The
+            # file that a chunk_id names is never excluded.
+            if not exclude_dirs or ChunkId.parse(node_id) is None:
+                return True
+            path = _chunk_id_path_for_hint(node_id)
+            return normalize_path_lower(path) == hint_path or matches_directory_filter(
+                path, None, exclude_dirs
+            )
 
         if graph_storage is not None and hasattr(graph_storage, "get_nodes_by_name"):
             # Name-resolution fence (ADR-0062): the strict path recovers
@@ -937,9 +1062,14 @@ class RelationshipAnalyzer:
                 )
             else:
                 matches = graph_storage.get_nodes_by_name(symbol_name)
+            matches = [n for n in matches if _wanted(n)]
             scanned = not matches
             if scanned:
-                matches = _nodes_ending_with(graph_storage, symbol_name)
+                matches = [
+                    n
+                    for n in _nodes_ending_with(graph_storage, symbol_name)
+                    if _wanted(n)
+                ]
                 if strict_name_match:
                     matches = [
                         n
@@ -947,7 +1077,9 @@ class RelationshipAnalyzer:
                         if not is_pseudo_language_node(graph_storage, n)
                     ]
             if strict_name_match:
-                matches = only_definition(matches, graph_storage, path_hint)
+                matches = only_definition(
+                    matches, graph_storage, path_hint, self.searcher.get_by_chunk_id
+                )
             found = self._first_loadable(
                 graph_storage, matches, strict_name_match, path_hint
             )
@@ -956,7 +1088,11 @@ class RelationshipAnalyzer:
                 # an unresolved self call) while the real chunk ends in the name.
                 found = self._first_loadable(
                     graph_storage,
-                    _nodes_ending_with(graph_storage, symbol_name),
+                    [
+                        n
+                        for n in _nodes_ending_with(graph_storage, symbol_name)
+                        if _wanted(n)
+                    ],
                     strict_name_match,
                     path_hint,
                 )
@@ -981,41 +1117,14 @@ class RelationshipAnalyzer:
         if not candidates:
             # Don't guess: the nearest search hit is another symbol.
             return None
-        if strict_name_match:
-            only = only_definition([r.chunk_id for r in candidates], None, path_hint)
-            candidates = [r for r in candidates if r.chunk_id in only]
+        only = only_definition(
+            [r.chunk_id for r in candidates],
+            None,
+            path_hint,
+            self.searcher.get_by_chunk_id,
+        )
+        candidates.sort(key=lambda r: r.chunk_id != only[0])
 
-        type_priority = {
-            "function": 0,
-            "decorated_definition": 1,
-            "method": 2,
-            "class": 3,
-            "interface": 4,
-            "struct": 5,
-            "enum": 6,
-            "trait": 7,
-            "type_definition": 8,
-        }
-
-        hint = normalize_path_lower(path_hint) if path_hint else None
-
-        def _priority(r: Any) -> tuple[int, int]:
-            if hasattr(r, "metadata"):
-                chunk_type = r.metadata.get("chunk_type", "unknown")
-                file_path = r.metadata.get("file", r.metadata.get("file_path", ""))
-            else:
-                chunk_type = getattr(r, "chunk_type", "unknown")
-                file_path = getattr(r, "file_path", getattr(r, "relative_path", ""))
-            base = type_priority.get(chunk_type, 99)
-            fp = normalize_path_lower(file_path)
-            if "/tests/" in fp or "/test_" in fp or fp.startswith("tests/"):
-                base += 100
-            # path_mismatch is the primary sort key: a same-file candidate always
-            # outranks a cross-file one, regardless of type/test-path penalties.
-            path_mismatch = int(hint is not None and fp != hint)
-            return path_mismatch, base
-
-        candidates = sorted(candidates, key=_priority)
         best = candidates[0]
         cid = best.chunk_id
         logger.debug(
@@ -1070,15 +1179,15 @@ class RelationshipAnalyzer:
                 "No chunk_id or symbol_name provided for target resolution"
             )
         for name in name_forms(symbol_name):
-            resolved = self._resolve_by_symbol(name, exclude_dirs, path_hint=path_hint)
+            try:
+                resolved = self._resolve_by_symbol(
+                    name, exclude_dirs, path_hint=path_hint
+                )
+            except SharedNameError as shared:
+                raise self._ambiguous(symbol_name, shared) from None
             if resolved is not None:
                 return resolved
-        raise SymbolNotFoundError(
-            symbol_name,
-            symbol_candidates(
-                symbol_name, self.searcher, self._graph_storage(), exclude_dirs
-            ),
-        )
+        raise self._not_found(symbol_name, exclude_dirs)
 
     def _graph_storage(self) -> Any:
         """The code graph behind the engine or the searcher, else None."""
@@ -1115,25 +1224,135 @@ class RelationshipAnalyzer:
                 return result, cid
         return None
 
-    def _other_matches(
-        self, symbol_name: str, chosen_id: str, exclude_dirs: list[str] | None
+    def _settle_name(
+        self,
+        chunk_id: str | None,
+        symbol_name: str | None,
+        found: Any,
+        found_id: str,
+        exclude_dirs: list[str] | None,
+    ) -> tuple[Any, str, list[str]]:
+        """Check that the name the target was found by fits one symbol only.
+
+        A chunk_id that is gone names one symbol when the index still has its
+        file, kind and name. When only its file has the name, the other files do
+        not count.
+
+        Returns:
+            The target, its chunk_id, and the other chunks with its name that
+            are not symbols of their own (the impl blocks of a struct, overload
+            stubs, a prototype, a TouchDesigner operator next to real code).
+
+        Raises:
+            AmbiguousSymbolError: Several symbols have the name.
+            SymbolNotFoundError: Only an excluded folder has the name.
+        """
+        if chunk_id == found_id:
+            return found, found_id, []
+        hint = derive_symbol_hint(chunk_id) if chunk_id else None
+        asked_name = symbol_name or (hint[1] if hint else None)
+        if asked_name is None:
+            return found, found_id, []
+
+        in_file: list[str] = []
+        if chunk_id and hint:
+            # exclude_dirs does not apply to the file that was asked for.
+            path = normalize_path_lower(hint[0])
+            in_file = [
+                c
+                for c in self._same_name_chunks(asked_name, None)
+                if normalize_path_lower(_chunk_id_path_for_hint(c)) == path
+            ]
+            same = [c for c in in_file if dedup_key(c) == dedup_key(chunk_id)]
+            if same:
+                # Two overloads share the file, kind and name: that is no answer.
+                try:
+                    first = only_definition(
+                        same,
+                        self._graph_storage(),
+                        None,
+                        self.searcher.get_by_chunk_id,
+                    )[0]
+                except SharedNameError as shared:
+                    raise self._ambiguous(asked_name, shared) from None
+                return self.searcher.get_by_chunk_id(first), first, []
+            # "a.py:run" means the function run before a method A.run.
+            wanted = asked_name.replace("::", ".")
+            full = [c for c in in_file if qualified_name(c) == wanted]
+            in_file = full or in_file
+
+        pool = in_file or self._same_name_chunks(asked_name, exclude_dirs)
+        if not pool:
+            if matches_directory_filter(
+                _chunk_id_path_for_hint(found_id), None, exclude_dirs
+            ):
+                return found, found_id, []
+            raise self._not_found(asked_name, exclude_dirs)
+
+        graph_storage = self._graph_storage()
+        real_code = [c for c in pool if not is_pseudo_language_node(graph_storage, c)]
+        try:
+            definitions = only_definition(
+                real_code or pool,
+                graph_storage,
+                None,
+                self.searcher.get_by_chunk_id,
+            )
+        except SharedNameError as shared:
+            raise self._ambiguous(asked_name, shared) from None
+        if found_id != definitions[0]:
+            # The first match was in an excluded folder, or only a part of the type.
+            found_id = definitions[0]
+            found = self.searcher.get_by_chunk_id(found_id)
+
+        def _part_key(c: str) -> str:
+            # The parts of a split function are listed once.
+            return dedup_key(c) if ":split_block:" in c else c
+
+        others: dict[str, str] = {}
+        for c in pool:
+            others.setdefault(_part_key(c), c)
+        others.pop(_part_key(found_id), None)
+        return found, found_id, list(others.values())
+
+    def _not_found(
+        self, symbol_name: str, exclude_dirs: list[str] | None
+    ) -> SymbolNotFoundError:
+        return SymbolNotFoundError(
+            symbol_name,
+            symbol_candidates(
+                symbol_name, self.searcher, self._graph_storage(), exclude_dirs
+            ),
+        )
+
+    @staticmethod
+    def _ambiguous(symbol_name: str, shared: SharedNameError) -> AmbiguousSymbolError:
+        return AmbiguousSymbolError(
+            symbol_name,
+            shared.chunk_ids[:MAX_SYMBOL_CANDIDATES],
+            len(shared.chunk_ids),
+        )
+
+    def _same_name_chunks(
+        self, symbol_name: str, exclude_dirs: list[str] | None
     ) -> list[str]:
-        """Other symbols with the same name, one chunk_id each."""
+        """Every loadable symbol chunk with that name, outside *exclude_dirs*."""
         graph_storage = self._graph_storage()
         if graph_storage is None or not hasattr(graph_storage, "get_nodes_by_name"):
             return []
         view = GraphView(graph_storage)
         name = name_forms(symbol_name)[-1]
-        by_symbol: dict[str, str] = {}
-        for cid in graph_storage.get_nodes_by_name(name) + _nodes_ending_with(
-            graph_storage, name
-        ):
-            if _is_symbol_chunk(cid, exclude_dirs) and not is_phantom_node(
-                view.node_attrs(cid)
-            ):
-                by_symbol.setdefault(dedup_key(cid), cid)
-        by_symbol.pop(dedup_key(chosen_id), None)
-        return list(by_symbol.values())
+        chunk_ids = dict.fromkeys(
+            graph_storage.get_nodes_by_name(name)
+            + _nodes_ending_with(graph_storage, name)
+        )
+        return [
+            cid
+            for cid in chunk_ids
+            if _is_symbol_chunk(cid, exclude_dirs)
+            and not is_phantom_node(view.node_attrs(cid))
+            and self.searcher.get_by_chunk_id(cid)
+        ]
 
     # ------------------------------------------------------------------
     # Type resolution

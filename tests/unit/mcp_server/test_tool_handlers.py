@@ -2317,6 +2317,42 @@ def test_config_manager_exposes_config_only_via_load_config():
 
 
 @pytest.mark.asyncio
+async def test_handle_find_connections_shared_name_returns_candidates():
+    """A name that several symbols have is an error that lists them, with no
+    callers of any of them."""
+    from search.exceptions import AmbiguousSymbolError
+
+    candidates = ["a.rs:1-5:method:Worker.run", "b.rs:1-5:method:Worker.run"]
+    p_searcher, p_state, p_dec_state, p_analyzer = _patch_find_connections_deps()
+    with (
+        p_searcher,
+        p_state as mock_get_state,
+        p_dec_state as mock_dec_state,
+        p_analyzer as mock_analyzer_cls,
+    ):
+        mock_state = Mock()
+        mock_state.current_project = "/test/project"
+        mock_get_state.return_value = mock_state
+        mock_dec_state.return_value = mock_state
+
+        mock_analyzer = Mock()
+        mock_analyzer.analyze_impact.side_effect = AmbiguousSymbolError(
+            "Worker.run", candidates, 7
+        )
+        mock_analyzer_cls.from_searcher.return_value = mock_analyzer
+
+        result = await tool_specs.handle_find_connections({"symbol_name": "Worker.run"})
+
+        assert result["error"] == "7 symbols have the name: Worker.run"
+        # The name is qualified already, so Type.method is no help.
+        assert "exclude_dirs" in result["message"]
+        assert "Type.method" not in result["message"]
+        assert result["match_count"] == 7
+        assert result["candidates"] == candidates
+        assert "direct_callers" not in result
+
+
+@pytest.mark.asyncio
 async def test_handle_find_connections_unknown_name_returns_candidates():
     """A name that matches nothing is an error that lists candidates, with no
     callers of any other symbol."""
