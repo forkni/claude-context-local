@@ -231,6 +231,18 @@ class TestIndexStatuses:
             "STALE - 1 added, 2 modified, 0 removed"
         )
 
+    def test_stale_names_the_new_folders(
+        self, scripts, freshness, tmp_path: Path
+    ) -> None:
+        freshness[str(tmp_path)] = {
+            "index_is_current": False,
+            "pending_changes": {"added": 150, "modified": 2, "removed": 0},
+            "added_detail": {"code": 40, "folders": [["a/runs", 120], ["b", 30]]},
+        }
+        assert self._status(scripts, str(tmp_path)) == (
+            "STALE - 150 added (40 code; a/runs 120, b 30), 2 modified, 0 removed"
+        )
+
     def test_no_snapshot_is_unknown(self, scripts, freshness, tmp_path: Path) -> None:
         freshness[str(tmp_path)] = None
         assert self._status(scripts, str(tmp_path)) == "UNKNOWN"

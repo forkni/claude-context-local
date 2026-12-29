@@ -260,6 +260,8 @@ prefix-matching, post-search filters described above for `search_code`/`find_con
   only `<root>/src/core`.
 - Wildcards `*`, `?`, `[abc]` are supported per path segment; `**` matches zero or more
   segments.
+- An `exclude_dirs` entry that starts with `!` keeps a folder that Git ignores: `"!scripts"`
+  keeps `scripts`, `"!*"` keeps everything Git ignores. It does not override another exclusion.
 - Absolute paths are accepted and resolved against the project root. An absolute path that
   doesn't resolve under the root is dropped with a warning, not silently ignored.
 

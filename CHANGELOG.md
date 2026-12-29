@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Files that Git ignores stay out of the index** ([ADR-0097](docs/adr/0097-follow-git-ignore-rules.md)) —
+  the indexer now asks Git, submodules included, so test runs and build output need no `exclude_dirs`
+  entry. Tracked files are never dropped, `include_dirs` still wins, and a project without Git works as
+  before. TouchDesigner exports in `Graph/` stay in the index. `exclude_dirs` entries that start with `!` keep an ignored folder (`"!scripts"`, `"!*"` for all).
+  The next normal re-index removes the ignored files; no full rebuild.
+- **A search no longer indexes a sudden mass of new files** — from 200 new code files that are also at
+  least half of the indexed ones, it answers from the last index, without later edits, and names the new folders. The
+  launcher's STALE line also names them, with the number of code files.
+
 ### Fixed
 
 - **`find_connections` and `find_path` no longer answer about a symbol with another name** — when a

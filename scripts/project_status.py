@@ -226,8 +226,12 @@ def _index_text(result: dict, path: str) -> str:
     if verdict["index_is_current"]:
         return "CURRENT"
     pending = verdict["pending_changes"]
+    where = ""
+    if detail := verdict.get("added_detail"):
+        folders = ", ".join(f"{name} {count}" for name, count in detail["folders"])
+        where = f" ({detail['code']} code; {folders})"
     return (
-        f"STALE - {pending['added']} added, {pending['modified']} modified, "
+        f"STALE - {pending['added']} added{where}, {pending['modified']} modified, "
         f"{pending['removed']} removed"
     )
 
