@@ -888,11 +888,11 @@ RETURNS:
             "properties": {
                 "source": {
                     "type": "string",
-                    "description": "Source symbol name (may be ambiguous). Use source_chunk_id for precision. A name that matches nothing returns an error with candidates.",
+                    "description": "Source symbol name. Use source_chunk_id for precision. A name that matches nothing, or that several symbols have, returns an error with candidate chunk_ids and no path.",
                 },
                 "target": {
                     "type": "string",
-                    "description": "Target symbol name (may be ambiguous). Use target_chunk_id for precision. A name that matches nothing returns an error with candidates.",
+                    "description": "Target symbol name. Use target_chunk_id for precision. A name that matches nothing, or that several symbols have, returns an error with candidate chunk_ids and no path.",
                 },
                 "source_chunk_id": {
                     "type": "string",

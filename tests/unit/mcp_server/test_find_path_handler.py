@@ -290,6 +290,7 @@ async def test_resolve_tier1_graph_name_exact():
 
     mock_gs = Mock()
     mock_gs.get_nodes_by_name.return_value = ["file.py:1-10:function:my_func"]
+    mock_gs.graph.nodes.return_value = []
     mock_gs.graph.nodes.get.return_value = {}  # not a placeholder
 
     mock_searcher = Mock()
@@ -457,6 +458,7 @@ async def test_resolve_tier1_path_hint_drive_letter_safe():
     mock_gs = Mock()
     # Same-file match is NOT first in raw graph-index order.
     mock_gs.get_nodes_by_name.return_value = [other_file, same_file]
+    mock_gs.graph.nodes.return_value = []
     mock_gs.graph.nodes.get.return_value = {}  # not a placeholder
 
     mock_searcher = Mock()
@@ -618,3 +620,184 @@ async def test_no_path_names_the_real_symbol(dec_state, tmp_path):
     assert result["path_found"] is False
     assert result["target"]["chunk_id"] == _CALLER
     assert "unresolved" not in result["target_resolved"]
+
+
+# ---------------------------------------------------------------------------
+# Shared names: find_path never picks one of several symbols
+# ---------------------------------------------------------------------------
+
+_HELPER_A = "a.py:1-9:function:helper"
+_HELPER_B = "b.py:1-9:function:helper"
+
+
+async def _ask(dec_state, tmp_path, arguments, chunks, *, hits=(), previews=None):
+    """find_path over a real graph of *chunks* (chunk_id, name). _CALLER calls
+    _HELPER_B, through the chunk_id and through the bare name."""
+    from graph.graph_storage import CodeGraphStorage
+
+    storage = CodeGraphStorage("t", storage_dir=tmp_path)
+    storage.add_node(_CALLER, "run", "function", "a.py", "python")
+    for chunk_id, name in chunks:
+        path, _, kind = chunk_id.split(":")[:3]
+        storage.add_node(chunk_id, name, kind, path, "python")
+    if any(chunk_id == _HELPER_B for chunk_id, _ in chunks):
+        storage.add_call_edge(_CALLER, _HELPER_B, is_resolved=True)
+        storage.add_call_edge(_CALLER, "helper")
+    storage.save()
+    storage.load()
+
+    def _result(chunk_id):
+        text = (previews or {}).get(chunk_id, "def f():\n    pass")
+        return Mock(chunk_id=chunk_id, metadata={"content_preview": text})
+
+    known = {chunk_id: _result(chunk_id) for chunk_id, _ in chunks}
+    searcher = Mock()
+    searcher.graph_storage = storage
+    searcher.get_by_chunk_id.side_effect = lambda cid, **kwargs: known.get(cid)
+    searcher.search.return_value = [_result(chunk_id) for chunk_id in hits]
+    with (
+        patch("mcp_server.tools.decorators.get_state", return_value=dec_state),
+        patch("mcp_server.tools.search_handlers.get_searcher", return_value=searcher),
+    ):
+        return await handle_find_path(arguments)
+
+
+_TWO_HELPERS = [(_HELPER_A, "helper"), (_HELPER_B, "helper")]
+
+
+@pytest.mark.asyncio
+async def test_shared_target_name_returns_candidates_not_a_path(dec_state, tmp_path):
+    result = await _ask(
+        dec_state, tmp_path, {"source": "run", "target": "helper"}, _TWO_HELPERS
+    )
+
+    assert result["path_found"] is False
+    assert result["endpoint"] == "target"
+    assert result["match_count"] == 2
+    assert result["candidates"] == [_HELPER_A, _HELPER_B]
+    assert "target_chunk_id" in result["message"]
+    assert "path" not in result
+
+
+@pytest.mark.asyncio
+async def test_target_chunk_id_gives_the_path(dec_state, tmp_path):
+    result = await _ask(
+        dec_state,
+        tmp_path,
+        {"source": "run", "target_chunk_id": _HELPER_B},
+        _TWO_HELPERS,
+    )
+
+    assert result["path_found"] is True
+    assert result["path_length"] == 1
+    assert result["target"]["chunk_id"] == _HELPER_B
+
+
+@pytest.mark.asyncio
+async def test_shared_source_name_is_reported_first(dec_state, tmp_path):
+    result = await _ask(
+        dec_state, tmp_path, {"source": "helper", "target": "helper"}, _TWO_HELPERS
+    )
+
+    assert result["endpoint"] == "source"
+    assert "source_chunk_id" in result["message"]
+
+
+@pytest.mark.asyncio
+async def test_name_shared_between_the_index_and_the_scan(dec_state, tmp_path):
+    """The name index has ``helper``; only the id of the method ends in it."""
+    method = "x.py:1-9:method:A.helper"
+
+    result = await _ask(
+        dec_state,
+        tmp_path,
+        {"source": "run", "target": "helper"},
+        [(_HELPER_A, "helper"), (method, "A.helper")],
+    )
+
+    assert result["candidates"] == [_HELPER_A, method]
+
+
+@pytest.mark.asyncio
+async def test_old_chunk_id_keeps_its_own_file(dec_state, tmp_path):
+    result = await _ask(
+        dec_state,
+        tmp_path,
+        {"source": "run", "target_chunk_id": "b.py:50-60:function:helper"},
+        _TWO_HELPERS,
+    )
+
+    assert result["target_resolved"]["chunk_id"] == _HELPER_B
+
+
+@pytest.mark.asyncio
+async def test_short_chunk_id_with_two_methods_in_its_file(dec_state, tmp_path):
+    methods = ["c.py:1-9:method:A.go", "c.py:11-19:method:B.go"]
+
+    result = await _ask(
+        dec_state,
+        tmp_path,
+        {"source": "run", "target_chunk_id": "c.py:go"},
+        [(cid, "go") for cid in methods],
+    )
+
+    assert result["endpoint"] == "target"
+    assert result["candidates"] == methods
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chunks", "answer", "previews"),
+    [
+        (
+            [
+                ("w.rs:11-40:impl:helper", "helper"),
+                ("w.rs:1-9:struct:helper", "helper"),
+            ],
+            "w.rs:1-9:struct:helper",
+            None,
+        ),
+        (
+            [
+                ("s.py:1-9:split_block:helper", "helper"),
+                ("s.py:10-19:split_block:helper", "helper"),
+            ],
+            "s.py:1-9:split_block:helper",
+            None,
+        ),
+        (
+            [
+                ("w.h:3-3:function:n.helper", "helper"),
+                ("w.cpp:3-6:function:n.helper", "helper"),
+            ],
+            "w.cpp:3-6:function:n.helper",
+            {"w.h:3-3:function:n.helper": "void helper(int slot);"},
+        ),
+    ],
+    ids=["struct-and-impl", "split-function", "header-and-source"],
+)
+async def test_one_symbol_in_several_chunks_is_answered(
+    dec_state, tmp_path, chunks, answer, previews
+):
+    result = await _ask(
+        dec_state,
+        tmp_path,
+        {"source": "run", "target": "helper"},
+        chunks,
+        previews=previews,
+    )
+
+    assert "candidates" not in result
+    assert result["target_resolved"]["chunk_id"] == answer
+
+
+@pytest.mark.asyncio
+async def test_name_shared_only_in_search_hits(dec_state, tmp_path):
+    hits = ["x.sh:1-9:function:deploy", "y.sh:1-9:function:deploy"]
+
+    result = await _ask(
+        dec_state, tmp_path, {"source": "run", "target": "deploy"}, [], hits=hits
+    )
+
+    assert result["endpoint"] == "target"
+    assert result["candidates"] == hits

@@ -3616,8 +3616,8 @@ Finds the shortest path between two code entities in the relationship graph. Use
 
 ### Parameters
 
-- `source` (optional): Source symbol name (may be ambiguous, use `source_chunk_id` when possible)
-- `target` (optional): Target symbol name (may be ambiguous, use `target_chunk_id` when possible)
+- `source` (optional): Source symbol name; a name that several symbols have returns candidates (use `source_chunk_id`)
+- `target` (optional): Target symbol name; a name that several symbols have returns candidates (use `target_chunk_id`)
 - `source_chunk_id` (optional): Source chunk_id from search results (preferred for precision)
 - `target_chunk_id` (optional): Target chunk_id from search results (preferred for precision)
 - `edge_types` (optional): Filter path to only use specific relationship types (e.g., `["calls", "inherits"]`)
