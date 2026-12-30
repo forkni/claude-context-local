@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from chunking.language_registry import can_call
+from graph.graph_storage import function_node
 from graph.schema import get_reverse_relation
 from search.filters import normalize_path
 from search.graph_view import EdgeRecord, GraphView
@@ -71,7 +72,9 @@ def _get_graph_data_for_chunk(
     """
     try:
         graph = GraphView(index_manager.graph_storage)
-        normalized = normalize_path(chunk_id)
+        normalized = normalize_path(
+            function_node(index_manager.graph_storage, chunk_id)
+        )
         result: dict[str, list[str]] = {}
 
         # Early return if node not in graph
@@ -480,7 +483,8 @@ def _enrich_results_with_top_callers(
     if not index_manager or index_manager.graph_storage is None:
         return results
 
-    graph = GraphView(index_manager.graph_storage)
+    storage = index_manager.graph_storage
+    graph = GraphView(storage)
 
     def _collect(node: str, seen: set[str], normalized: str) -> list[EdgeRecord]:
         """In-edge ``calls`` candidates at ``node``, deduped against ``seen``."""
@@ -496,7 +500,7 @@ def _enrich_results_with_top_callers(
         return found
 
     def _annotate(item: dict, chunk_id: str) -> None:
-        normalized = normalize_path(chunk_id)
+        normalized = normalize_path(function_node(storage, chunk_id))
         symbol_name = normalized.rsplit(":", 1)[-1] if ":" in normalized else None
 
         seen: set[str] = set()
@@ -588,10 +592,11 @@ def _enrich_results_with_top_callees(
     if not index_manager or index_manager.graph_storage is None:
         return results
 
-    graph = GraphView(index_manager.graph_storage)
+    storage = index_manager.graph_storage
+    graph = GraphView(storage)
 
     def _annotate(item: dict, chunk_id: str) -> None:
-        normalized = normalize_path(chunk_id)
+        normalized = normalize_path(function_node(storage, chunk_id))
         if not graph.contains(normalized):
             return
         seen: set[str] = set()

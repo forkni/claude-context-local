@@ -133,7 +133,12 @@ def _in_split_block_window(chunk: CodeChunk, line: int) -> bool:
     Used by both `materialize_call_edges` and `materialize_relationship_edges` —
     previously duplicated inline in each before being hoisted into one predicate,
     then moved here from `chunking/multi_language_chunker.py`.
+
+    A C/C++ function gives them all to its first piece, as Python does: callers
+    link to that piece, so a path through the function must go on from there.
     """
+    if chunk.split_part is not None:
+        return chunk.split_part != "rest"
     return chunk.start_line <= line <= chunk.end_line
 
 

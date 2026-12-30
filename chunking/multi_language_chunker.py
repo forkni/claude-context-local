@@ -1071,6 +1071,19 @@ class MultiLanguageChunker:
                     tchunk.start_line,
                 )
 
+            split_part = None
+            if (split_first := tchunk.metadata.get("split_first")) is not None:
+                split_part = (
+                    self._map_node_type(
+                        tchunk.metadata["node_type"],
+                        parent_name,
+                        parent_type,
+                        tchunk.language,
+                    )
+                    if split_first
+                    else "rest"
+                )
+
             # Create CodeChunk with parent_chunk_id
             chunk = CodeChunk(
                 file_path=str(path),
@@ -1090,6 +1103,7 @@ class MultiLanguageChunker:
                 tags=tags,
                 language=tchunk.language,
                 has_body=tchunk.metadata.get("has_body"),
+                split_part=split_part,
             )
 
             # Assign chunk_id to the chunk

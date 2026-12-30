@@ -26,7 +26,8 @@ import pytest
 
 from chunking.multi_language_chunker import MultiLanguageChunker
 from embeddings.embedder import CodeEmbedder
-from graph.graph_storage import CodeGraphStorage
+from graph.graph_queries import GraphQueryEngine
+from graph.graph_storage import CodeGraphStorage, function_node
 from search.graph_integration import GraphIntegration, _innermost_name
 from search.metadata import MetadataStore
 
@@ -343,6 +344,13 @@ _A_DECLARED = "namespace a {\nint grow(int s);\n}\n"
 _A_DEFINED = "int a::grow(int s) { return s; }\n"
 _B_INLINE = "namespace b {\ninline int grow(int s) { return s + 1; }\n}\n"
 _USE_GROW = "int use(int s) { return grow(s); }\n"
+# Over the 100 lines at which a function is stored in pieces.
+_LARGE_GROW = (
+    "int grow(int s) {\n"
+    + "".join(f"    if (s > {i}) {{ s -= {i} * s; }}\n" for i in range(200))
+    + "    return leaf(s);\n}\n"
+)
+
 CPP_BINDING_CASES: dict[str, tuple[dict[str, str], list[tuple[str, str]]]] = {
     # Fault 2: the only candidate in a source file is not the definition of
     # another symbol. A method cannot be meant; the included header is.
@@ -669,6 +677,173 @@ class TestCppCallBinding:
             )
 
             assert bound == expected
+        finally:
+            h.teardown()
+
+    @staticmethod
+    def _bound(h, caller_suffix=":function:use"):
+        caller = h.resolved_chunk_id(caller_suffix)
+        return sorted(
+            (c, h.confidence(caller, c)) for c in h.callees_of(caller) if ":" in c
+        )
+
+    @pytest.mark.parametrize(
+        ("files", "target_file"),
+        [
+            (
+                {
+                    "tool.h": "inline " + _LARGE_GROW,
+                    "other.cpp": "bool grow(int n) { return n > 0; }\n",
+                    "app.cpp": '#include "tool.h"\n' + _USE_GROW,
+                },
+                "tool.h",
+            ),
+            (
+                {
+                    "tool.h": "int grow(int s);\n",
+                    "tool.cpp": _LARGE_GROW,
+                    "app.cpp": '#include "tool.h"\n' + _USE_GROW,
+                },
+                "tool.cpp",
+            ),
+        ],
+        ids=["large-body-in-the-header", "large-body-in-the-source-file"],
+    )
+    def test_split_function_is_one_target(self, tmp_path, files, target_file):
+        """Its pieces are not several functions of one name."""
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in files.items():
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            h.build_graph_from_persisted()
+
+            [(target, confidence)] = self._bound(h)
+            first = min(
+                (n for n in h.graph_storage.graph if n.endswith(":split_block:grow")),
+                key=lambda n: int(n.split(":")[1].split("-")[0]),
+            )
+            assert (target, confidence) == (first, "exact")
+            assert target.startswith(f"{target_file}:")
+            # A path from `use` goes on to what the function calls at its end.
+            assert "leaf" in {c.rpartition(":")[2] for c in h.callees_of(target)}
+        finally:
+            h.teardown()
+
+    def test_middle_piece_finds_the_edges_of_its_function(self, tmp_path):
+        """A search can return any piece; the first one has the edges."""
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in (
+                ("tool.cpp", _LARGE_GROW + _LARGE_GROW.replace("int s", "float s", 1)),
+                ("leaf.cpp", "int leaf(int s) { return s; }\n"),
+                ("app.cpp", _USE_GROW),
+            ):
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            h.build_graph_from_persisted()
+            leaf = h.resolved_chunk_id(":function:leaf")
+            use = h.resolved_chunk_id(":function:use")
+            nodes = h.graph_storage.graph.nodes
+            pieces = sorted(
+                (n for n in nodes if ":split_block:" in n),
+                key=lambda n: int(n.split(":")[1].split("-")[0]),
+            )
+            parts = [nodes[p]["split_part"] for p in pieces]
+            second = parts.index("function", 1)
+            assert parts[1] == parts[-1] == "rest"
+
+            owners = [function_node(h.graph_storage, p) for p in pieces]
+            assert owners == [pieces[0]] * second + [pieces[second]] * (
+                len(pieces) - second
+            )
+            engine = GraphQueryEngine(h.graph_storage)
+            found = {
+                (e.direction, e.chunk_id)
+                for e in engine.get_relationships(pieces[1], relation_types=["calls"])
+            }
+            assert {("inbound", use), ("outbound", leaf)} <= found
+            assert engine.find_path(use, pieces[1]) is not None
+            assert engine.find_path(pieces[-1], leaf) is not None
+            assert {use, leaf} <= h.graph_storage.get_neighbors(pieces[1])
+        finally:
+            h.teardown()
+
+    def test_split_method_is_no_target_of_a_free_function(self, tmp_path):
+        """The id of a piece says `split_block`; the rule needs `method`."""
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in (
+                ("other.h", f"struct Buffer {{\n{_LARGE_GROW}}};\n"),
+                ("app.cpp", _USE_GROW),
+            ):
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            h.build_graph_from_persisted()
+
+            assert self._bound(h) == []
+        finally:
+            h.teardown()
+
+    @pytest.mark.parametrize("grows", [True, False], ids=["grows", "shrinks"])
+    def test_function_that_crosses_the_split_limit_keeps_its_callers(
+        self, tmp_path, grows
+    ):
+        small = "int grow(int s) { return s; }\n"
+        before, after = (small, _LARGE_GROW) if grows else (_LARGE_GROW, small)
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in (("tool.cpp", before), ("app.cpp", _USE_GROW)):
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            h.build_graph_from_persisted()
+
+            h.reindex_file("tool.cpp", after)
+
+            [(target, confidence)] = self._bound(h)
+            assert confidence == "exact"
+            assert target.split(":")[2] == ("split_block" if grows else "function")
+        finally:
+            h.teardown()
+
+    def test_partly_reindexed_old_index_finds_the_new_body(self, tmp_path):
+        """Old nodes do not say if they have a body; the reindexed file does."""
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in (
+                ("tool.h", "int grow(int s);\n"),
+                ("tool.cpp", "int grow(int s) { return s; }\n"),
+                ("app.cpp", '#include "tool.h"\n' + _USE_GROW),
+            ):
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            for chunk_id, entry in list(h.store.items()):
+                metadata = dict(entry["metadata"])
+                metadata.pop("has_body", None)
+                h.store.set(chunk_id, entry["index_id"], metadata)
+            h.store.commit()
+            h.build_graph_from_persisted()
+            assert self._bound(h) == [("tool.cpp:1-1:function:grow", "exact")]
+
+            h.reindex_file("tool.h", "inline int grow(int s) { return s; }\n")
+
+            assert self._bound(h) == [("tool.h:1-1:function:grow", "exact")]
+        finally:
+            h.teardown()
+
+    def test_removed_include_binds_like_a_full_index(self, tmp_path):
+        files, _ = CPP_BINDING_CASES["two-symbols-one-included"]
+        _, expected = CPP_BINDING_CASES["two-symbols-nothing-near"]
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in files.items():
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            h.build_graph_from_persisted()
+
+            h.reindex_file("app.cpp", _USE_GROW)
+
+            assert self._bound(h) == expected
         finally:
             h.teardown()
 

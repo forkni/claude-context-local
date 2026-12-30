@@ -16,11 +16,12 @@ import networkx as nx
 from chunking.language_registry import can_call
 from utils.path_utils import normalize_path
 
-from .graph_storage import CodeGraphStorage
+from .graph_storage import CodeGraphStorage, function_node
 from .schema import (
     EDGE_ATTR_TYPE,
     NODE_ATTR_FILE,
     NODE_ATTR_NAME,
+    NODE_ATTR_SPLIT_PART,
     NODE_ATTR_TYPE,
     edge_relation_type,
 )
@@ -176,8 +177,8 @@ class GraphQueryEngine:
             Dict with path nodes, edges, and metadata, or None if no path
         """
         # Normalize paths
-        source_id = normalize_path(source_id)
-        target_id = normalize_path(target_id)
+        source_id = normalize_path(function_node(self.storage, source_id))
+        target_id = normalize_path(function_node(self.storage, target_id))
 
         # Check source exists (required)
         if source_id not in self.storage.graph:
@@ -629,6 +630,7 @@ class GraphQueryEngine:
         Returns:
             Flat list of RelationshipEntry, each tagged with direction and depth.
         """
+        chunk_id = function_node(self.storage, chunk_id)
         results: list[RelationshipEntry] = []
         if direction in ("inbound", "both"):
             results.extend(
@@ -697,7 +699,7 @@ class GraphQueryEngine:
 
         Counts real chunk nodes only: phantom symbol-name nodes are no
         definitions, and ``_FULL_ID_EDGE_LANGUAGES`` nodes never receive
-        bare-name edges. A name with no definition in the graph counts as
+        bare-name edges. A split C/C++ function counts once. A name with no definition in the graph counts as
         unambiguous (a chunk with no edges is absent from the graph). A name
         with exactly one definition is unambiguous only when it is *chunk_id*
         itself.
@@ -713,7 +715,11 @@ class GraphQueryEngine:
             for cid in self.storage.get_nodes_by_name(
                 name, exclude_languages=self._FULL_ID_EDGE_LANGUAGES
             ):
-                if cid in nodes and not _is_phantom_node(nodes[cid]):
+                if (
+                    cid in nodes
+                    and not _is_phantom_node(nodes[cid])
+                    and nodes[cid].get(NODE_ATTR_SPLIT_PART) != "rest"
+                ):
                     real.append(cid)
                     if len(real) == 2:
                         break

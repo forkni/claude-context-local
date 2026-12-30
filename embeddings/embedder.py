@@ -607,6 +607,8 @@ class CodeEmbedder:
             metadata["merged_from"] = chunk.merged_from
         if chunk.has_body is not None:
             metadata["has_body"] = chunk.has_body
+        if chunk.split_part is not None:
+            metadata["split_part"] = chunk.split_part
         return metadata
 
     def embed_chunk(self, chunk: CodeChunk) -> EmbeddingResult:

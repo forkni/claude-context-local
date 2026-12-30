@@ -610,11 +610,8 @@ class TestSplitBoundaryCharacterization:
     """Pin exact split-block boundaries for fixed vs. adaptive `sizing_mode`.
 
     Only languages that override `_get_block_boundary_types()` can split at
-    all -- the base default returns an empty set, and `_split_large_node`
-    bails immediately when `split_types` is empty (base.py:758-761). Today
-    that's Python and GLSL; C/C++/Rust/Go/C#/JS/TS never override it, so a
-    C `function_definition` is structurally unsplittable regardless of size.
-    These tests use Python and GLSL for that reason.
+    all: Python, GLSL and the C family. The C family is tested in
+    `test_c_family_split.py`; these tests use Python and GLSL.
 
     The adaptive-mode tests prove `base.py:953-971` (the
     `compute_adaptive_threshold` branch) is actually live and produces

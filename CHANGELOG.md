@@ -39,8 +39,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The index knows if a C or C++ function has a body** ([ADR-0060](docs/adr/0060-c-family-call-edge-tier.md)) —
   an inline function in the caller's header and another function of that name in a `.cpp` looked like a
   declaration and its definition, so the call was bound as `exact` to the `.cpp`. A function with a body
-  near the call is now the target. A forward declaration no longer makes a call ambiguous, and a call that
-  only a stub in a test file could match is no longer `exact`. **Reindex C and C++ projects in full.**
+  near the call is now the target. A forward declaration in a source file no longer makes a call
+  ambiguous, and a call that only a stub in a test file could match is no longer `exact`. **Reindex C and
+  C++ projects in full.**
+
+- **Search sees all of a large C, C++ or CUDA function**
+  ([ADR-0098](docs/adr/0098-split-large-c-family-functions.md)) — a function over 100 lines was kept as one
+  chunk, and the embedding holds about 6,000 characters of a chunk. In a C++ project of 831 files, 23% of
+  the function text was in no embedding; now it is 2%. Such a function is stored in pieces, as in Python
+  and GLSL, and stays one function in the call graph. **Reindex C and C++ projects in full.**
 
 - **A call by name no longer links two languages that cannot call each other** — `find_connections`
   listed a Rust call of `run` as a caller of the Python function `run` when no other function had the name,
