@@ -57,27 +57,42 @@ cd "$PROJECT_ROOT" || exit 1
 # (RUN_TESTS_BASE, default origin/development), uncommitted and new files included.
 # For a module: the tests that name it, in an import or in a patch("a.b.c") string.
 # For any other file: the tests that name it. For a conftest.py: its whole folder.
+# Slow and manual tests run only if they changed. Paths in the arguments run as well.
 # A test that reaches a module only through another one is not found: CI runs all.
 tests_of_changed_files() {
     local file module parent name pattern
-    { git diff --name-only --no-renames "$1"; git ls-files --others --exclude-standard; } |
+    local tests=('tests/**/test_*.py' ':!tests/slow_integration' ':!tests/manual')
+    {
+        git -c core.quotePath=false diff --name-only --no-renames "$1"
+        git -c core.quotePath=false ls-files --others --exclude-standard
+    } |
         while IFS= read -r file; do
             name="${file##*/}"
             if [[ "$file" == tests/* && "$name" == test_*.py ]]; then
                 if [[ -f "$file" ]]; then echo "$file"; fi
+            elif [[ "$file" == tests/conftest.py ]]; then
+                git ls-files -- "${tests[@]}" | cut -d/ -f1,2 | sort -u
             elif [[ "$file" == tests/* && "$name" == conftest.py ]]; then
-                echo "${file%/*}"
+                if [[ -d "${file%/*}" ]]; then echo "${file%/*}"; fi
             else
-                pattern="(^|[^[:alnum:]_])${name//./\\.}"
+                pattern="(^|[^[:alnum:]_])${name//./\\.}([^[:alnum:]_]|$)"
                 if [[ "$name" == *.py ]]; then
                     module="${file%.py}"
                     module="${module%/__init__}"
                     module="${module//\//.}"
-                    parent="${module%.*}"
-                    pattern="${module//./\\.}([^[:alnum:]_]|$)"
-                    pattern+="|from ${parent//./\\.} import (.*[ ,(])?${module##*.}([^[:alnum:]_]|$)"
                 fi
-                git grep --untracked -lE "$pattern" -- 'tests/**/test_*.py' ':!tests/slow_integration' ':!tests/manual'
+                if [[ "$name" == *.py && "$module" != *.* ]]; then
+                    # The word alone ("search") is in most tests.
+                    pattern="(import|from) ${module}([^[:alnum:]_]|$)"
+                elif [[ "$name" == *.py ]]; then
+                    parent="${module%.*}"
+                    pattern="(^|[^[:alnum:]_.])${module//./\\.}([^[:alnum:]_]|$)"
+                    pattern+="|from ${parent//./\\.} import (.*[ ,(])?${module##*.}([^[:alnum:]_]|$)"
+                    # from a.b import (    <- the names are on lines of their own
+                    git grep --untracked -lE --all-match -e "from ${parent//./\\.} import \\(" \
+                        -e "^[[:space:]]+${module##*.}([^[:alnum:]_]|$)" -- "${tests[@]}"
+                fi
+                git grep --untracked -lE "$pattern" -- "${tests[@]}"
             fi
         done | sort -u
 }

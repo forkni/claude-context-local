@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from tools.graph_diff import PROJECT_ROOT, build, diff, main, symbol_key
+from tools.graph_diff import PROJECT_ROOT, diff, main, symbol_key
 
 
 @pytest.fixture
@@ -23,29 +24,50 @@ def project(tmp_path: Path) -> Path:
     return root
 
 
-def _build(project: Path, exclude: list[str]) -> dict:
-    return build(project, PROJECT_ROOT, project.parent / "no_config.json", exclude)
+def _build(project: Path, *options: str) -> Path:
+    """Run ``build`` in its own process: it changes the settings and the log level."""
+    out = project.parent / "out.json"
+    subprocess.run(
+        [
+            sys.executable,
+            str(PROJECT_ROOT / "tools" / "graph_diff.py"),
+            "build",
+            str(project),
+            str(out),
+            "--config",
+            str(project.parent / "no_config.json"),
+            *options,
+        ],
+        check=True,
+        capture_output=True,
+        timeout=120,
+    )
+    return out
 
 
-def test_build_reads_the_tracked_files_and_links_their_calls(project):
-    result = _build(project, [])
+def _chunks(result: Path) -> list[str]:
+    return sorted(json.loads(result.read_text(encoding="utf-8"))["chunks"])
 
-    assert sorted(result["chunks"]) == [
-        "a.py:1-2:function:run",
-        "b.py:1-2:function:helper",
-    ]
-    assert ["a.py:1-2:function:run", "calls"] in [e[:2] for e in result["edges"]]
+
+def test_build_reads_the_tracked_files_and_diff_reads_the_result(project, capsys):
+    out = _build(project)
+
+    assert _chunks(out) == ["a.py:1-2:function:run", "b.py:1-2:function:helper"]
+    assert main(["diff", str(out), str(out), "--samples", "0"]) == 0
+    # The call has two edges: to the name `helper` and to the function it means.
+    assert "calls: 2, no difference" in capsys.readouterr().out
 
 
 def test_build_leaves_out_a_folder(project):
-    (project / "vendor").mkdir()
-    (project / "vendor" / "c.py").write_text("def c():\n    pass\n", encoding="utf-8")
-    subprocess.run(["git", "add", "."], cwd=project, check=True)
-
-    assert any(i.startswith("vendor/") for i in _build(project, [])["chunks"])
-    assert not any(
-        i.startswith("vendor/") for i in _build(project, ["vendor"])["chunks"]
+    (project / "vendor" / "lib").mkdir(parents=True)
+    (project / "vendor" / "lib" / "c.py").write_text(
+        "def c():\n    pass\n", encoding="utf-8"
     )
+    subprocess.run(["git", "add", "vendor"], cwd=project, check=True)
+
+    chunks = _chunks(_build(project, "--exclude", "vendor\\lib\\"))
+
+    assert chunks == ["a.py:1-2:function:run", "b.py:1-2:function:helper"]
 
 
 @pytest.mark.parametrize(
@@ -62,8 +84,9 @@ def test_symbol_key_drops_only_the_lines_and_kind_of_a_chunk(node, key):
     assert symbol_key(node) == key
 
 
-def _result(chunks: dict, edges: list, config: str | None = "c1") -> dict:
-    return {"project": "p", "config": config, "chunks": chunks, "edges": edges}
+def _result(chunks: dict, edges: list, **facts: str | None) -> dict:
+    facts = {"project": "p", "commit": "1", "config": "c1", **facts}
+    return {**facts, "chunks": chunks, "edges": edges}
 
 
 def test_diff_ignores_a_moved_function_and_shows_a_lost_link(capsys):
@@ -88,19 +111,9 @@ def test_diff_ignores_a_moved_function_and_shows_a_lost_link(capsys):
     assert "a.py:run -> print" not in out
 
 
-def test_diff_warns_when_the_settings_differ(capsys):
+@pytest.mark.parametrize("fact", ["project", "commit", "config"], ids=str)
+def test_diff_warns_when_the_two_builds_do_not_compare(capsys, fact):
     """One checkout had no settings file, and every TouchDesigner chunk looked lost."""
-    diff(_result({}, [], "c1"), _result({}, [], None), samples=0)
+    diff(_result({}, [], **{fact: "x"}), _result({}, [], **{fact: None}), samples=0)
 
-    assert "[WARN] different config: c1 and None" in capsys.readouterr().out
-
-
-def test_main_writes_a_result_that_diff_can_read(project, tmp_path, capsys):
-    out = tmp_path / "out.json"
-
-    assert main(["build", str(project), str(out)]) == 0
-    assert main(["diff", str(out), str(out)]) == 0
-
-    assert len(json.loads(out.read_text(encoding="utf-8"))["chunks"]) == 2
-    # The call has two edges: to the name `helper` and to the function it means.
-    assert "calls: 2, no difference" in capsys.readouterr().out
+    assert f"[WARN] different {fact}: x and None" in capsys.readouterr().out

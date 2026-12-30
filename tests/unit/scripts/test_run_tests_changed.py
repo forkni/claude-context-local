@@ -22,6 +22,9 @@ FILES = {
     "tests/unit/conftest.py": "",
     "tests/unit/test_import.py": "import search.ranker\n",
     "tests/unit/test_from_package.py": "from search import other, ranker\n",
+    "tests/unit/test_lines.py": "from search import (\n    other,\n    ranker,\n)\n",
+    "tests/unit/test_other_lines.py": "from search import (\n    ranker_config,\n)\n",
+    "tests/unit/test_other_package.py": "import research.ranker\n",
     "tests/unit/test_patch.py": 'patch("search.ranker.score")\n',
     "tests/unit/test_tool.py": 'SCRIPT = "scripts/tool.sh"\n',
     "tests/unit/test_namesake.py": "import search.ranker_config\n",
@@ -68,6 +71,7 @@ def _run(repo: Path, base: str = "base") -> subprocess.CompletedProcess[str]:
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env={**_env(), "RUN_TESTS_PYTEST": fake.as_posix(), "RUN_TESTS_BASE": base},
         timeout=60,
         check=False,
@@ -87,7 +91,18 @@ def _selected(result: subprocess.CompletedProcess[str]) -> list[str]:
             [
                 "tests/unit/test_from_package.py",
                 "tests/unit/test_import.py",
+                "tests/unit/test_lines.py",
                 "tests/unit/test_patch.py",
+            ],
+        ),
+        (
+            "search/__init__.py",
+            [
+                "tests/unit/test_from_package.py",
+                "tests/unit/test_import.py",
+                "tests/unit/test_lines.py",
+                "tests/unit/test_namesake.py",
+                "tests/unit/test_other_lines.py",
             ],
         ),
         ("scripts/tool.sh", ["tests/unit/test_tool.py"]),
@@ -98,8 +113,20 @@ def _selected(result: subprocess.CompletedProcess[str]) -> list[str]:
             ["tests/slow_integration/test_slow.py"],
         ),
         ("tests/unit/conftest.py", ["tests/unit"]),
+        ("tests/conftest.py", ["tests/unit"]),
+        ("tests/unit/test_é.py", ["tests/unit/test_é.py"]),
     ],
-    ids=["module", "script", "test", "new-test", "slow-test", "conftest"],
+    ids=[
+        "module",
+        "top-level-package",
+        "script",
+        "test",
+        "new-test",
+        "slow-test",
+        "conftest",
+        "root-conftest-without-slow-tests",
+        "non-ascii-name",
+    ],
 )
 def test_changed_selects_the_tests_that_name_the_file(repo, changed, selected):
     (repo / changed).write_text("# changed\n", encoding="utf-8")

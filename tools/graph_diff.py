@@ -10,6 +10,8 @@ Only the tiers that read the source take part: pyan, LibCST, the Python language
 server and SCIP run in an index pass, not here. The figures are therefore for
 comparison, not the figures of an index.
 
+``build --code`` imports and runs the code of that checkout.
+
 Usage::
 
     # old code: a second checkout, for example a Git worktree of the base branch
@@ -44,9 +46,20 @@ def _tracked_files(project: Path, exclude: list[str]) -> list[str]:
     listed = subprocess.run(
         ["git", "-C", str(project), "ls-files", "-z"], capture_output=True, check=True
     )
-    skip = tuple(folder.strip("/") + "/" for folder in exclude)
+    skip = tuple(folder.replace("\\", "/").strip("/") + "/" for folder in exclude)
     paths = listed.stdout.decode("utf-8").split("\0")
     return [p for p in paths if p and not p.startswith(skip)]
+
+
+def _head(project: Path) -> str | None:
+    """The commit that *project* is at, or None before its first commit."""
+    found = subprocess.run(
+        ["git", "-C", str(project), "rev-parse", "--verify", "-q", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return found.stdout.strip() or None
 
 
 def build(
@@ -97,6 +110,7 @@ def build(
     return {
         "code": str(code),
         "project": str(project),
+        "commit": _head(project),
         "config": hashlib.sha256(settings).hexdigest()[:12] if settings else None,
         "chunks": chunks,
         "edges": edges,
@@ -129,7 +143,7 @@ def _print_rows(sign: str, rows: list[str], samples: int) -> None:
 
 def diff(old: dict[str, Any], new: dict[str, Any], samples: int) -> None:
     """Print which chunks and edges differ between two results of :func:`build`."""
-    for what in ("project", "config"):
+    for what in ("project", "commit", "config"):
         if old[what] != new[what]:
             print(f"[WARN] different {what}: {old[what]} and {new[what]}")
     a, b = old["chunks"], new["chunks"]
@@ -190,7 +204,8 @@ def main(argv: list[str] | None = None) -> int:
         "--config",
         type=Path,
         default=PROJECT_ROOT / "search_config.json",
-        help="settings to chunk with (default: those of this checkout)",
+        help="settings to chunk with (default: search_config.json of this checkout, "
+        "which can differ from the file that the server uses)",
     )
     make.add_argument(
         "--exclude", action="append", default=[], help="folder to leave out, repeatable"

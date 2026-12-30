@@ -198,6 +198,15 @@ def test_confound_guard_fires_when_one_run_was_allowed_more(
     assert f"{condition}: {normal} != {allowed}" in capsys.readouterr().out
 
 
+def test_confound_guard_accepts_a_result_without_the_run_conditions(capsys):
+    """Results from before 2026-12-30 have a ``substrate`` without these two keys."""
+    _check_substrate_confound(
+        _run("old"), _run("new", stale_index_files=0, deterministic_gpu=False)
+    )
+
+    assert "[CONFOUND]" not in capsys.readouterr().out
+
+
 def test_confound_guard_skips_result_files_predating_fingerprint(capsys):
     """Older result JSONs have no ``substrate`` key at all -- nothing to
     compare against, so this must not be misread as a confound."""

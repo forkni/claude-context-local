@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   code. `--allow-stale-index` runs it anyway. `--deterministic-gpu` now warns that its scores do not compare
   with the baseline.
 - **A benchmark result records `--allow-stale-index` and `--deterministic-gpu`** — `--compare` warns when
-  only one of the two runs used them.
+  the two runs differ in one of them.
 - **`run_tests.sh --changed`** runs only the tests that name a file that differs from `origin/development`.
 - **`tools/graph_diff.py`** shows which chunks and links a code change adds or removes in a project, without
   an index. `CODING_STANDARDS.md` has the rules that a review applies.
