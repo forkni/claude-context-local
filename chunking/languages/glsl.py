@@ -5,7 +5,7 @@ from typing import Any
 
 from tree_sitter import Language
 
-from .base import LanguageChunker
+from ._brace_body import BraceBodyChunker
 
 
 # tree-sitter-glsl hard-errors on the anonymous layout-qualifier "execution
@@ -366,7 +366,7 @@ def _add_relationship(
     )
 
 
-class GLSLChunker(LanguageChunker):
+class GLSLChunker(BraceBodyChunker):
     """GLSL-specific chunker using tree-sitter."""
 
     def __init__(self, language: Language | None = None) -> None:
@@ -498,21 +498,6 @@ class GLSLChunker(LanguageChunker):
         complexity += self._count_decision_points(body_node)
         return complexity
 
-    def _find_body_node(self, node: Any) -> Any | None:
-        """Find the compound_statement body of a function_definition.
-
-        Override of LanguageChunker._find_body_node: GLSL function bodies
-        are `compound_statement`, not Python's `block`, and (unlike Python's
-        decorated_definition) a GLSL function_definition is never wrapped —
-        no recursion into an inner definition is needed. Doubles as the
-        body-lookup used by both complexity scoring (above) and large-node
-        splitting (_split_large_node, base.py).
-        """
-        for child in node.children:
-            if child.type == "compound_statement":
-                return child
-        return None
-
     def _count_decision_points(self, node: Any) -> int:
         """Count decision points in a subtree, iteratively (explicit stack).
 
@@ -563,37 +548,6 @@ class GLSLChunker(LanguageChunker):
             "while_statement",
             "return_statement",
         }
-
-    def _extract_signature(self, node: Any, source_bytes: bytes) -> str:
-        """Extract a GLSL function's signature (return type + declarator).
-
-        The base implementation accumulates lines until one ends in `:` —
-        a Python-only convention no GLSL line ever satisfies, so it falls
-        through and returns the entire function body as the "signature".
-        Instead, take everything from the node's start up to (but not
-        including) its compound_statement body — the return type, any
-        qualifiers, and the function_declarator (name + parameter_list) —
-        stopping right before the opening `{`.
-
-        Args:
-            node: function_definition node.
-            source_bytes: Source code bytes.
-
-        Returns:
-            Signature string, e.g. "vec3 shade(Material m, vec3 lightDir)".
-        """
-        body = self._find_body_node(node)
-        if body is None:
-            return self.get_node_text(node, source_bytes)
-        return (
-            source_bytes[node.start_byte : body.start_byte]
-            .decode("utf-8", errors="ignore")
-            .rstrip()
-        )
-
-    def _split_block_marker(self) -> str:
-        """GLSL comment syntax for the split-chunk marker (`//`, not `#`)."""
-        return "    // ... (split block)"
 
     # ------------------------------------------------------------------
     # Metadata extraction

@@ -31,6 +31,7 @@ from graph.schema import (
     NODE_ATTR_IS_TARGET_NAME,
     NODE_ATTR_LANGUAGE,
     NODE_ATTR_NAME,
+    NODE_ATTR_SPLIT_PART,
     NODE_ATTR_TYPE,
     NODE_TYPE_SYMBOL_NAME,
     edge_relation_type,
@@ -63,6 +64,31 @@ AST_CONFIDENCE_BY_TAG: dict[str, float] = {
     "recovered": 0.5,
     "exact": 0.7,
 }
+
+
+def function_node(storage: "CodeGraphStorage", chunk_id: str) -> str:
+    """The node that has the edges of *chunk_id*: for most chunks, itself.
+
+    A split C/C++ function has them all on its first piece. A search can return
+    any piece, so a lookup that starts from a search result goes through here.
+    """
+    nodes = storage.graph.nodes
+    attrs = nodes.get(normalize_path(chunk_id)) or {}
+    if attrs.get(NODE_ATTR_SPLIT_PART) != "rest":
+        return chunk_id
+
+    def start_line(node: str) -> int:
+        return int(node.split(":", 2)[1].partition("-")[0])
+
+    # Overloads share the name: the piece belongs to the last one that starts before it.
+    before = [
+        node
+        for node in storage.get_nodes_by_name(attrs[NODE_ATTR_NAME])
+        if node.partition(":")[0] == normalize_path(chunk_id).partition(":")[0]
+        and nodes[node].get(NODE_ATTR_SPLIT_PART) not in (None, "rest")
+        and start_line(node) <= start_line(chunk_id)
+    ]
+    return max(before, key=start_line, default=chunk_id)
 
 
 def edge_confidence(edge_data: dict, edge_type: "str | None" = None) -> "float | None":
@@ -136,19 +162,22 @@ def is_ambiguous_call_edge(edge_data: dict) -> bool:
     )
 
 
+DefinitionFacts = tuple[str, str, bool | None, str | None]
+
+
 @dataclass
 class NodeChanges:
     """Chunk nodes added and removed since the last ``take_node_changes()``.
 
     ``added`` and ``removed`` map a chunk id to its ``(name, language,
-    has_body)``; ``has_body`` is None when the node does not say. A
+    has_body, split_part)``; the last two are None when the node does not say. A
     chunk id holds the chunk's line range, so a chunk that only moved is in
     both. ``cut_off_calls`` are the call edges that went away with a removed
     callee, as ``(caller id, callee id, edge attributes)``.
     """
 
-    added: dict[str, tuple[str, str, bool | None]] = field(default_factory=dict)
-    removed: dict[str, tuple[str, str, bool | None]] = field(default_factory=dict)
+    added: dict[str, DefinitionFacts] = field(default_factory=dict)
+    removed: dict[str, DefinitionFacts] = field(default_factory=dict)
     cut_off_calls: list[tuple[str, str, dict[str, Any]]] = field(default_factory=list)
 
 
@@ -340,6 +369,7 @@ class CodeGraphStorage:
             name,
             language,
             kwargs.get(NODE_ATTR_HAS_BODY),
+            kwargs.get(NODE_ATTR_SPLIT_PART),
         )
         self._bump_version()
 
@@ -735,7 +765,7 @@ class CodeGraphStorage:
             ``[]`` when ``chunk_id`` is not in the graph.
         """
         # Normalize path separators to forward slashes for consistent lookup
-        normalized_chunk_id = normalize_path(chunk_id)
+        normalized_chunk_id = normalize_path(function_node(self, chunk_id))
 
         if normalized_chunk_id not in self.graph:
             return []
@@ -1263,6 +1293,7 @@ class CodeGraphStorage:
                     attrs.get(NODE_ATTR_NAME, ""),
                     attrs.get(NODE_ATTR_LANGUAGE, ""),
                     attrs.get(NODE_ATTR_HAS_BODY),
+                    attrs.get(NODE_ATTR_SPLIT_PART),
                 )
             # Clean _name_index before removing the node
             node_name = attrs.get("name")

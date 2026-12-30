@@ -1,0 +1,130 @@
+"""A large C/C++ function is stored in pieces that search can see (ADR-0098).
+
+The embedding holds about 6,000 characters of a chunk. A function kept whole
+beyond that hides its middle from search.
+"""
+
+import pytest
+
+from chunking.languages.c import CChunker
+from chunking.languages.cpp import CppChunker, CudaChunker
+from chunking.multi_language_chunker import MultiLanguageChunker
+from search.config import ChunkingConfig
+
+
+_STATEMENTS = "".join(
+    f"    if (value > {i}) {{ value -= {i} * value; }}\n" for i in range(200)
+)
+_PLAIN = f"int big(int value) {{\n{_STATEMENTS}    return value;\n}}\n"
+_ONE_LOOP = (
+    "int big(int value) {\n"
+    f"    for (int round = 0; round < 9; ++round) {{\n{_STATEMENTS}    }}\n"
+    "    return value;\n}\n"
+)
+_ONE_LAMBDA = (
+    "int big(int value) {\n"
+    f"    auto work = [&] {{\n{_STATEMENTS}    }};\n"
+    "    work();\n    return value;\n}\n"
+)
+
+_ONE_SWITCH = (
+    "int big(int value) {\n    switch (value) {\n"
+    + "".join(
+        f"    case {i}:\n        value -= {i} * value;\n        break;\n"
+        for i in range(200)
+    )
+    + "    }\n    return value;\n}\n"
+)
+_ONE_ELSE_IF_CHAIN = (
+    "int big(int value) {\n    "
+    + " else ".join(
+        f"if (value == {i}) {{\n        value -= {i} * value;\n    }}"
+        for i in range(200)
+    )
+    + "\n    return value;\n}\n"
+)
+
+
+def _pieces(source, chunker=CppChunker):
+    chunks = chunker().chunk_code(source, ChunkingConfig())
+    return [c for c in chunks if c.node_type == "split_block"]
+
+
+@pytest.mark.parametrize(
+    ("chunker", "source"),
+    [
+        (CppChunker, _PLAIN),
+        (CChunker, _PLAIN),
+        (CudaChunker, _PLAIN),
+        (CppChunker, _ONE_LOOP),
+        (CppChunker, _ONE_LAMBDA),
+        (CppChunker, _ONE_SWITCH),
+        (CppChunker, _ONE_ELSE_IF_CHAIN),
+    ],
+    ids=[
+        "cpp",
+        "c",
+        "cuda",
+        "one-loop",
+        "one-lambda",
+        "one-switch",
+        "one-else-if-chain",
+    ],
+)
+def test_pieces_are_small_and_hold_every_statement(chunker, source):
+    pieces = _pieces(source, chunker)
+
+    assert max(len(p.content) for p in pieces) < 6000
+    text = "\n".join(p.content for p in pieces)
+    assert [i for i in range(200) if text.count(f"value -= {i} * value;") != 1] == []
+
+
+def test_a_piece_starts_with_the_signature_only():
+    pieces = _pieces(f"Shape::Shape(int value) : side(value) {{\n{_STATEMENTS}}}\n")
+
+    assert {p.content.split("\n")[0] for p in pieces} == {
+        "Shape::Shape(int value) : side(value)"
+    }
+
+
+def test_a_loop_header_is_not_cut():
+    starts = [p.content.split("\n")[2].strip() for p in _pieces(_ONE_LOOP)]
+
+    assert starts[0] == "{"
+    assert {s.split(" ")[0] for s in starts[1:]} == {"if"}
+
+
+def test_directives_between_two_pieces_are_kept():
+    source = "int big(int value) {\n" + "".join(
+        f"#ifdef USE_{i}\n    value -= {i} * value;\n#endif\n" for i in range(200)
+    )
+    pieces = _pieces(source + "    return value;\n}\n")
+
+    text = "\n".join(p.content for p in pieces)
+    assert len(pieces) > 1
+    assert text.count("#endif") == 200
+    assert [i for i in range(200) if text.count(f"#ifdef USE_{i}\n") != 1] == []
+
+
+def test_a_short_function_stays_whole():
+    assert _pieces("int small(int value) {\n    return value;\n}\n") == []
+
+
+@pytest.mark.parametrize(
+    ("source", "kind"),
+    [
+        (_PLAIN, "function"),
+        (f"namespace n {{\n{_PLAIN}}}\n", "function"),
+        (f"struct S {{\n{_PLAIN}}};\n", "method"),
+    ],
+    ids=["free-function", "in-a-namespace", "in-a-class"],
+)
+def test_the_first_piece_says_what_was_split(tmp_path, source, kind):
+    (tmp_path / "big.h").write_text(source)
+    chunks = MultiLanguageChunker(root_path=str(tmp_path)).chunk_file(
+        str(tmp_path / "big.h")
+    )
+    parts = [c.split_part for c in chunks if c.chunk_type == "split_block"]
+
+    assert parts == [kind] + ["rest"] * (len(parts) - 1)
+    assert len(parts) > 1

@@ -14,6 +14,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from graph.graph_storage import function_node
 from search.graph_view import GraphView
 from search.types import ResultSource
 
@@ -195,9 +196,6 @@ class SubgraphExtractor:
 
                 nodes.append(node)
 
-            # Expand chunk_id_set to include ego neighbors for edge discovery
-            chunk_id_set.update(ego_neighbor_ids)
-
         # Extract edges between all nodes (search results + ego neighbors)
         # Cap boundary edges to avoid token explosion (max 3 per source node)
         max_boundary_per_node = 3
@@ -206,13 +204,24 @@ class SubgraphExtractor:
         # Convert ego_neighbor_ids to set for fast lookup
         ego_neighbor_id_set = set(ego_neighbor_ids) if ego_neighbor_ids else set()
 
-        for chunk_id in chunk_id_set:
-            if not self._gv.contains(chunk_id):
+        # The first piece of a split function has its edges. They are shown on
+        # the piece that is a result, not on an ego neighbor: results come first.
+        pieces_of: dict[str, list[str]] = {}
+        for chunk_id in dict.fromkeys([*chunk_ids, *(ego_neighbor_ids or [])]):
+            owner = function_node(self.graph_storage, chunk_id)
+            pieces_of.setdefault(owner, []).append(chunk_id)
+        shown_as = {
+            owner: owner if owner in chunk_id_set else pieces[0]
+            for owner, pieces in pieces_of.items()
+        }
+
+        for owner, chunk_id in shown_as.items():
+            if not self._gv.contains(owner):
                 continue
 
             # Outgoing edges
-            for er in self._gv.out_edges(chunk_id):
-                is_boundary = er.target not in chunk_id_set
+            for er in self._gv.out_edges(owner):
+                is_boundary = er.target not in shown_as
 
                 # Skip boundary edges from ego-graph neighbors (2+ hops from query = noise)
                 if is_boundary and chunk_id in ego_neighbor_id_set:
@@ -228,16 +237,16 @@ class SubgraphExtractor:
                     edges.append(
                         SubgraphEdge(
                             source=chunk_id,
-                            target=er.target,
+                            target=shown_as.get(er.target, er.target),
                             rel_type=er.rel_type,
                             line=er.line,
                             is_boundary=is_boundary,
                         )
                     )
 
-            # Incoming edges (to avoid duplicates, only add if source is NOT in chunk_id_set)
-            for er in self._gv.in_edges(chunk_id):
-                if er.source in chunk_id_set:
+            # Incoming edges (to avoid duplicates, only add if source is NOT in the set)
+            for er in self._gv.in_edges(owner):
+                if er.source in shown_as:
                     # Already captured in outgoing edges above
                     continue
 
@@ -253,10 +262,11 @@ class SubgraphExtractor:
                     )
 
         # Build topological ordering (includes both search results and ego neighbors)
-        all_ids = list(
-            chunk_id_set
-        )  # includes search results + ego neighbors if present
-        topology_order = self._build_topology_order(all_ids)
+        topology_order = [
+            chunk_id
+            for owner in self._build_topology_order(list(pieces_of))
+            for chunk_id in pieces_of[owner]
+        ]
 
         return SubgraphResult(
             nodes=nodes,

@@ -23,7 +23,8 @@ from chunking.language_registry import (
     extension_key,
 )
 from graph.graph_queries import GraphQueryEngine, RelationshipEntry, TraversalBudget
-from graph.schema import is_phantom_node
+from graph.graph_storage import function_node
+from graph.schema import NODE_ATTR_SPLIT_PART, is_phantom_node
 from search.chunk_id import ChunkId, dedup_key, derive_symbol_hint
 from search.exceptions import AmbiguousSymbolError, SearchError, SymbolNotFoundError
 from search.filters import (
@@ -151,7 +152,20 @@ def _is_symbol_chunk(chunk_id: str, exclude_dirs: list[str] | None) -> bool:
     )
 
 
-def _one_per_symbol(chunk_ids: list[str]) -> list[str]:
+def _split_key(chunk_id: str, graph_storage: Any) -> Hashable:
+    """One key for all pieces of a split function.
+
+    C/C++ overloads share the file and name, and the graph knows the first piece
+    of each. The pieces of other languages are told apart by file and name only.
+    """
+    if graph_storage is not None:
+        attrs = GraphView(graph_storage).node_attrs(normalize_path(chunk_id))
+        if attrs.get(NODE_ATTR_SPLIT_PART) is not None:
+            return function_node(graph_storage, normalize_path(chunk_id))
+    return dedup_key(chunk_id)
+
+
+def _one_per_symbol(chunk_ids: list[str], graph_storage: Any = None) -> list[str]:
     """One chunk_id for each symbol among *chunk_ids*, in their order.
 
     In one file, two functions with one qualified name are two symbols
@@ -176,7 +190,7 @@ def _one_per_symbol(chunk_ids: list[str]) -> list[str]:
         if kind not in _CALLABLE_KINDS:
             key = dedup_key(c)
         elif kind == "split_block":
-            key = ("split", name)
+            key = ("split", _split_key(c, graph_storage))
         elif kind == "decorated_definition":
             if name in implemented:
                 continue
@@ -268,10 +282,10 @@ def only_definition(
 
     chunk_ids = [c for c in chunk_ids if _defines(c)] or chunk_ids
     chunk_ids = [c for c in chunk_ids if not _constructs(c)] or chunk_ids
-    symbols = _one_per_symbol(chunk_ids)
+    symbols = _one_per_symbol(chunk_ids, graph_storage)
     if len(symbols) > 1 and load is not None:
         chunk_ids = _drop_extra_chunks(chunk_ids, load)
-        symbols = _one_per_symbol(chunk_ids)
+        symbols = _one_per_symbol(chunk_ids, graph_storage)
     if len(symbols) > 1:
         raise SharedNameError(symbols)
     # An @overload stub has no body, so the implementation goes first. When every
@@ -1386,11 +1400,11 @@ class RelationshipAnalyzer:
             found_id = definitions[0]
             found = self.searcher.get_by_chunk_id(found_id)
 
-        def _part_key(c: str) -> str:
+        def _part_key(c: str) -> Hashable:
             # The parts of a split function are listed once.
-            return dedup_key(c) if ":split_block:" in c else c
+            return _split_key(c, graph_storage) if ":split_block:" in c else c
 
-        others: dict[str, str] = {}
+        others: dict[Hashable, str] = {}
         for c in pool:
             others.setdefault(_part_key(c), c)
         others.pop(_part_key(found_id), None)

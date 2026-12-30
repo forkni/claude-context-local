@@ -67,13 +67,14 @@ def _bare_chunk(chunk_type: str, start_line: int, end_line: int) -> CodeChunk:
 
     Mirrors TestSplitBlockRelationshipExtraction's helper in
     test_large_node_splitting.py -- the bridges only read chunk_type/start_line/
-    end_line and write chunk.calls / chunk.relationships, so the full constructor
+    end_line/split_part and write chunk.calls / chunk.relationships, so the full constructor
     (which needs relative_path, folder_structure, etc.) is unnecessary overhead here.
     """
     chunk = CodeChunk.__new__(CodeChunk)
     chunk.chunk_type = chunk_type
     chunk.start_line = start_line
     chunk.end_line = end_line
+    chunk.split_part = None
     return chunk
 
 

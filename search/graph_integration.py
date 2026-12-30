@@ -32,6 +32,7 @@ from graph.schema import (
     NODE_ATTR_HAS_BODY,
     NODE_ATTR_LANGUAGE,
     NODE_ATTR_NAME,
+    NODE_ATTR_SPLIT_PART,
     NODE_ATTR_TYPE,
     is_phantom_node,
 )
@@ -42,7 +43,7 @@ from utils.path_utils import normalize_path
 
 
 if TYPE_CHECKING:
-    from graph.graph_storage import NodeChanges
+    from graph.graph_storage import DefinitionFacts, NodeChanges
     from search.metadata import MetadataStore
 
 
@@ -820,7 +821,9 @@ class _FileIncludes:
 
 
 def _definitions_of(
-    candidates: list[str], beside: set[str], bodies: "Mapping[str, bool]"
+    candidates: list[str],
+    beside: set[str],
+    definitions: "Mapping[str, _BuildSpec]",
 ) -> list[str]:
     """The C/C++ candidates of one symbol that can be the definition of a call.
 
@@ -833,22 +836,30 @@ def _definitions_of(
     Args:
         candidates: The candidates of the symbol.
         beside: The candidates beside the call; can hold other symbols.
-        bodies: Whether a candidate has a body. One that is not in it is
-            unknown (an index from before ``has_body``): then the candidate in
-            a source file is taken as the body.
+        definitions: Every chunk by its id, for ``has_body``. When that is
+            unknown (an index from before it), the candidate in a source file
+            is taken as the body.
     """
-    in_source = [c for c in candidates if _is_c_family_source_file(c)]
-    known = [c for c in candidates if bodies.get(c, c in in_source)]
+    in_source = {c for c in candidates if _is_c_family_source_file(c)}
+
+    def has_body(chunk_id: str) -> bool:
+        spec = definitions.get(chunk_id)
+        if spec is None or spec.has_body is None:
+            return chunk_id in in_source
+        return spec.has_body
+
+    with_body = [c for c in candidates if has_body(c)]
     near = [c for c in candidates if c in beside]
-    defined = [c for c in near if c in known]
-    in_header = bool(near) and not any(c in in_source for c in near)
+    near_with_body = [c for c in with_body if c in beside]
+    in_header = bool(near) and in_source.isdisjoint(near)
     # Beside a body, a declaration in a source file is a forward declaration. In
     # a header it can be an overload that has its body in a source file.
-    if defined and (len(defined) == len(near) or not in_header):
-        return defined
+    if near_with_body and (len(near_with_body) == len(near) or not in_header):
+        return near_with_body
     if in_header:
-        known = defined + [c for c in known if c in in_source] or known
-    return known or in_source
+        source_bodies = [c for c in with_body if c in in_source]
+        with_body = (near_with_body + source_bodies) or with_body
+    return with_body or [c for c in candidates if c in in_source]
 
 
 def _index_includes(definitions: "Iterable[_BuildSpec]") -> dict[str, _FileIncludes]:
@@ -883,6 +894,7 @@ class _BuildSpec(NamedTuple):
         list  # list[dict]: callee_name, line_number, is_method_call, callee_qualified
     )
     has_body: bool | None = None  # C/C++ functions of a definition; None: unknown
+    split_part: str | None = None  # C/C++ pieces of a definition; see ChunkMetadata
 
 
 # `resolver_source` values of the call edges that _two_pass_build itself writes.
@@ -951,13 +963,16 @@ def _index_names(
     ``td_network`` operator chunks) are left out, so a Python call to ``view``
     never binds to a TD operator that happens to be named ``view`` (ADR-0062).
     ``include`` chunks are left out too: ``string(x)`` does not call the line
-    ``#include <string>``.
+    ``#include <string>``. Of a split C/C++ function only the first piece is a
+    call target.
     """
     name_maps: dict[str, defaultdict[str, list[str]]] = defaultdict(
         lambda: defaultdict(list)
     )
     for spec in definitions:
         if spec.language in PSEUDO_LANGUAGES or spec.chunk_type == "include":
+            continue
+        if spec.split_part == "rest":
             continue
         group_map = name_maps[_language_group(spec.language)]
         for key in _lookup_names(spec.name, spec.parent_name, spec.language):
@@ -995,7 +1010,7 @@ def _match_definitions(
     """
 
     def by_definition(
-        nodes: dict[str, tuple[str, str, bool | None]],
+        nodes: "dict[str, DefinitionFacts]",
     ) -> dict[tuple, list[str]]:
         found: dict[tuple, list[str]] = defaultdict(list)
         for chunk_id in sorted(nodes, key=_chunk_start_line):
@@ -1011,7 +1026,7 @@ def _match_definitions(
         if len(old_ids) == len(new_ids):
             moved.update(zip(old_ids, new_ids, strict=True))
             continue
-        _, _, name, language, _ = definition
+        _, _, name, language, *_ = definition
         parent_name = _parent_from_chunk_id((old_ids or new_ids)[0], name)
         changed.update(
             (_language_group(language), key)
@@ -1326,6 +1341,7 @@ class GraphIntegration:
             language=meta.get("language", "python"),
             parent_name=meta.get("parent_name"),
             calls=calls,
+            split_part=meta.get("split_part"),
         )
 
     def _two_pass_build(
@@ -1364,7 +1380,9 @@ class GraphIntegration:
         scip_on = call_graph_config.rust_scip is True
         name_maps = _index_names(definitions)
         includes_by_file = _index_includes(definitions)
-        bodies = {d.chunk_id: d.has_body for d in definitions if d.has_body is not None}
+        by_id = {
+            d.chunk_id: d for d in definitions if d.language in _C_FAMILY_LANGUAGES
+        }
         rust_chunks = _rust_locations(definitions) if use_paths_on or scip_on else None
 
         # === PASS 2: add call edges ===
@@ -1529,7 +1547,7 @@ class GraphIntegration:
                         caller=spec,
                         is_method_call=is_method_call,
                         includes=caller_includes,
-                        bodies=bodies,
+                        definitions=by_id,
                     )
                     if resolved:
                         self.storage.add_call_edge(
@@ -1558,7 +1576,7 @@ class GraphIntegration:
                             caller=spec,
                             is_method_call=is_method_call,
                             includes=caller_includes,
-                            bodies=bodies,
+                            definitions=by_id,
                         )
                         if ambiguous:
                             # Edges land between spec.chunk_id and real candidate
@@ -1718,7 +1736,11 @@ class GraphIntegration:
             self._chunk_stats["added"] += 1
 
             # Add node for this chunk
-            has_body = metadata.get("has_body")
+            facts = {
+                key: metadata[key]
+                for key in (NODE_ATTR_HAS_BODY, NODE_ATTR_SPLIT_PART)
+                if metadata.get(key) is not None
+            }
             self.storage.add_node(
                 chunk_id=chunk_id,
                 name=metadata.get("name") or "unknown",
@@ -1726,7 +1748,7 @@ class GraphIntegration:
                 chunk_type=chunk_type,
                 file_path=metadata.get("file_path", ""),
                 language=metadata.get("language", "python"),
-                **({} if has_body is None else {NODE_ATTR_HAS_BODY: has_body}),
+                **facts,
             )
 
             self._add_bare_name_call_edges(chunk_id, metadata)
@@ -1757,9 +1779,14 @@ class GraphIntegration:
                             f"Failed to add relationship edge from {chunk_id}: {e}"
                         )
 
-            # class -> method containment (see _containment_edge)
+            # class -> method containment (see _containment_edge); a split
+            # function is one member, its first piece
             parent_chunk_id = metadata.get("parent_chunk_id")
-            if parent_chunk_id and parent_chunk_id != chunk_id:
+            if (
+                parent_chunk_id
+                and parent_chunk_id != chunk_id
+                and metadata.get("split_part") != "rest"
+            ):
                 self.storage.add_relationship_edge(
                     _containment_edge(parent_chunk_id, chunk_id)
                 )
@@ -1887,6 +1914,7 @@ class GraphIntegration:
                 parent_name=_parent_from_chunk_id(node_id, attrs[NODE_ATTR_NAME]),
                 calls=[],
                 has_body=attrs.get(NODE_ATTR_HAS_BODY),
+                split_part=attrs.get(NODE_ATTR_SPLIT_PART),
             )
             for node_id, attrs in GraphView(self.storage).nodes_with_attrs()
             if attrs.get(NODE_ATTR_NAME) and not is_phantom_node(attrs)
@@ -1989,7 +2017,7 @@ class GraphIntegration:
         caller: "_BuildSpec | None" = None,
         is_method_call: bool = False,
         includes: "_FileIncludes | None" = None,
-        bodies: "Mapping[str, bool] | None" = None,
+        definitions: "Mapping[str, _BuildSpec] | None" = None,
     ) -> str | None:
         """Resolve a call target name to its chunk_id.
 
@@ -2024,8 +2052,7 @@ class GraphIntegration:
             is_method_call: True for ``obj.m()`` / ``ptr->m()``. C-family only.
             includes: The ``#include`` lines of the caller's file
                 (:func:`_index_includes`). C-family only.
-            bodies: Whether a function chunk has a body, by chunk id; a chunk
-                that is not in it is unknown. C-family only.
+            definitions: Every chunk by its id. C-family only.
 
         Returns:
             chunk_id if exactly one match, None otherwise
@@ -2089,7 +2116,7 @@ class GraphIntegration:
                 caller,
                 is_method_call,
                 includes,
-                bodies or {},
+                definitions or {},
             )
             if target is not None:
                 return target
@@ -2149,7 +2176,7 @@ class GraphIntegration:
         caller: "_BuildSpec | None",
         is_method_call: bool,
         includes: "_FileIncludes | None",
-        bodies: "Mapping[str, bool]",
+        definitions: "Mapping[str, _BuildSpec]",
     ) -> tuple[str | None, list[str]]:
         """Choose the target of one C/C++ call among the candidates of its name.
 
@@ -2170,8 +2197,8 @@ class GraphIntegration:
         Each rule reads the caller's own chunk and file, and the file, kind and
         symbol of the candidates. It must not read more (a candidate's lines,
         the files that another file includes): an incremental pass resolves a
-        caller again only when one of these, or ``has_body``, changes
-        (:func:`_match_definitions`).
+        caller again only when one of these, ``has_body`` or ``split_part``
+        changes (:func:`_match_definitions`).
 
         The link is exact when rule 2 found the symbol near the call, or when
         the name has one symbol in the whole project. A choice that rests on
@@ -2183,18 +2210,24 @@ class GraphIntegration:
             with the candidates the call can mean, nearest first.
         """
         symbol = {c: _innermost_name(c) for c in candidates}
+
+        def kind(chunk_id: str) -> str:
+            # The id of a split function's piece says only `split_block`.
+            spec = definitions.get(chunk_id)
+            return (spec and spec.split_part) or chunk_id.split(":", 3)[2]
+
         pool = candidates
         bare = not is_method_call and "::" not in callee_name
         if (
             bare
             and caller is not None
-            and caller.chunk_type == "function"
+            and (caller.split_part or caller.chunk_type) == "function"
             and "::" not in caller.name
         ):
             members = {
                 symbol[c]
                 for c in pool
-                if c.split(":", 3)[2] == "method" and symbol[c][:-1] != symbol[c][-1:]
+                if kind(c) == "method" and symbol[c][:-1] != symbol[c][-1:]
             }
             pool = [c for c in pool if symbol[c] not in members]
 
@@ -2233,14 +2266,14 @@ class GraphIntegration:
                     # A namespace of that name is the caller's own. A class of
                     # that name in a file the caller does not see can be another
                     # class (`Node`, `State`): that stays a guess.
-                    near = near or not any(":method:" in c for c in inside)
+                    near = near or not any(kind(c) == "method" for c in inside)
                     break
 
         target = None
         if len({symbol[c] for c in first}) == 1:
             chosen = symbol[first[0]]
             defined = _definitions_of(
-                [c for c in pool if symbol[c] == chosen], set(beside), bodies
+                [c for c in pool if symbol[c] == chosen], set(beside), definitions
             )
             if len(defined) == 1:
                 target = defined[0]
@@ -2266,7 +2299,7 @@ class GraphIntegration:
         caller: "_BuildSpec | None" = None,
         is_method_call: bool = False,
         includes: "_FileIncludes | None" = None,
-        bodies: "Mapping[str, bool] | None" = None,
+        definitions: "Mapping[str, _BuildSpec] | None" = None,
     ) -> list[str]:
         """Return candidate chunk_ids for a callee name that has multiple matches.
 
@@ -2309,7 +2342,7 @@ class GraphIntegration:
                 only). With these three, a C/C++ call gets only the
                 candidates it can mean, nearest first, so that the cap cuts
                 the far ones (:meth:`_c_family_choice`).
-            bodies: Whether a function chunk has a body, by chunk id (C-family only).
+            definitions: Every chunk by its id (C-family only).
 
         Returns:
             List of candidate chunk_ids (possibly empty), truncated to
@@ -2325,7 +2358,7 @@ class GraphIntegration:
                 caller,
                 is_method_call,
                 includes,
-                bodies or {},
+                definitions or {},
             )
         if (
             (language in _C_FAMILY_LANGUAGES or language in _RUST_LANGUAGES)

@@ -678,6 +678,16 @@ class LanguageChunker(ABC):  # noqa: B024 — abstract by documentation; _extra_
                 return self._find_body_node(child)
         return None
 
+    def _split_units(
+        self, body: Any, source_bytes: bytes, policy: SizePolicy
+    ) -> list[Any]:
+        """The nodes of a large function's body to pack into pieces, in order."""
+        return body.children
+
+    def _may_cut_before(self, node: Any, split_types: set[str]) -> bool:
+        """Whether a piece of a large function may start with this node."""
+        return node.type in split_types
+
     def _split_block_marker(self) -> str:
         """Comment-syntax marker inserted between a split chunk's signature and body.
 
@@ -779,10 +789,10 @@ class LanguageChunker(ABC):  # noqa: B024 — abstract by documentation; _extra_
             return []  # No body found, use default
 
         groups = pack_by_size(
-            body_node.children,
+            self._split_units(body_node, source_bytes, policy),
             source_bytes,
             policy,
-            lambda _prev, child: child.type in split_types,
+            lambda _prev, child: self._may_cut_before(child, split_types),
         )
 
         chunks = [

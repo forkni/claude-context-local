@@ -94,6 +94,11 @@ class ChunkMetadata(TypedDict):
     (``int run(int);``).  Absent for other chunks and in an index built
     before the key existed."""
 
+    split_part: NotRequired[str]
+    """Pieces of a split C/C++ function only: ``"function"`` or ``"method"`` on
+    the first piece, which stands for the function in the call graph;
+    ``"rest"`` on the others."""
+
     merged_from: NotRequired[list[str]]
     """Qualified member symbol names (``Class.method`` / ``function``) absorbed
     into a merged chunk.  Present only when ``chunk_type == "merged"``; consumed
