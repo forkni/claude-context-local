@@ -568,6 +568,21 @@ CPP_BINDING_CASES: dict[str, tuple[dict[str, str], list[tuple[str, str]]]] = {
         },
         [("body.h:1-1:function:grow", "exact")],
     ),
+    # The cap keeps three candidates: the own overloads are among them.
+    "own-overloads-before-those-of-another-source-file": (
+        {
+            "a.cpp": "static int grow(int s) { return s; }\n"
+            "static int grow(float s) { return 1; }\n"
+            "static int grow(char s) { return 2; }\n",
+            "app.cpp": "static int grow(int s) { return s; }\n"
+            "static int grow(float s) { return 1; }\n" + _USE_GROW,
+        },
+        [
+            ("a.cpp:1-1:function:grow", "ambiguous"),
+            ("app.cpp:1-1:function:grow", "ambiguous"),
+            ("app.cpp:2-2:function:grow", "ambiguous"),
+        ],
+    ),
     # The body, and a stub of the same name in a test: nothing tells them apart.
     "declared-here-two-bodies-elsewhere": (
         {
