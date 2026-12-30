@@ -57,14 +57,16 @@ def collect_symbol_summary(
     docstring_lines: list[str] = []
 
     for chunk in chunks:
-        if chunk.chunk_type == "class":
+        # The first piece of a split C/C++ or Rust function stands for it.
+        kind = chunk.split_part or chunk.chunk_type
+        if kind == "class":
             classes.append(chunk.name or "?")
             if chunk.docstring:
                 first_line = chunk.docstring.strip().split("\n")[0][:120]
                 docstring_lines.append(f"# - {chunk.name}: {first_line}")
-        elif chunk.chunk_type == "function":
+        elif kind == "function":
             functions.append(chunk.name or "?")
-        elif chunk.chunk_type in ("method", "decorated_definition"):
+        elif kind in ("method", "decorated_definition"):
             qualified = (
                 f"{chunk.parent_name}.{chunk.name}" if chunk.parent_name else chunk.name
             )

@@ -106,14 +106,7 @@ EDGE_EMISSION_SPECS: dict[str, EdgeEmissionSpec] = {
     ),
     "rust": EdgeEmissionSpec(
         call_confidence=0.6,
-        # No "split_block": Rust has no split-node support at all (no
-        # `_get_block_boundary_types` override, and the split gate at
-        # `chunking/languages/base.py`'s hardcoded `("function_definition",
-        # "decorated_definition")` literal tuple can never match
-        # `function_item`) -- declaring it here would be provably dead, the
-        # same reason `_in_split_block_window` is a no-op safety net rather
-        # than load-bearing for this language.
-        call_chunk_types=frozenset({"function", "method"}),
+        call_chunk_types=frozenset({"function", "method", "split_block"}),
         imports_from_relationships=True,
     ),
 }
@@ -134,7 +127,7 @@ def _in_split_block_window(chunk: CodeChunk, line: int) -> bool:
     previously duplicated inline in each before being hoisted into one predicate,
     then moved here from `chunking/multi_language_chunker.py`.
 
-    A C/C++ function gives them all to its first piece, as Python does: callers
+    A C/C++ or Rust function gives them all to its first piece, as Python does: callers
     link to that piece, so a path through the function must go on from there.
     """
     if chunk.split_part is not None:

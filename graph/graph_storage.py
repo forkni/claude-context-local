@@ -69,7 +69,7 @@ AST_CONFIDENCE_BY_TAG: dict[str, float] = {
 def function_node(storage: "CodeGraphStorage", chunk_id: str) -> str:
     """The node that has the edges of *chunk_id*: for most chunks, itself.
 
-    A split C/C++ or Python function has its calls on its first piece. A search
+    A split C/C++, Rust or Python function has its calls on its first piece. A search
     can return any piece, so a lookup that starts from a search result goes
     through here. A GLSL piece has its own calls.
     """

@@ -103,7 +103,7 @@ for avoiding re-litigating settled questions.
 | [0095](0095-rust-leading-attributes-and-doc-comments.md) | Rust chunks start at the item's attributes and doc comments | accepted | 2026-12-23 |
 | [0096](0096-resolve-call-edges-against-the-whole-graph.md) | Resolve call edges against every chunk in the graph, on every index pass | accepted | 2026-12-24 |
 | [0097](0097-follow-git-ignore-rules.md) | Keep files that Git ignores out of the index | accepted | 2026-12-29 |
-| [0098](0098-split-large-c-family-functions.md) | Split large C and C++ functions | accepted | 2026-12-29 |
+| [0098](0098-split-large-c-family-functions.md) | Split large C, C++ and Rust functions | accepted | 2026-12-29 |
 
 ## Adding a new ADR
 

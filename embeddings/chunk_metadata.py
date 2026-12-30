@@ -95,7 +95,7 @@ class ChunkMetadata(TypedDict):
     before the key existed."""
 
     split_part: NotRequired[str]
-    """Pieces of a split C/C++ function only: ``"function"`` or ``"method"`` on
+    """Pieces of a split C/C++ or Rust function only: ``"function"`` or ``"method"`` on
     the first piece, which stands for the function in the call graph;
     ``"rest"`` on the others."""
 

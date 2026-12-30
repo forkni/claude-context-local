@@ -120,6 +120,30 @@ def test_directives_between_two_pieces_are_kept():
     assert [i for i in range(200) if text.count(f"#ifdef USE_{i}\n") != 1] == []
 
 
+def test_pieces_do_not_share_their_lines():
+    """The lines are in the chunk id. Generated code can have a very long line."""
+    long_line = "".join(f" if (value > {i}) {{ value -= {i}; }}" for i in range(900))
+    pieces = _pieces(
+        f"int big(int value) {{\n{_STATEMENTS}{long_line}\n{_STATEMENTS}}}\n"
+    )
+
+    lines = [(p.start_line, p.end_line) for p in pieces]
+    assert len(lines) > 2
+    assert len(set(lines)) == len(lines)
+
+
+def test_two_large_branches_on_one_line_keep_the_function_whole():
+    """Each branch would be a piece of that one line, and both would have its id."""
+    before = "".join(_STATEMENTS.splitlines(keepends=True)[:100])
+    large = "".join(f" value -= {i};" for i in range(900))
+    source = (
+        f"int big(int value) {{\n{before}    if (value) {{\n"
+        f"{large} }} else {{{large} }}\n    return value;\n}}\n"
+    )
+
+    assert _pieces(source) == []
+
+
 def test_a_short_function_stays_whole():
     assert _pieces("int small(int value) {\n    return value;\n}\n") == []
 

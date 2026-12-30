@@ -4,7 +4,10 @@ from typing import Any
 
 from tree_sitter import Language
 
-from .base import LanguageChunker
+from chunking.sizing import SizePolicy
+
+from ._brace_body import SplitFunctionChunker
+from .base import TreeSitterChunk
 
 
 #: `std::`/`core::`/`alloc::`-qualified calls are dropped at Wall 1 -- the
@@ -64,7 +67,7 @@ def _add_relationship(
     )
 
 
-class RustChunker(LanguageChunker):
+class RustChunker(SplitFunctionChunker):
     """Rust-specific chunker using tree-sitter."""
 
     # Rust grammars use type_identifier for struct/enum/trait names
@@ -88,8 +91,67 @@ class RustChunker(LanguageChunker):
         {"attribute_item", "line_comment", "block_comment"}
     )
 
+    _BLOCK_SPLIT_NODE_TYPES = frozenset({"function_item"})
+    _BODY_NODE_TYPE = "block"
+    _BLOCK_NODE_TYPES = frozenset({"block", "match_block"})
+    _BRANCH_NODE_TYPES = frozenset({"else", "else_clause"})
+
     def __init__(self, language: Language | None = None) -> None:
         super().__init__("rust", language)
+
+    def _get_block_boundary_types(self) -> set[str]:
+        """Turns splitting on; `_may_cut_before` also takes every statement."""
+        return set(self._BRANCH_NODE_TYPES)
+
+    def _may_cut_before(self, node: Any, split_types: set[str]) -> bool:
+        """Before an `else`, or a match arm or statement that starts its line.
+
+        Any expression can be a statement, so the parent decides. An attribute
+        or a comment stays with what is under it, but a comment at the end of a
+        line belongs to that line.
+        """
+        if node.type in self._BRANCH_NODE_TYPES:
+            return super()._may_cut_before(node, split_types)
+        above = node.prev_sibling
+        if (
+            above is None
+            or not node.is_named
+            or node.parent.type not in self._BLOCK_NODE_TYPES
+            or self._last_row(above) >= node.start_point[0]
+        ):
+            return False
+        while self._ends_a_line(above):
+            above = above.prev_sibling
+        return above.type not in self._LEADING_TYPES
+
+    def _ends_a_line(self, node: Any) -> bool:
+        """Whether *node* is a comment after something else on its line."""
+        above = node.prev_sibling
+        return (
+            node.type in ("line_comment", "block_comment")
+            and above is not None
+            and self._last_row(above) == node.start_point[0]
+        )
+
+    def _split_large_node(
+        self,
+        node: Any,
+        source_bytes: bytes,
+        parent_info: dict[str, Any] | None,
+        policy: SizePolicy,
+    ) -> list[TreeSitterChunk]:
+        """Give the first piece what stands above the function (ADR-0095).
+
+        Its lines start there too: SCIP names a definition by the line of its
+        name, which is above the body.
+        """
+        pieces = super()._split_large_node(node, source_bytes, parent_info, policy)
+        if pieces:
+            start = next(iter(self._leading_item_nodes(node)), node)
+            above = source_bytes[start.start_byte : node.start_byte].decode("utf-8")
+            pieces[0].content = above + pieces[0].content
+            pieces[0].start_line = self.get_line_numbers(start)[0]
+        return pieces
 
     def get_line_numbers(self, node: Any) -> tuple[int, int]:
         """Lines of a node, without the newline a `///` or `//!` node owns."""
