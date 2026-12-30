@@ -19,7 +19,8 @@ function text was in no embedding. The longest function has 4,320 lines.
    `BraceBodyChunker` holds the body, signature and marker hooks that GLSL already had.
 2. A statement that is itself too large (a main loop, a `try`, a lambda) is cut inside its block. A cut
    is made only before a statement of a block or a branch (`case`, `else`, `catch`), never inside a
-   `for (...)` header.
+   `for (...)` header. A statement must start its line, because the lines are in the chunk id: two
+   pieces of one line would have the same one, and a full reindex fails on that.
 3. The first piece stands for the function in the call graph. It has all calls and relationships, as in
    Python, and it is the only call target. `split_part` on the chunk, its metadata and its graph node is
    `function` or `method` on the first piece and `rest` on the others. Without it, the pieces of one
@@ -48,7 +49,7 @@ function text was in no embedding. The longest function has 4,320 lines.
 
 ## Consequences
 
-- Unseen function text in voro-engine: 22.9% -> 1.2%. 552 functions give 5,885 pieces, 13% more chunks.
+- Unseen function text in voro-engine: 22.9% -> 1.2%. 552 functions give 5,870 pieces, 13% more chunks.
   The server sizes the pieces by the functions of the project (`sizing_mode: adaptive`), so they are
   smaller than the fixed 3,000 characters: about 1,150. The first version of this record had the
   figures for the fixed size (1.5%, 2,127 pieces, 6%).
@@ -60,7 +61,7 @@ function text was in no embedding. The longest function has 4,320 lines.
 - A search with `chunk_type="function"` or `"method"` does not return a split function, as in Python.
 - C and C++ projects need a full reindex.
 - The effect on ranking is not measured for C++: there is no golden set for a C++ project.
-- Rust, measured in hyprzero: unseen function text 4.7% -> 0.07%. 1,952 functions give 9,805 pieces, 9%
+- Rust, measured in hyprzero: unseen function text 4.7% -> 0.06%. 1,952 functions give 9,833 pieces, 9%
   more chunks in Rust files. None of 797,574 graph edges changed, per function, and none of 1,186,336
   without a SCIP table. Rust projects need a full reindex.
 - The frozen 40-query set of hyprzero shows no proven loss: MRR 0.533 -> 0.521 (95% CI of the change -0.040

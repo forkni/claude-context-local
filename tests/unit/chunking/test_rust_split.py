@@ -92,6 +92,18 @@ def test_a_comment_at_the_end_of_a_line_stays_with_that_line():
     assert all(p.content.split("\n")[2].startswith("value -=") for p in others)
 
 
+def test_pieces_do_not_share_their_lines():
+    """The lines are in the chunk id. Generated code can have a very long line."""
+    long_line = "".join(f" if value > {i} {{ value -= {i}; }}" for i in range(900))
+    pieces = _pieces(
+        f"fn big(mut value: i64) {{\n{_STATEMENTS}{long_line}\n{_STATEMENTS}}}\n"
+    )
+
+    lines = [(p.start_line, p.end_line) for p in pieces]
+    assert len(lines) > 2
+    assert len(set(lines)) == len(lines)
+
+
 def test_a_short_function_stays_whole():
     assert _pieces("fn small(value: i64) -> i64 {\n    value\n}\n") == []
 

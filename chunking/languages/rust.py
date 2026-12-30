@@ -94,7 +94,7 @@ class RustChunker(SplitFunctionChunker):
     _BLOCK_SPLIT_NODE_TYPES = frozenset({"function_item"})
     _BODY_NODE_TYPE = "block"
     _BLOCK_NODE_TYPES = frozenset({"block", "match_block"})
-    _BRANCH_NODE_TYPES = frozenset({"else_clause"})
+    _BRANCH_NODE_TYPES = frozenset({"else", "else_clause"})
 
     def __init__(self, language: Language | None = None) -> None:
         super().__init__("rust", language)
@@ -104,20 +104,20 @@ class RustChunker(SplitFunctionChunker):
         return set(self._BRANCH_NODE_TYPES)
 
     def _may_cut_before(self, node: Any, split_types: set[str]) -> bool:
-        """Before an `else`, a match arm or a statement of a block.
+        """Before an `else`, or a match arm or statement that starts its line.
 
         Any expression can be a statement, so the parent decides. An attribute
-        or a comment stays with what is under it, and a comment at the end of
-        a line with that line.
+        or a comment stays with what is under it, but a comment at the end of a
+        line belongs to that line.
         """
-        if node.type in split_types:
-            return True
+        if node.type in self._BRANCH_NODE_TYPES:
+            return super()._may_cut_before(node, split_types)
         above = node.prev_sibling
         return (
             above is not None
             and node.is_named
             and node.parent.type in self._BLOCK_NODE_TYPES
-            and not self._ends_a_line(node)
+            and self._last_row(above) < node.start_point[0]
             and (above.type not in self._LEADING_TYPES or self._ends_a_line(above))
         )
 

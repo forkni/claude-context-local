@@ -804,6 +804,35 @@ class TestCppCallBinding:
         finally:
             h.teardown()
 
+    @pytest.mark.parametrize(
+        ("source", "use"),
+        [
+            ("namespace {name} {{\n{body}}}\n", _USE_GROW),
+            ("struct {name} {{\n{body}}};\n", "int use(T& t) { return t.grow(3); }\n"),
+        ],
+        ids=["functions", "methods"],
+    )
+    def test_two_large_functions_of_one_name_are_two_candidates(
+        self, tmp_path, source, use
+    ):
+        """All candidates are pieces, but not pieces of one function."""
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in (
+                ("a.cpp", source.format(name="A", body=_LARGE_GROW)),
+                ("b.cpp", source.format(name="B", body=_LARGE_GROW)),
+                ("app.cpp", use),
+            ):
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            h.build_graph_from_persisted()
+
+            bound = self._bound(h)
+            assert {target.split(":")[0] for target, _ in bound} == {"a.cpp", "b.cpp"}
+            assert {confidence for _, confidence in bound} == {"ambiguous"}
+        finally:
+            h.teardown()
+
     def test_two_large_overloads_are_two_symbols(self, tmp_path):
         """Their pieces share the file and name; one must not hide the other."""
         h = _make_harness(tmp_path)

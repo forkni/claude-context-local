@@ -2161,9 +2161,9 @@ class GraphIntegration:
             # Split block disambiguation: when all candidates are split_blocks
             # of the same function (same file, same name), resolve to the first
             # block (lowest start line = function entry point). This fixes graph
-            # isolation for large split functions. Not for Rust: only the first
-            # piece is a candidate, so several are several functions.
-            if len(candidates) > 1 and language not in _RUST_LANGUAGES:
+            # isolation for large split functions. Not for C/C++ and Rust: only
+            # a first piece is a candidate there, so several are several functions.
+            if len(candidates) > 1 and not c_family and language not in _RUST_LANGUAGES:
                 split_blocks = [c for c in candidates if ":split_block:" in c]
                 if len(split_blocks) == len(candidates):
                     # All candidates are split_blocks - pick the entry block

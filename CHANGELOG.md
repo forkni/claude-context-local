@@ -52,10 +52,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them. Every piece gets the ranking boost of the function for its place in the call graph.
   **Reindex C and C++ projects in full.**
 
+- **A call that can mean two large C++ functions is no longer `exact`** — when every function of a name was
+  stored in pieces, the call was linked to the first one only. Both are `ambiguous` candidates now. **Reindex
+  C and C++ projects in full.**
+
 - **Search sees all of a large Rust function**
   ([ADR-0098](docs/adr/0098-split-large-c-family-functions.md)) — a function over 100 lines is stored in
   pieces, as in C++. In a Rust project of 5,429 files, 4.7% of the function text was in no embedding; now
-  it is 0.07%. The call graph is the same. **Reindex Rust projects in full.**
+  it is 0.06%. The call graph is the same. **Reindex Rust projects in full.**
 
 - **Every piece of a large Python function shows its callers and callees**
   ([ADR-0098](docs/adr/0098-split-large-c-family-functions.md)) — `find_connections`, `find_path` and the

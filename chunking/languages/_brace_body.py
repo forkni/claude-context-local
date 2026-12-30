@@ -62,8 +62,14 @@ class SplitFunctionChunker(BraceBodyChunker):
         parent_info: dict[str, Any] | None,
         policy: SizePolicy,
     ) -> list[TreeSitterChunk]:
-        """Mark the first piece, which stands for the function in the call graph."""
+        """Mark the first piece, which stands for the function in the call graph.
+
+        Two pieces of one line would have one chunk id, and a full reindex fails
+        on that: such a function stays whole.
+        """
         pieces = super()._split_large_node(node, source_bytes, parent_info, policy)
+        if len({(p.start_line, p.end_line) for p in pieces}) < len(pieces):
+            return []
         for index, piece in enumerate(pieces):
             piece.metadata["split_first"] = index == 0
         return pieces
@@ -90,8 +96,19 @@ class SplitFunctionChunker(BraceBodyChunker):
         return units
 
     def _may_cut_before(self, node: Any, split_types: set[str]) -> bool:
-        """Before a branch, or a statement of a block: not in a `for (...)` header."""
-        return node.type in self._BRANCH_NODE_TYPES or (
-            super()._may_cut_before(node, split_types)
+        """Before a branch, or a statement of a block: not in a `for (...)` header.
+
+        A statement must start its line. A branch may follow a `}`, but not on
+        the line where the branch before it starts.
+        """
+        if node.type in self._BRANCH_NODE_TYPES:
+            # The `else` token is the first node of its clause.
+            above = node.prev_sibling or node.parent.prev_sibling
+            return above is not None and above.start_point[0] < node.start_point[0]
+        above = node.prev_sibling
+        return (
+            above is not None
+            and super()._may_cut_before(node, split_types)
             and node.parent.type in self._BLOCK_NODE_TYPES
+            and self._last_row(above) < node.start_point[0]
         )
