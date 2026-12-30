@@ -480,6 +480,14 @@ CPP_BINDING_CASES: dict[str, tuple[dict[str, str], list[tuple[str, str]]]] = {
         },
         [("tool.h:1-2:template:grow", "exact")],
     ),
+    "function-template-declared-in-one-header-defined-in-another": (
+        {
+            "tool.h": "template <class T>\nT grow(T s);\n",
+            "tool_impl.h": "template <class T>\nT grow(T s) { return s; }\n",
+            "app.cpp": '#include "tool.h"\n' + _USE_GROW,
+        },
+        [("tool_impl.h:1-2:template:grow", "exact")],
+    ),
     "function-template-in-the-callers-file": (
         {
             "own.cpp": "template <class T>\nT grow(T s) { return s; }\n" + _USE_GROW,

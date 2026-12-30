@@ -278,7 +278,7 @@ tree-sitter tier).
   a namesake. The chunker now sets `split_part` to `function` or `method` on such a chunk, as on the
   first piece of a split function (ADR-0098), and rule 1 above reads it. It also sets `parent_chunk_id`,
   so the class or namespace `contains` the template. `template` stays out of `SEMANTIC_TYPES`, because a
-  `template <...> using` has the same chunk type and nothing calls it. Measured on voro-engine, 288
+  `template <...> using` or variable has the same chunk type and nothing calls it. Measured on voro-engine, 277
   function templates: 211 of them now have a caller. Of the calls of other functions, 447 changed: 282
   went from no target to `exact`, 69 from no target to `ambiguous`, 23 from `ambiguous` to `exact`, 50
   have other candidates, and 5 `exact` links moved from an unrelated file to the template beside the
