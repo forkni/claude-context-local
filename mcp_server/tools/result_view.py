@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from chunking.language_registry import can_call
 from graph.schema import get_reverse_relation
 from search.filters import normalize_path
 from search.graph_view import EdgeRecord, GraphView
@@ -38,6 +39,17 @@ def _get_reverse_relation_name(rel_type: str) -> str:
         Reverse relationship name (e.g., "called_by", "inherited_by")
     """
     return get_reverse_relation(rel_type)
+
+
+def _can_mean(graph: GraphView, edge: EdgeRecord, chunk_id: str) -> bool:
+    """Whether an edge into the bare name of *chunk_id* can mean that chunk.
+
+    A call cannot when the caller's language cannot call the chunk's.
+    """
+    return edge.rel_type != "calls" or can_call(
+        graph.node_attrs(edge.source).get("language"),
+        graph.node_attrs(chunk_id).get("language"),
+    )
 
 
 def _get_graph_data_for_chunk(
@@ -83,6 +95,8 @@ def _get_graph_data_for_chunk(
         symbol_name = normalized.rsplit(":", 1)[-1] if ":" in normalized else None
         if symbol_name and symbol_name != normalized and graph.contains(symbol_name):
             for edge in graph.in_edges(symbol_name):
+                if not _can_mean(graph, edge, normalized):
+                    continue
                 reverse = _get_reverse_relation_name(edge.rel_type)
                 lst = result.setdefault(reverse, [])
                 if len(lst) < max_per_type and edge.source not in lst:
@@ -494,7 +508,11 @@ def _enrich_results_with_top_callers(
             and symbol_name
             and symbol_name != normalized
         ):
-            symbol_candidates = _collect(symbol_name, seen, normalized)
+            symbol_candidates = [
+                edge
+                for edge in _collect(symbol_name, seen, normalized)
+                if _can_mean(graph, edge, normalized)
+            ]
 
         hints = _render_call_hints(
             graph, chunk_candidates, symbol_candidates, max_callers, callers=True

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from chunking.language_registry import (
     EXT_TO_LANGUAGE,
     PSEUDO_LANGUAGES,
+    can_call,
     extension_key,
 )
 from graph.graph_queries import GraphQueryEngine, RelationshipEntry, TraversalBudget
@@ -186,13 +187,17 @@ def _one_per_symbol(chunk_ids: list[str]) -> list[str]:
     return list(by_symbol.values())
 
 
+def _language_of(chunk_id: str) -> str | None:
+    """Language of the chunk's file, by its extension."""
+    return EXT_TO_LANGUAGE.get(extension_key(_chunk_id_path_for_hint(chunk_id)))
+
+
 def _is_prototype(chunk_id: str, result: Any) -> bool:
     """True if the chunk is a C or C++ declaration with no body (``void run(int);``).
 
     A Rust or C# method with no body is a symbol of its own.
     """
-    path = _chunk_id_path_for_hint(chunk_id)
-    if EXT_TO_LANGUAGE.get(extension_key(path)) not in ("c", "cpp"):
+    if _language_of(chunk_id) not in ("c", "cpp"):
         return False
     metadata = getattr(result, "metadata", None)
     text = metadata.get("content_preview") if isinstance(metadata, dict) else None
@@ -514,7 +519,7 @@ class RelationshipAnalyzer:
                 recovered_ce,
                 ambiguous_ce,
                 unresolved_ce,
-            ) = self._enrich_callees(calls_outbound, exclude_dirs)
+            ) = self._enrich_callees(calls_outbound, exclude_dirs, target_id)
             direct_callees = self._dedup_and_sort_edges(enriched_callees)
 
         # Step 5.5: filter to requested relationship types
@@ -932,6 +937,7 @@ class RelationshipAnalyzer:
         self,
         entries: list[RelationshipEntry],
         exclude_dirs: list[str] | None,
+        caller_id: str | None = None,
     ) -> tuple[list[dict[str, Any]], int, int, int, int, int]:
         """Convert outbound ``calls`` RelationshipEntry objects to enriched callee dicts.
 
@@ -949,6 +955,8 @@ class RelationshipAnalyzer:
 
         Each dict also includes ``resolver_source`` and ``resolver_confidence`` from the
         edge's provenance data (populated when the edge was injected by a named resolver).
+
+        A symbol that the language of *caller_id* cannot call is not recovered.
 
         Returns:
             (callees, stale_count, exact_count, recovered_count, ambiguous_count,
@@ -991,6 +999,14 @@ class RelationshipAnalyzer:
                 # stale/drifted chunk_id.  Derive the symbol and retry via the cascade.
                 recovered, shared = self._recover_edge_end(callee_id, exclude_dirs)
                 unresolved += shared
+                if (
+                    recovered is not None
+                    and caller_id
+                    and not can_call(
+                        _language_of(caller_id), _language_of(recovered[1])
+                    )
+                ):
+                    recovered = None
                 if recovered is not None:
                     result2, cid2 = recovered
                     d = self._result_to_dict(result2, cid2)

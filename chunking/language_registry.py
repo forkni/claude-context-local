@@ -107,6 +107,15 @@ def language_group(language: str | None) -> str:
     return _LANGUAGE_GROUPS.get(lang, lang)
 
 
+def can_call(caller_language: str | None, callee_language: str | None) -> bool:
+    """Whether code in one language can call code in the other directly.
+
+    True when a language is unknown: that is no proof against a call.
+    """
+    caller, callee = language_group(caller_language), language_group(callee_language)
+    return not caller or not callee or caller == callee
+
+
 # Pseudo-language extensions that are plain suffixes (unlike the compound
 # keys above), so get_supported_extensions() adds them by name.
 WGSL_EXTENSION = ".wgsl"

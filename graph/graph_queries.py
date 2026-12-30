@@ -13,7 +13,7 @@ from typing import Any
 
 import networkx as nx
 
-from chunking.language_registry import language_group
+from chunking.language_registry import can_call
 from utils.path_utils import normalize_path
 
 from .graph_storage import CodeGraphStorage
@@ -283,7 +283,7 @@ class GraphQueryEngine:
         A definition in a language group that cannot call the target's does not
         count: the callers of that group are not on the path.
         """
-        wanted = language_group(self.storage.get_node_language(target_id))
+        language = self.storage.get_node_language(target_id)
         nodes = self.storage.graph.nodes
         definitions = []
         for cid in self.storage.get_nodes_by_name(
@@ -291,8 +291,7 @@ class GraphQueryEngine:
         ):
             if cid not in nodes or _is_phantom_node(nodes[cid]):
                 continue
-            group = language_group(self.storage.get_node_language(cid))
-            if not wanted or not group or group == wanted:
+            if can_call(self.storage.get_node_language(cid), language):
                 definitions.append(cid)
         if not definitions or definitions == [target_id]:
             return True
@@ -307,15 +306,14 @@ class GraphQueryEngine:
 
         A caller or a target with no known language keeps its edge.
         """
-        wanted = language_group(self.storage.get_node_language(target_id))
-        if not wanted:
+        language = self.storage.get_node_language(target_id)
+        if not language:
             return graph
 
         def _can_call(source: str, target: str, key: str) -> bool:
-            if target != name_node:
-                return True
-            group = language_group(self.storage.get_node_language(source))
-            return not group or group == wanted
+            return target != name_node or can_call(
+                self.storage.get_node_language(source), language
+            )
 
         # pyrefly: ignore [missing-attribute]
         return nx.subgraph_view(graph, filter_edge=_can_call)
@@ -816,7 +814,18 @@ class GraphQueryEngine:
         """
         started = time.perf_counter()
         results: list[RelationshipEntry] = []
-        origin_set = set(self._node_variants(chunk_id))
+        # Languages of the chunks that each name variant stands for.
+        name_languages: dict[str, set[str]] = {}
+
+        def _variants(node_id: str) -> list[str]:
+            variants = self._node_variants(node_id)
+            for name in variants[1:]:
+                name_languages.setdefault(name, set()).add(
+                    self.storage.get_node_language(node_id)
+                )
+            return variants
+
+        origin_set = set(_variants(chunk_id))
         visited: set[str] = set(origin_set)  # nodes queued for BFS expansion
         reported: set[str] = set()  # nodes already in results
         fanout: list[tuple[int, str]] = []  # (callers returned, query node) per lookup
@@ -847,6 +856,18 @@ class GraphQueryEngine:
                         edge_data, parallel_edges, relation_types
                     )
 
+                    # A call that holds only a name says nothing about a chunk
+                    # that the caller's language cannot call.
+                    if (
+                        chosen_type == "calls"
+                        and query_node in name_languages
+                        and not any(
+                            can_call(self.storage.get_node_language(pred), language)
+                            for language in name_languages[query_node]
+                        )
+                    ):
+                        continue
+
                     # Report once per node on first matching edge (#23).
                     if pred not in reported and matches:
                         results.append(
@@ -867,7 +888,7 @@ class GraphQueryEngine:
                     # types, not via an unrelated hop (contains/docked_to/...)
                     # followed by one matching edge.
                     if depth < max_depth and matches:
-                        for v in self._node_variants(pred):
+                        for v in _variants(pred):
                             if v not in visited:
                                 next_query.add(v)
                                 visited.add(v)

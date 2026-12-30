@@ -1560,18 +1560,19 @@ class TestWhatIsOneSymbol:
 class TestSharedCalleeNames:
     """An edge that holds only a name is recovered only when one symbol has it."""
 
-    CALLER = "src/m.rs:1-9:function:run"
     _analyzer = TestNameDoesNotMatch._analyzer
 
-    def _callees(self, tmp_path, chunks, target, hits=()):
-        analyzer, storage = self._analyzer(
-            tmp_path, [(self.CALLER, "run"), *chunks], hits
-        )
-        storage.add_call_edge(self.CALLER, target)
+    def _callees(self, tmp_path, chunks, target, hits=(), caller_suffix=None):
+        """Callees of a function in the language of the first chunk or hit."""
+        first = [cid for cid, _ in chunks] or list(hits)
+        suffix = caller_suffix or first[0].split(":")[0].rsplit(".", 1)[-1]
+        caller = f"src/m.{suffix}:1-9:function:run"
+        analyzer, storage = self._analyzer(tmp_path, [(caller, "run"), *chunks], hits)
+        storage.add_call_edge(caller, target)
         # The server reads a saved graph, and load() indexes placeholders by name.
         storage.save()
         storage.load()
-        report = analyzer.analyze_impact(chunk_id=self.CALLER).to_dict()
+        report = analyzer.analyze_impact(chunk_id=caller).to_dict()
         ids = [c["chunk_id"] for c in report["direct_callees"]]
         return ids, report.get("callee_confidence", {})
 
@@ -1631,6 +1632,22 @@ class TestSharedCalleeNames:
         ids, _ = self._callees(tmp_path, chunks, f"{prefix}{name}")
 
         assert ids == []
+
+    @pytest.mark.parametrize(
+        ("caller_suffix", "found"),
+        [("rs", False), ("py", True)],
+        ids=["rust", "python"],
+    )
+    def test_name_of_another_language_is_no_callee(
+        self, tmp_path, caller_suffix, found
+    ):
+        defined = "src/a.py:1-9:function:load"
+
+        ids, _ = self._callees(
+            tmp_path, [(defined, "load")], "load", caller_suffix=caller_suffix
+        )
+
+        assert ids == [defined] * found
 
     def test_shared_name_is_counted_not_guessed(self, tmp_path):
         ids, counts = self._callees(

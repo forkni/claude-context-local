@@ -307,6 +307,26 @@ def test_top_callers_symbol_name_lookup(multidigraph_index_manager):
     assert results[0]["top_callers"] == [{"name": "main", "file": "cli.py"}]
 
 
+def test_call_by_name_from_another_language_is_no_caller(multidigraph_index_manager):
+    """A Rust call of ``login`` cannot mean the Python function."""
+    g = multidigraph_index_manager.graph_storage.graph
+    g.nodes["auth.py:10-50:function:login"]["language"] = "python"
+    for cid, language in (
+        ("m.rs:1-9:function:go", "rust"),
+        ("n.py:1-9:function:up", "python"),
+    ):
+        g.add_node(cid, name=cid.split(":")[-1], type="function", language=language)
+        g.add_edge(cid, "login", key="calls", type="calls")
+
+    hints = _enrich_results_with_top_callers([_result()], multidigraph_index_manager)
+    data = _get_graph_data_for_chunk(
+        multidigraph_index_manager, "auth.py:10-50:function:login"
+    )
+
+    assert hints[0]["top_callers"] == [{"name": "up", "file": "n.py"}]
+    assert data == {"called_by": ["n.py:1-9:function:up"]}
+
+
 def test_top_callers_dedup_across_both_lookups(multidigraph_index_manager):
     """A caller with edges to BOTH the chunk_id node and the symbol-name node
     appears once."""

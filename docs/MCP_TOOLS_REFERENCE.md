@@ -747,6 +747,11 @@ server and do not start `index_directory`.
   `Type.method` form are always followed. A real call that only an unresolved bare-name edge
   records (for example `self.helper.method()` with no resolver result) is no longer reported
   when `method` is not unique.
+- A call that holds only a name never links two languages that cannot call each other (a Rust `run()`
+  and a Python `run`). This holds for callers, callees, the `called_by` list of a `chunk_id` lookup and
+  `include_top_callers`. C and C++ can call each other, and so can JavaScript and TypeScript.
+- `find_path` can still end on such a call, marked `via_symbol_name`, where `find_connections` lists no
+  caller: for a function split into parts, or a name that another language also defines.
 
 ---
 
