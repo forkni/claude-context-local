@@ -155,8 +155,8 @@ def _is_symbol_chunk(chunk_id: str, exclude_dirs: list[str] | None) -> bool:
 def _split_key(chunk_id: str, graph_storage: Any) -> Hashable:
     """One key for all pieces of a split function.
 
-    C/C++ overloads share the file and name, and the graph knows the first piece
-    of each. The pieces of other languages are told apart by file and name only.
+    Overloads share the file and name, and the graph knows the first piece of
+    each. The pieces of a GLSL function are told apart by file and name only.
     """
     if graph_storage is not None:
         attrs = GraphView(graph_storage).node_attrs(normalize_path(chunk_id))

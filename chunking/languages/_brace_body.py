@@ -62,38 +62,16 @@ class SplitFunctionChunker(BraceBodyChunker):
         parent_info: dict[str, Any] | None,
         policy: SizePolicy,
     ) -> list[TreeSitterChunk]:
-        """Mark the first piece, which stands for the function in the call graph.
-
-        Two pieces of one line would have one chunk id, and a full reindex fails
-        on that: such a function stays whole.
-        """
-        pieces = super()._split_large_node(node, source_bytes, parent_info, policy)
-        if len({(p.start_line, p.end_line) for p in pieces}) < len(pieces):
-            return []
-        for index, piece in enumerate(pieces):
-            piece.metadata["split_first"] = index == 0
-        return pieces
+        """Mark the first piece, which stands for the function in the call graph."""
+        return self._mark_first_piece(
+            super()._split_large_node(node, source_bytes, parent_info, policy)
+        )
 
     def _split_units(
         self, body: Any, source_bytes: bytes, policy: SizePolicy
     ) -> list[Any]:
-        """The body's nodes, with a statement that is too large replaced by its parts.
-
-        A main loop, a `try` or a lambda can hold a whole function of thousands
-        of lines. The parts cover the same text in the same order.
-        """
-        units: list[Any] = []
-        stack = list(reversed(body.children))
-        while stack:
-            node = stack.pop()
-            if (
-                node.children
-                and policy.measure([node], source_bytes) >= policy.threshold
-            ):
-                stack.extend(reversed(node.children))
-            else:
-                units.append(node)
-        return units
+        """The body's nodes, with a statement that is too large replaced by its parts."""
+        return self._parts_of_large_nodes(body.children, source_bytes, policy)
 
     def _may_cut_before(self, node: Any, split_types: set[str]) -> bool:
         """Before a branch, or a statement of a block: not in a `for (...)` header.

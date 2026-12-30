@@ -61,10 +61,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pieces, as in C++. In a Rust project of 5,429 files, 4.7% of the function text was in no embedding; now
   it is 0.06%. The call graph is the same. **Reindex Rust projects in full.**
 
-- **Every piece of a large Python function shows its callers and callees**
-  ([ADR-0098](docs/adr/0098-split-large-c-family-functions.md)) — `find_connections`, `find_path` and the
-  caller and callee hints found few or none from a later piece, because the calls are stored on the first
-  one. The search ranking does not change. No reindex.
+- **Search sees all of a large Python function**
+  ([ADR-0098](docs/adr/0098-split-large-c-family-functions.md)) — such a function was cut only between its
+  top-level blocks, so one huge `with` or `try` stayed one piece that the embedding cannot hold. In a
+  project of 625 Python files, 12.5% of the function text was in no embedding; now it is 0.15%. Every piece
+  also shows the callers and callees of its function, a large getter and setter each show their own, and a
+  call that can mean two large functions of one name is `ambiguous`. **Reindex Python projects in full:**
+  until then, a later piece shows no callers or callees, and a new call to a large function is `ambiguous`.
+
+- **Calls in a large Python function use the imports of its file** — they were read without them, so
+  `argparse.ArgumentParser()` was stored as `ArgumentParser` and an imported function could match others
+  of its name. In this repository 650 of 5,022 such calls change. **Reindex Python projects in full.**
+
+- **File summaries name large functions** — a function that is stored in pieces was missing from the summary
+  of its file. **Reindex in full** to get the new summaries.
 
 - **A call by name no longer links two languages that cannot call each other** — `find_connections`
   listed a Rust call of `run` as a caller of the Python function `run` when no other function had the name,

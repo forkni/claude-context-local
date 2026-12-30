@@ -57,7 +57,7 @@ def collect_symbol_summary(
     docstring_lines: list[str] = []
 
     for chunk in chunks:
-        # The first piece of a split C/C++ or Rust function stands for it.
+        # The first piece of a split function stands for it.
         kind = chunk.split_part or chunk.chunk_type
         if kind == "class":
             classes.append(chunk.name or "?")

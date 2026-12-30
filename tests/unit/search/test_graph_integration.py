@@ -270,8 +270,8 @@ class TestGraphIntegration(TestCase):
         self.assertEqual(len(graph), 0)
 
     def test_split_block_disambiguation_logic(self):
-        """_resolve_call_target should resolve split_block candidates to the
-        first block by start_line.
+        """_resolve_call_target should resolve GLSL split_block candidates to
+        the first block by start_line.
 
         Previously this reimplemented the filter/sort logic inline and
         asserted on its own reimplementation -- the disambiguation branch in
@@ -282,18 +282,18 @@ class TestGraphIntegration(TestCase):
         graph = GraphIntegration(None, self.storage_dir)
         name_to_chunk_ids = {
             "process_data": [
-                "test.py:201-250:split_block:process_data",
-                "test.py:100-150:split_block:process_data",
-                "test.py:151-200:split_block:process_data",
+                "test.glsl:201-250:split_block:process_data",
+                "test.glsl:100-150:split_block:process_data",
+                "test.glsl:151-200:split_block:process_data",
             ]
         }
 
         resolved = graph._resolve_call_target(
-            "process_data", name_to_chunk_ids, caller_file="test.py"
+            "process_data", name_to_chunk_ids, caller_file="test.glsl", language="glsl"
         )
 
         # Should resolve to the one with lowest start_line (100)
-        assert resolved == "test.py:100-150:split_block:process_data"
+        assert resolved == "test.glsl:100-150:split_block:process_data"
 
     def test_mixed_candidates_not_all_split_blocks(self):
         """Split_block disambiguation should NOT activate when candidates are
@@ -303,13 +303,13 @@ class TestGraphIntegration(TestCase):
         graph = GraphIntegration(None, self.storage_dir)
         name_to_chunk_ids = {
             "helper": [
-                "test.py:10-50:function:helper",
-                "test.py:100-150:split_block:helper",
+                "test.glsl:10-50:function:helper",
+                "test.glsl:100-150:split_block:helper",
             ]
         }
 
         resolved = graph._resolve_call_target(
-            "helper", name_to_chunk_ids, caller_file="test.py"
+            "helper", name_to_chunk_ids, caller_file="test.glsl", language="glsl"
         )
 
         assert resolved is None

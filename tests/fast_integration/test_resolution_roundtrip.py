@@ -91,7 +91,7 @@ class _RoundtripHarness:
     def reindex_file(self, relative_name: str, text: str) -> None:
         """Index one changed file, as the incremental indexer handles it."""
         path = self.project_path / relative_name
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         stale = [c for c in self.store.keys() if c.startswith(f"{relative_name}:")]  # noqa: SIM118
         self.store.delete_batch(stale)
         self.graph_storage.remove_file_nodes(relative_name)
@@ -1228,14 +1228,131 @@ class TestPythonSplitFunction:
             assert engine.find_path(pieces[-1], two) is not None
             assert engine.find_path(pieces[-1], one) is None
 
-            # Known limit: without any call, a setter counts as part of the getter.
+            # A setter that calls nothing does not show the calls of the getter.
             silent = setter.replace("        two(s)\n", "")
             h.reindex_file("tool.py", f"class A:\n{getter}\n{silent}")
             last = max(
                 (n for n in h.graph_storage.graph if ":split_block:" in n),
                 key=lambda n: int(n.split(":")[1].split("-")[0]),
             )
-            assert engine.find_path(last, one) is not None
+            assert engine.find_path(last, one) is None
+        finally:
+            h.teardown()
+
+    def test_the_first_piece_has_all_calls(self, tmp_path):
+        """A piece that starts with a comment can be valid Python on its own."""
+        steps = "".join(
+            f"        # Step {i}.\n        s = step_{i % 3}(s, {i}) - {i} * other\n"
+            for i in range(200)
+        )
+        h = _make_harness(tmp_path)
+        try:
+            (tmp_path / "tool.py").write_text(
+                f"def grow(s):\n    with lock():\n{steps}    return leaf(s)\n"
+            )
+            h.index_file("tool.py")
+            h.build_graph_from_persisted()
+            pieces = [n for n in h.graph_storage.graph if ":split_block:" in n]
+            calls = {n: set(h.graph_storage.get_callees(n)) for n in pieces}
+            first = min(pieces, key=lambda n: int(n.split(":")[1].split("-")[0]))
+
+            assert len(pieces) > 1
+            assert calls.pop(first) == {"lock", "step_0", "step_1", "step_2", "leaf"}
+            assert not any(calls.values())
+        finally:
+            h.teardown()
+
+    def test_calls_use_the_imports_of_the_file(self, tmp_path):
+        """A large function reads its calls with the file's imports, as a small one."""
+        steps = "".join(f"    s = s * {i} - {i} * other\n" for i in range(400))
+        h = _make_harness(tmp_path)
+        try:
+            (tmp_path / "tool.py").write_text(
+                "import argparse\n\n\n"
+                "def small():\n    return argparse.ArgumentParser()\n\n\n"
+                f"def large(s):\n    p = argparse.ArgumentParser()\n{steps}    return p\n"
+            )
+            h.index_file("tool.py")
+            h.build_graph_from_persisted()
+            graph = h.graph_storage.graph
+            calls = {
+                name: {
+                    c
+                    for n in graph
+                    if n.endswith(f":{name}")
+                    for c in h.graph_storage.get_callees(n)
+                }
+                for name in ("small", "large")
+            }
+
+            assert any(":split_block:large" in n for n in graph)
+            assert calls["large"] == calls["small"] == {"argparse.ArgumentParser"}
+        finally:
+            h.teardown()
+
+    def test_a_file_with_a_byte_order_mark_has_calls(self, tmp_path):
+        """Editors on Windows write the mark, and ast.parse refuses it in a string."""
+        steps = "".join(f"    s = s * {i} - {i} * other\n" for i in range(400))
+        h = _make_harness(tmp_path)
+        try:
+            h.reindex_file(
+                "tool.py", f"\ufeffdef large(s):\n{steps}    return leaf(s)\n"
+            )
+            calls = {
+                c
+                for n in h.graph_storage.graph
+                if n.endswith(":split_block:large")
+                for c in h.graph_storage.get_callees(n)
+            }
+
+            assert calls == {"leaf"}
+        finally:
+            h.teardown()
+
+    def test_a_changed_import_is_read_again(self, tmp_path):
+        """One GraphIntegration serves many index runs, so it keeps no old imports."""
+        body = "    p = codec.load(s)\n" + "".join(
+            f"    s = s * {i} - {i} * other\n" for i in range(400)
+        )
+        text = f"import json as codec\n\n\ndef large(s):\n{body}    return p\n"
+        h = _make_harness(tmp_path)
+        try:
+            h.reindex_file("tool.py", text)
+            h.reindex_file("tool.py", text.replace("import json", "import yaml"))
+            calls = {
+                c
+                for n in h.graph_storage.graph
+                if n.endswith(":split_block:large")
+                for c in h.graph_storage.get_callees(n)
+            }
+
+            assert calls == {"yaml.load"}
+        finally:
+            h.teardown()
+
+    def test_two_large_methods_of_one_name_are_two_candidates(self, tmp_path):
+        """All candidates are pieces, but not pieces of one method."""
+        body = "".join(
+            f"        if s > {i}:\n            s -= {i}\n" for i in range(400)
+        )
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in (
+                ("a.py", f"class A:\n    def grow(self, s):\n{body}"),
+                ("b.py", f"class B:\n    def grow(self, s):\n{body}"),
+                ("app.py", "def go(thing):\n    thing.grow(2)\n"),
+            ):
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            h.build_graph_from_persisted()
+            go = h.resolved_chunk_id(":function:go")
+
+            targets = [
+                (callee.split(":")[0], edge["confidence"])
+                for _, callee, edge in h.graph_storage.graph.out_edges(go, data=True)
+                if ":split_block:" in callee
+            ]
+            assert sorted(targets) == [("a.py", "ambiguous"), ("b.py", "ambiguous")]
         finally:
             h.teardown()
 

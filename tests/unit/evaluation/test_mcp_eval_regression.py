@@ -56,19 +56,19 @@ KNOWN_HYBRID_GAPS = {"Q72"}
 
 # Pinned baselines. Small tolerance for float noise; not threshold-gated --
 # this is scoring-path drift detection, not a quality gate. Re-pinned
-# 2026-11-22 for the golden label audit (evaluation/CANON_20261122_LABEL_AUDIT.md):
+# 2026-12-30 for the corrected labels (_meta.changelog in golden_dataset.json):
 # the frozen snapshots are unchanged, only the labels they are scored against.
 BM25_BASELINE = {
-    "mrr": 0.2301,
-    "recall@5": 0.2384,
-    "recall@10": 0.3502,
-    "hit_rate@5": 0.4935,
-    "ndcg@5": 0.2160,
+    "mrr": 0.2371,
+    "recall@5": 0.2390,
+    "recall@10": 0.3609,
+    "hit_rate@5": 0.5195,
+    "ndcg@5": 0.2177,
 }
 SEMANTIC_BASELINE = {
     "mrr": 0.8141,
-    "recall@5": 0.6808,
-    "recall@10": 0.7385,
+    "recall@5": 0.6753,
+    "recall@10": 0.7311,
     "hit_rate@5": 1.0,
     "ndcg@5": 0.7031,
 }

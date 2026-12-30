@@ -76,12 +76,7 @@ def function_node(storage: "CodeGraphStorage", chunk_id: str) -> str:
     nodes = storage.graph.nodes
     piece = normalize_path(chunk_id)
     attrs = nodes.get(piece) or {}
-    part = attrs.get(NODE_ATTR_SPLIT_PART)
-    if part != "rest" and not (
-        part is None
-        and attrs.get(NODE_ATTR_LANGUAGE) == "python"
-        and ":split_block:" in piece
-    ):
+    if attrs.get(NODE_ATTR_SPLIT_PART) != "rest":
         return chunk_id
 
     def place(node: str) -> tuple[str, int, str]:
@@ -94,17 +89,13 @@ def function_node(storage: "CodeGraphStorage", chunk_id: str) -> str:
         node
         for node in storage.get_nodes_by_name(attrs[NODE_ATTR_NAME])
         if node.startswith(f"{path}:")
-        and nodes[node].get(NODE_ATTR_SPLIT_PART) != "rest"
+        and nodes[node].get(NODE_ATTR_SPLIT_PART) not in (None, "rest")
         and place(node)[2] == kind_and_symbol
         and place(node)[1] <= line
     ]
-    before.sort(key=lambda node: place(node)[1])
     # C++ overloads, or a Python getter and setter, share the name: the piece
-    # belongs to the last one that starts before it. Python does not mark a first
-    # piece, but no other piece has calls.
-    if part is None:
-        before = [n for n in before if storage.has_calls(n)] or before[:1]
-    return before[-1] if before else chunk_id
+    # belongs to the last one that starts before it.
+    return max(before, key=lambda node: place(node)[1], default=chunk_id)
 
 
 def edge_confidence(edge_data: dict, edge_type: "str | None" = None) -> "float | None":
@@ -583,13 +574,6 @@ class CodeGraphStorage:
 
         # In a directed graph, predecessors are callers
         return list(self.graph.predecessors(normalized_chunk_id))
-
-    def has_calls(self, chunk_id: str) -> bool:
-        """Whether the node *chunk_id* calls anything itself."""
-        return any(
-            edge.get(EDGE_ATTR_TYPE, "calls") == "calls"
-            for _, _, edge in self.graph.out_edges(chunk_id, data=True)
-        )
 
     def get_callees(self, chunk_id: str) -> list[str]:
         """
