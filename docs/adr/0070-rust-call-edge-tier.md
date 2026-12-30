@@ -53,7 +53,7 @@ method}`, and — unlike every other language's row — **no `split_block`**. De
 provably dead code: Rust has no `_get_block_boundary_types` override, and the split gate's
 hardcoded `("function_definition", "decorated_definition")` tuple in
 `chunking/languages/base.py` can never match Rust's `function_item` node type. This is a
-deliberate omission, not an oversight.
+deliberate omission, not an oversight. (Superseded by ADR-0098: large Rust functions are split.)
 
 ### Wall 2 — resolution (`search/graph_integration.py`)
 
@@ -247,7 +247,7 @@ them. Spending a multi-leg benchmark run to measure a guaranteed-flat delta was 
   rather than a merely-ambiguous one, so this population remains unmeasured by this sample.
 - Rust function splitting for oversized chunks — a 2,000+ line `impl Graph` chunk still exceeds the
   2,048-token embedding contract and is truncated, since Wall 1 declares no `split_block` support
-  (see Wall 1 above).
+  (see Wall 1 above). (Resolved since by ADR-0098 for functions; an `impl` is a container.)
 - Grouped/glob `use` imports are not specially resolved. (Resolved since by ADR-0091.)
 - rust-analyzer LSP tier — no toolchain on PATH in this environment; `lsp_call_graph.py` is
   hardcoded to basedpyright and discards the progress notifications rust-analyzer uses to signal

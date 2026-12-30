@@ -37,13 +37,12 @@ import re
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
-from ._brace_body import BraceBodyChunker
+from ._brace_body import SplitFunctionChunker
 from .base import TreeSitterChunk, node_line_span
 
 
 if TYPE_CHECKING:
     from chunking.repo_profiler import RepoProfile
-    from chunking.sizing import SizePolicy
     from search.config import ChunkingConfig
 
 
@@ -1460,12 +1459,6 @@ _SPECIFIER_NODE_TYPES = frozenset(
     {"struct_specifier", "enum_specifier", "union_specifier", "class_specifier"}
 )
 
-# Nodes whose children are statements.
-_BLOCK_NODE_TYPES = frozenset({"compound_statement", "case_statement"})
-
-# Where the next branch of a large `if / else if` chain or `try` starts.
-_BRANCH_NODE_TYPES = frozenset({"else", "else_clause", "catch_clause"})
-
 # A large function is cut only before a branch or one of these.
 _SPLIT_BOUNDARY_TYPES = frozenset(
     {
@@ -1492,7 +1485,7 @@ _SPLIT_BOUNDARY_TYPES = frozenset(
 _MIN_KEPT_COMMENT_LINES = 3
 
 
-class _CFamilyChunker(BraceBodyChunker):
+class _CFamilyChunker(SplitFunctionChunker):
     """Shared `preprocess_source_for_parse` composition for `CChunker` and
     `CppChunker`: the purely textual rewrites (preprocessor conditionals,
     comments splitting a `#define` body, CUDA specifiers), then the
@@ -1510,6 +1503,8 @@ class _CFamilyChunker(BraceBodyChunker):
     """
 
     _BLOCK_SPLIT_NODE_TYPES = frozenset({"function_definition", "template_declaration"})
+    _BLOCK_NODE_TYPES = frozenset({"compound_statement", "case_statement"})
+    _BRANCH_NODE_TYPES = frozenset({"else", "else_clause", "catch_clause"})
 
     def _find_body_node(self, node: Any) -> Any | None:
         """The body of a function, also of the one inside a `template <...>`."""
@@ -1522,19 +1517,6 @@ class _CFamilyChunker(BraceBodyChunker):
     def _get_block_boundary_types(self) -> set[str]:
         """Statements that a large function may be cut before."""
         return set(_SPLIT_BOUNDARY_TYPES)
-
-    def _split_large_node(
-        self,
-        node: Any,
-        source_bytes: bytes,
-        parent_info: dict[str, Any] | None,
-        policy: SizePolicy,
-    ) -> list[TreeSitterChunk]:
-        """Mark the first piece, which stands for the function in the call graph."""
-        pieces = super()._split_large_node(node, source_bytes, parent_info, policy)
-        for index, piece in enumerate(pieces):
-            piece.metadata["split_first"] = index == 0
-        return pieces
 
     def _create_split_chunk(
         self,
@@ -1561,34 +1543,6 @@ class _CFamilyChunker(BraceBodyChunker):
                 piece.content += text
                 piece.end_line += text.count("\n")
         return piece
-
-    def _split_units(
-        self, body: Any, source_bytes: bytes, policy: SizePolicy
-    ) -> list[Any]:
-        """The body's nodes, with a statement that is too large replaced by its parts.
-
-        A main loop, a `try` or a lambda can hold a whole function of thousands
-        of lines. The parts cover the same text in the same order.
-        """
-        units: list[Any] = []
-        stack = list(reversed(body.children))
-        while stack:
-            node = stack.pop()
-            if (
-                node.children
-                and policy.measure([node], source_bytes) >= policy.threshold
-            ):
-                stack.extend(reversed(node.children))
-            else:
-                units.append(node)
-        return units
-
-    def _may_cut_before(self, node: Any, split_types: set[str]) -> bool:
-        """Before a branch, or a statement of a block: not in a `for (...)` header."""
-        return node.type in _BRANCH_NODE_TYPES or (
-            super()._may_cut_before(node, split_types)
-            and node.parent.type in _BLOCK_NODE_TYPES
-        )
 
     def _neutralize(self, source_bytes: bytes) -> bytes:
         return neutralize_cuda_specifiers(

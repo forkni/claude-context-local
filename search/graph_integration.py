@@ -894,7 +894,7 @@ class _BuildSpec(NamedTuple):
         list  # list[dict]: callee_name, line_number, is_method_call, callee_qualified
     )
     has_body: bool | None = None  # C/C++ functions of a definition; None: unknown
-    split_part: str | None = None  # C/C++ pieces of a definition; see ChunkMetadata
+    split_part: str | None = None  # C/C++ and Rust pieces; see ChunkMetadata
 
 
 # `resolver_source` values of the call edges that _two_pass_build itself writes.
@@ -963,8 +963,8 @@ def _index_names(
     ``td_network`` operator chunks) are left out, so a Python call to ``view``
     never binds to a TD operator that happens to be named ``view`` (ADR-0062).
     ``include`` chunks are left out too: ``string(x)`` does not call the line
-    ``#include <string>``. Of a split C/C++ function only the first piece is a
-    call target.
+    ``#include <string>``. Of a split C/C++ or Rust function only the first
+    piece is a call target.
     """
     name_maps: dict[str, defaultdict[str, list[str]]] = defaultdict(
         lambda: defaultdict(list)
@@ -983,13 +983,17 @@ def _index_names(
 def _rust_locations(
     definitions: "Iterable[_BuildSpec]",
 ) -> dict[str, tuple[str, int, int, str]]:
-    """Map each Rust chunk id to its ``(file, start line, end line, chunk type)``."""
+    """Map each Rust chunk id to its ``(file, start line, end line, chunk type)``.
+
+    Of a split function only the first piece, as the function or method it is.
+    """
     locations: dict[str, tuple[str, int, int, str]] = {}
     for spec in definitions:
-        if spec.language in _RUST_LANGUAGES:
+        if spec.language in _RUST_LANGUAGES and spec.split_part != "rest":
             span = _chunk_line_span(spec.chunk_id)
             if span is not None:
-                locations[spec.chunk_id] = (spec.file_path, *span, spec.chunk_type)
+                kind = spec.split_part or spec.chunk_type
+                locations[spec.chunk_id] = (spec.file_path, *span, kind)
     return locations
 
 
@@ -2157,8 +2161,9 @@ class GraphIntegration:
             # Split block disambiguation: when all candidates are split_blocks
             # of the same function (same file, same name), resolve to the first
             # block (lowest start line = function entry point). This fixes graph
-            # isolation for large split functions.
-            if len(candidates) > 1:
+            # isolation for large split functions. Not for Rust: only the first
+            # piece is a candidate, so several are several functions.
+            if len(candidates) > 1 and language not in _RUST_LANGUAGES:
                 split_blocks = [c for c in candidates if ":split_block:" in c]
                 if len(split_blocks) == len(candidates):
                     # All candidates are split_blocks - pick the entry block

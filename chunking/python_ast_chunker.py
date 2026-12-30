@@ -57,7 +57,7 @@ class CodeChunk:
 
     # C/C++ functions only: False for a declaration (`int run(int);`)
     has_body: bool | None = None
-    # C/C++ split functions only: "function" or "method" on the first piece,
+    # C/C++ and Rust split functions only: "function" or "method" on the first piece,
     # "rest" on the others
     split_part: str | None = None
 

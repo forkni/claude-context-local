@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from .base import LanguageChunker
+from chunking.sizing import SizePolicy
+
+from .base import LanguageChunker, TreeSitterChunk
 
 
 class BraceBodyChunker(LanguageChunker):
@@ -16,10 +18,12 @@ class BraceBodyChunker(LanguageChunker):
     with its own `_get_block_boundary_types`.
     """
 
+    _BODY_NODE_TYPE = "compound_statement"
+
     def _find_body_node(self, node: Any) -> Any | None:
-        """Find the compound_statement body of a function_definition."""
+        """Find the `{ ... }` body of a function."""
         for child in node.children:
-            if child.type == "compound_statement":
+            if child.type == self._BODY_NODE_TYPE:
                 return child
         return None
 
@@ -37,3 +41,57 @@ class BraceBodyChunker(LanguageChunker):
     def _split_block_marker(self) -> str:
         """`//` in place of Python's `#`."""
         return "    // ... (split block)"
+
+
+class SplitFunctionChunker(BraceBodyChunker):
+    """Splits a large function that stays one function in the call graph (ADR-0098).
+
+    The first piece stands for the function: it is marked, and the others are
+    `rest`. A statement that is itself too large is cut inside its blocks.
+    """
+
+    #: Nodes whose statements may start a piece.
+    _BLOCK_NODE_TYPES: frozenset[str] = frozenset()
+    #: Where the next branch of a large statement starts.
+    _BRANCH_NODE_TYPES: frozenset[str] = frozenset()
+
+    def _split_large_node(
+        self,
+        node: Any,
+        source_bytes: bytes,
+        parent_info: dict[str, Any] | None,
+        policy: SizePolicy,
+    ) -> list[TreeSitterChunk]:
+        """Mark the first piece, which stands for the function in the call graph."""
+        pieces = super()._split_large_node(node, source_bytes, parent_info, policy)
+        for index, piece in enumerate(pieces):
+            piece.metadata["split_first"] = index == 0
+        return pieces
+
+    def _split_units(
+        self, body: Any, source_bytes: bytes, policy: SizePolicy
+    ) -> list[Any]:
+        """The body's nodes, with a statement that is too large replaced by its parts.
+
+        A main loop, a `try` or a lambda can hold a whole function of thousands
+        of lines. The parts cover the same text in the same order.
+        """
+        units: list[Any] = []
+        stack = list(reversed(body.children))
+        while stack:
+            node = stack.pop()
+            if (
+                node.children
+                and policy.measure([node], source_bytes) >= policy.threshold
+            ):
+                stack.extend(reversed(node.children))
+            else:
+                units.append(node)
+        return units
+
+    def _may_cut_before(self, node: Any, split_types: set[str]) -> bool:
+        """Before a branch, or a statement of a block: not in a `for (...)` header."""
+        return node.type in self._BRANCH_NODE_TYPES or (
+            super()._may_cut_before(node, split_types)
+            and node.parent.type in self._BLOCK_NODE_TYPES
+        )

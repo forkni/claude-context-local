@@ -28,7 +28,11 @@ from chunking.multi_language_chunker import MultiLanguageChunker
 from embeddings.embedder import CodeEmbedder
 from graph.graph_queries import GraphQueryEngine
 from graph.graph_storage import CodeGraphStorage, function_node
-from search.graph_integration import GraphIntegration, _innermost_name
+from search.graph_integration import (
+    GraphIntegration,
+    _innermost_name,
+    _rust_locations,
+)
 from search.metadata import MetadataStore
 from search.relationship_analyzer import SharedNameError, only_definition
 from search.subgraph_extractor import SubgraphExtractor
@@ -1030,6 +1034,106 @@ class TestCppCallBinding:
         assert _innermost_name(chunk_id) == expected
 
 
+class TestRustSplitFunction:
+    """Its pieces stay one function in the call graph (ADR-0098)."""
+
+    _BODY = "".join(
+        f"        if value > {i} {{ value -= {i} * value; }}\n" for i in range(200)
+    )
+    _GROW = (
+        f"    /// Grows.\n    pub fn grow(&mut self, mut value: i64) {{\n{_BODY}"
+        "        self.leaf();\n    }\n    fn leaf(&self) {}\n"
+    )
+    _FILES = {
+        "a.rs": f"pub struct A;\nimpl A {{\n{_GROW}"
+        "    pub fn user(&mut self) { self.grow(1); }\n}\n",
+        "b.rs": f"pub struct B;\nimpl B {{\n{_GROW}}}\n",
+        "c.rs": "fn go(x: Thing) { x.grow(2); }\n",
+    }
+
+    @pytest.fixture
+    def built(self, tmp_path):
+        h = _make_harness(tmp_path)
+        for name, text in self._FILES.items():
+            (tmp_path / name).write_text(text)
+            h.index_file(name)
+        h.build_graph_from_persisted()
+        yield h
+        h.teardown()
+
+    @staticmethod
+    def _pieces(h, file):
+        return sorted(
+            (
+                n
+                for n in h.graph_storage.graph
+                if n.startswith(f"{file}:") and ":split_block:" in n
+            ),
+            key=lambda n: int(n.split(":")[1].split("-")[0]),
+        )
+
+    def test_later_piece_finds_the_calls_of_its_own_method(self, built):
+        engine = GraphQueryEngine(built.graph_storage)
+        leaf_a = built.resolved_chunk_id(":method:A.leaf")
+        leaf_b = built.resolved_chunk_id(":method:B.leaf")
+        last_b = self._pieces(built, "b.rs")[-1]
+
+        assert engine.find_path(last_b, leaf_b) is not None
+        assert engine.find_path(last_b, leaf_a) is None
+
+    def test_a_call_through_self_binds_to_the_first_piece(self, built):
+        first, *others = self._pieces(built, "a.rs")
+        user = built.resolved_chunk_id(":method:A.user")
+
+        assert others
+        edge = built.graph_storage.graph.edges[user, first, "calls"]
+        assert edge["confidence"] == "exact"
+
+    def test_two_large_methods_of_one_name_are_two_candidates(self, built):
+        go = built.resolved_chunk_id(":function:go")
+        targets = {
+            (callee, edge["confidence"])
+            for _, callee, edge in built.graph_storage.graph.out_edges(go, data=True)
+            if ":split_block:" in callee
+        }
+
+        assert targets == {
+            (self._pieces(built, "a.rs")[0], "ambiguous"),
+            (self._pieces(built, "b.rs")[0], "ambiguous"),
+        }
+
+    def test_scip_can_find_the_method_by_the_line_of_its_name(self, built):
+        """The name is above the body; ADR-0091 also needs to know it is a method."""
+        locations = _rust_locations(built.graph._definitions())
+        first, *others = self._pieces(built, "a.rs")
+        _, start, end, kind = locations[first]
+        name_line = (
+            self._FILES["a.rs"]
+            .split("\n")
+            .index("    pub fn grow(&mut self, mut value: i64) {")
+        )
+
+        assert start <= name_line + 1 <= end
+        assert kind == "method"
+        assert not set(others) & set(locations)
+
+    @pytest.mark.parametrize("grows", [True, False], ids=["grows", "shrinks"])
+    def test_method_that_crosses_the_split_limit_keeps_its_callers(self, built, grows):
+        large = self._FILES["a.rs"]
+        small = large.replace(self._BODY, "")
+        built.reindex_file("a.rs", small)
+        if grows:
+            built.reindex_file("a.rs", large)
+
+        user = built.resolved_chunk_id(":method:A.user")
+        [target] = [
+            callee
+            for _, callee, edge in built.graph_storage.graph.out_edges(user, data=True)
+            if edge.get("confidence") == "exact"
+        ]
+        assert target.split(":")[2] == ("split_block" if grows else "method")
+
+
 class TestPythonSplitFunction:
     def test_later_piece_finds_the_calls_of_its_function(self, tmp_path):
         """Both `grow` have pieces of one name; the enclosing class tells them apart."""
@@ -1094,6 +1198,15 @@ class TestPythonSplitFunction:
             assert engine.find_path(pieces[1], two) is None
             assert engine.find_path(pieces[-1], two) is not None
             assert engine.find_path(pieces[-1], one) is None
+
+            # Known limit: without any call, a setter counts as part of the getter.
+            silent = setter.replace("        two(s)\n", "")
+            h.reindex_file("tool.py", f"class A:\n{getter}\n{silent}")
+            last = max(
+                (n for n in h.graph_storage.graph if ":split_block:" in n),
+                key=lambda n: int(n.split(":")[1].split("-")[0]),
+            )
+            assert engine.find_path(last, one) is not None
         finally:
             h.teardown()
 
