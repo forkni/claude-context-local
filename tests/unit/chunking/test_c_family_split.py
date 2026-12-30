@@ -204,8 +204,19 @@ def test_the_first_piece_says_what_was_split(tmp_path, source, kind):
         ("template <class T>\nusing run = T*;\n", None),
         ("template <class T>\nconstexpr bool run = sizeof(T) < 8;\n", None),
         ("template <class T>\nint Foo<T>::run = 0;\n", None),
+        ("template <class T>\nFoo(T) -> Foo<T>;\n", None),
+        ("template <class T>\nauto run(T v) -> int;\n", "function"),
     ],
-    ids=["function", "prototype", "method", "alias", "variable", "static-member"],
+    ids=[
+        "function",
+        "prototype",
+        "method",
+        "alias",
+        "variable",
+        "static-member",
+        "deduction-guide",
+        "trailing-return-type",
+    ],
 )
 def test_a_template_says_if_it_is_a_function(tmp_path, source, kind):
     (tmp_path / "a.h").write_text(source)
@@ -214,3 +225,49 @@ def test_a_template_says_if_it_is_a_function(tmp_path, source, kind):
     )
 
     assert [c.split_part for c in chunks if c.chunk_type == "template"] == [kind]
+
+
+@pytest.mark.parametrize(
+    ("source", "name", "has_body"),
+    [
+        ("template <>\nint grow<int>(int s) { return s; }\n", "grow<int>", True),
+        ("template <>\nint* grow<int*>(int* s);\n", "grow<int*>", False),
+        (
+            "template <class T>\ntemplate <class U>\nvoid Foo<T>::set(U u) { use(u); }\n",
+            "Foo<T>::set",
+            True,
+        ),
+        (
+            "template <>\ntemplate <>\nvoid Foo<int>::set<char>(char u);\n",
+            "Foo<int>::set<char>",
+            False,
+        ),
+    ],
+    ids=["specialization", "its-prototype", "member-template", "its-specialization"],
+)
+def test_a_template_function_has_its_name(tmp_path, source, name, has_body):
+    (tmp_path / "a.h").write_text(source)
+    (chunk,) = MultiLanguageChunker(root_path=str(tmp_path)).chunk_file(
+        str(tmp_path / "a.h")
+    )
+
+    assert (chunk.name, chunk.has_body, chunk.split_part) == (
+        name,
+        has_body,
+        "function",
+    )
+    assert [c.callee_name for c in chunk.calls or []] == ["use"] * ("use(" in source)
+
+
+def test_a_class_below_two_template_lines_is_a_class(tmp_path):
+    source = (
+        "template <class T>\ntemplate <class U>\n"
+        "struct Foo<T>::Bar {\n    void run() { use(); }\n};\n"
+    )
+    (tmp_path / "a.h").write_text(source)
+    chunks = MultiLanguageChunker(root_path=str(tmp_path)).chunk_file(
+        str(tmp_path / "a.h")
+    )
+
+    kinds = [c.chunk_type for c in chunks if c.chunk_type != "module_preamble"]
+    assert kinds == ["struct", "method"]

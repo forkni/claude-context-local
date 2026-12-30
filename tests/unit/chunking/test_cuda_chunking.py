@@ -15,6 +15,8 @@ blanking leaves 62 ERROR lines (3.0%); with `_CUDA_ATTRS` and `_LAUNCH_CFG`
 both blanked, 0 ERROR lines (0.0%).
 """
 
+import pytest
+
 from chunking.languages.cpp import _LAUNCH_CFG, CppChunker, CudaChunker
 from chunking.multi_language_chunker import MultiLanguageChunker
 from tests.unit.chunking.conftest import assert_length_and_newline_invariants
@@ -137,6 +139,38 @@ class TestKernelNamesAndLineNumbers:
         names = {c.metadata.get("name") for c in chunks if c.metadata.get("name")}
         assert "clampIdx" in names
         assert "reduce" in names
+
+    @pytest.mark.parametrize(
+        "head",
+        [
+            "__global__ void __launch_bounds__(256) kernel",
+            "__launch_bounds__(256, 2) __global__ void kernel",
+            "template <int N, bool B>\n__global__ void __launch_bounds__(64, B ? 6 : 8) kernel",
+            "template <class T>\n__global__ void\n__launch_bounds__(MAX(64, sizeof(T)))\nkernel",
+        ],
+        ids=["kernel", "specifier-first", "template", "nested-parentheses"],
+    )
+    def test_launch_bounds_does_not_cut_the_kernel(self, head):
+        """The macro was read as the declarator: the kernel began at its name."""
+        source = f"{head}(float* p) {{\n    p[0] = 1;\n}}\n"
+        source_bytes = source.encode("utf-8")
+        assert_length_and_newline_invariants(
+            source_bytes, self.chunker.preprocess_source_for_parse(source_bytes)
+        )
+
+        (chunk,) = self.chunker.chunk_code(source)
+
+        assert chunk.metadata["name"] == "kernel"
+        assert chunk.start_line == 1
+        # A specifier before the return type is blank for the parser, so the
+        # text can start after it.
+        assert chunk.content.startswith(("void", "template"))
+
+    def test_defined_launch_bounds_keeps_its_name(self):
+        """Headers for a host compiler define the macro away."""
+        source = b"#define __launch_bounds__(...)\nvoid f() {}\n"
+
+        assert self.chunker.preprocess_source_for_parse(source) == source
 
 
 class TestLaunchConfigNewlinePreservation:

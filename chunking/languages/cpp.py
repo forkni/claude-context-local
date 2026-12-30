@@ -36,6 +36,21 @@ def _anonymous_typedef_name(node: Any) -> Any | None:
     return None
 
 
+def _templated(node: Any) -> Any | None:
+    """What a `template_declaration` declares, below all its `template <...>` lines."""
+    while node is not None and node.type == "template_declaration":
+        node = node.named_children[-1] if node.named_children else None
+    return node
+
+
+def _is_deduction_guide(declaration: Any) -> bool:
+    """True for `Foo(T) -> Foo<T>;`: a `->` type with no `auto` before the name."""
+    declarator = declaration.child_by_field_name("declarator")
+    return declaration.child_by_field_name("type") is None and any(
+        child.type == "trailing_return_type" for child in declarator.children
+    )
+
+
 class CppChunker(_CFamilyChunker):
     """C++-specific chunker using tree-sitter.
 
@@ -128,11 +143,14 @@ class CppChunker(_CFamilyChunker):
         """
         if node.type in ("field_declaration", "declaration"):
             return declarator_is_function_shaped(node.child_by_field_name("declarator"))
-        if node.type == "template_declaration" and any(
-            child.type in ("class_specifier", "struct_specifier", "union_specifier")
-            for child in node.children
-        ):
-            return False
+        if node.type == "template_declaration":
+            templated = _templated(node)
+            if templated is not None and templated.type in (
+                "class_specifier",
+                "struct_specifier",
+                "union_specifier",
+            ):
+                return False
         return super().should_chunk_node(node)
 
     # ------------------------------------------------------------------
@@ -153,8 +171,15 @@ class CppChunker(_CFamilyChunker):
             )
             if name is not None:
                 metadata["name"] = name
+            # Only a function has a `has_body`. Under a `template <...>`, a
+            # `declaration` can also be a variable or a deduction guide.
             # `= default` and `= delete` count: no other body can exist.
-            metadata["has_body"] = node.type == "function_definition"
+            if node.type == "function_definition":
+                metadata["has_body"] = True
+            elif declarator_is_function_shaped(
+                node.child_by_field_name("declarator")
+            ) and not _is_deduction_guide(node):
+                metadata["has_body"] = False
 
         elif node.type in ("class_specifier", "struct_specifier", "union_specifier"):
             for child in node.children:
@@ -253,7 +278,8 @@ class CppChunker(_CFamilyChunker):
         # covers a templated alias (`template<class T> using Ptr = T*;`) --
         # both previously fell through this scan unmatched and chunked
         # nameless despite `extract_metadata` already having working
-        # handlers for both node types.
+        # handlers for both node types. `template_declaration` is the second
+        # `template <...>` line of a class template's member template.
         if node.type == "template_declaration":
             metadata["is_template"] = True
             for child in node.children:
@@ -261,18 +287,12 @@ class CppChunker(_CFamilyChunker):
                     "function_definition",
                     "declaration",
                     "alias_declaration",
+                    "template_declaration",
                 ):
                     child_metadata = self.extract_metadata(child, source)
                     if "name" in child_metadata:
                         metadata["name"] = child_metadata["name"]
-                    # `template <class T> constexpr bool small = ...;` is a
-                    # `declaration` too, but no function.
-                    if child.type == "function_definition" or (
-                        child.type == "declaration"
-                        and declarator_is_function_shaped(
-                            child.child_by_field_name("declarator")
-                        )
-                    ):
+                    if "has_body" in child_metadata:
                         metadata["has_body"] = child_metadata["has_body"]
                     if "calls" in child_metadata:
                         # Propagates a templated function's calls up to the

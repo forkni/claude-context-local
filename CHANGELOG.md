@@ -66,6 +66,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   went to another function of that name. In a C++ project with 277 of them, 282 calls to a template now
   have an exact target. The file summary names them too. **Reindex C++ projects in full.**
 
+- **C++ template specializations have a name, and CUDA kernels keep their first line**
+  ([ADR-0060](docs/adr/0060-c-family-call-edge-tier.md)) — `template <> int grow<int>(int)` was stored
+  without a name, and a member with two `template <...>` lines was not in the call graph. A deduction guide
+  (`Foo(T) -> Foo<T>;`) no longer counts as a function. A kernel with `__launch_bounds__(...)` before its
+  name was cut there: its text had no return type, and its `template <...>` line was a chunk of its own.
+  **Reindex C++ and CUDA projects in full.**
+
 - **Search sees all of a large Rust function**
   ([ADR-0098](docs/adr/0098-split-large-c-family-functions.md)) — a function over 100 lines is stored in
   pieces, as in C++. In a Rust project of 5,429 files, 4.7% of the function text was in no embedding; now
