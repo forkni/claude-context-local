@@ -1209,7 +1209,8 @@ class GraphIntegration:
         # --- Per-file AST cache ---
         if file_path not in self._file_ast_cache:
             try:
-                src = Path(file_path).read_text(encoding="utf-8", errors="replace")
+                # ast.parse refuses a byte order mark in a string
+                src = Path(file_path).read_text(encoding="utf-8-sig", errors="replace")
                 try:
                     tree = ast.parse(src)
                 except SyntaxError:

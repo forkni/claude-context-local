@@ -91,7 +91,7 @@ class _RoundtripHarness:
     def reindex_file(self, relative_name: str, text: str) -> None:
         """Index one changed file, as the incremental indexer handles it."""
         path = self.project_path / relative_name
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         stale = [c for c in self.store.keys() if c.startswith(f"{relative_name}:")]  # noqa: SIM118
         self.store.delete_batch(stale)
         self.graph_storage.remove_file_nodes(relative_name)
@@ -1287,6 +1287,25 @@ class TestPythonSplitFunction:
 
             assert any(":split_block:large" in n for n in graph)
             assert calls["large"] == calls["small"] == {"argparse.ArgumentParser"}
+        finally:
+            h.teardown()
+
+    def test_a_file_with_a_byte_order_mark_has_calls(self, tmp_path):
+        """Editors on Windows write the mark, and ast.parse refuses it in a string."""
+        steps = "".join(f"    s = s * {i} - {i} * other\n" for i in range(400))
+        h = _make_harness(tmp_path)
+        try:
+            h.reindex_file(
+                "tool.py", f"\ufeffdef large(s):\n{steps}    return leaf(s)\n"
+            )
+            calls = {
+                c
+                for n in h.graph_storage.graph
+                if n.endswith(":split_block:large")
+                for c in h.graph_storage.get_callees(n)
+            }
+
+            assert calls == {"leaf"}
         finally:
             h.teardown()
 
