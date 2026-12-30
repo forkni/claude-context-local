@@ -18,7 +18,11 @@ from unittest.mock import patch
 
 import pytest
 
-from mcp_server.index_freshness import build_change_detector, compute_index_freshness
+from mcp_server.index_freshness import (
+    build_change_detector,
+    compute_index_freshness,
+    pending_code_changes,
+)
 from merkle.snapshot_manager import SnapshotManager
 
 
@@ -116,3 +120,18 @@ def test_build_change_detector_is_constructed_with_supported_extensions(project)
 
     assert detector.supported_extensions
     assert ".py" in detector.supported_extensions
+
+
+def test_pending_code_changes_names_only_code_files(project):
+    """A changed document has no chunks, so it does not make a benchmark invalid."""
+    assert pending_code_changes(str(project)) is None
+
+    detector, snapshot_mgr = build_change_detector(str(project))
+    _changes, current_dag = detector.detect_changes_from_snapshot(str(project))
+    snapshot_mgr.save_snapshot(current_dag)
+    (project / "notes.md").write_text("# notes")
+    assert pending_code_changes(str(project)) == []
+
+    (project / "main.py").write_text("# main, changed")
+    (project / "util.py").unlink()
+    assert pending_code_changes(str(project)) == ["main.py", "util.py"]

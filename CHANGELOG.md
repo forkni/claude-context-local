@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A search no longer indexes a sudden mass of new files** — from 200 new code files that are also at
   least half of the indexed ones, it answers from the last index, without later edits, and names the new folders. The
   launcher's STALE line also names them, with the number of code files.
+- **The search benchmark stops when code changed after the last index run** — the scores would not fit the
+  code. `--allow-stale-index` runs it anyway. `--deterministic-gpu` now warns that its scores do not compare
+  with the baseline.
+- **`audit_golden_dataset.py` compares the "what calls X" questions with the call graph** — it names direct
+  answers without a label and labels without a link, for a person to check.
 
 ### Fixed
 
