@@ -5,6 +5,10 @@ import pytest
 from chunking.file_summarizer import collect_symbol_summary
 from chunking.languages.python import PythonChunker
 from chunking.multi_language_chunker import MultiLanguageChunker
+from embeddings.document_composer import (
+    EmbeddingDocumentComposer,
+    EmbeddingDocumentPolicy,
+)
 from search.config import ChunkingConfig
 
 
@@ -71,6 +75,44 @@ def test_the_embedding_holds_every_piece_of_one_huge_statement(source):
     assert max(len(p.content) for p in pieces) < 5500
     text = "\n".join(p.content for p in pieces)
     assert [text.count(f" {i} * other  # Why.") for i in range(_COUNT)] == [1] * _COUNT
+
+
+def test_the_embedding_text_has_every_statement(tmp_path):
+    """The imports and the docstring take their share of the 6,000 characters."""
+    path = tmp_path / "big.py"
+    path.write_text(
+        "import os\nimport sys\nfrom pathlib import Path\n\n\ndef big(value):\n"
+        f'    """{"Say what it does. " * 30}"""\n'
+        f"    with lock:\n{_statements('        ')}"
+    )
+    chunks = MultiLanguageChunker(root_path=str(tmp_path)).chunk_file(str(path))
+    composer = EmbeddingDocumentComposer()
+    texts = [
+        composer.compose(c, EmbeddingDocumentPolicy())
+        for c in chunks
+        if c.chunk_type == "split_block"
+    ]
+
+    assert len(texts) > 1
+    assert all("from pathlib import Path" in text for text in texts)
+    assert max(map(len, texts)) <= 6000
+    text = "\n".join(texts)
+    assert [text.count(f" {i} * other  # Why.") for i in range(_COUNT)] == [1] * _COUNT
+
+
+def test_a_piece_is_measured_in_characters():
+    """A letter that takes two bytes counts once, as it does in the embedding."""
+
+    def lines(letter):
+        # 150 lines of 30 characters: 4,500 characters, but 5,700 bytes with "é".
+        loop = "".join(f"        value = '{letter * 8}{i:03}'\n" for i in range(150))
+        source = f"def big(value):\n    with lock:\n{loop}"
+        return [
+            (c.start_line, c.end_line)
+            for c in PythonChunker().chunk_code(source, ChunkingConfig())
+        ]
+
+    assert lines("é") == lines("e")
 
 
 def test_a_comment_stays_with_the_statement_under_it():

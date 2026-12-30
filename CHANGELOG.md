@@ -78,6 +78,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `argparse.ArgumentParser()` was stored as `ArgumentParser` and an imported function could match others
   of its name. In this repository 650 of 5,022 such calls change. **Reindex Python projects in full.**
 
+- **Large Python functions in a file with a byte order mark have callers and callees** — the call
+  reader refused such a file, so only the calls that another tool found were stored. In one project 1,278
+  of 1,793 calls were missing, in another 519 of 723. **Reindex Python projects in full.**
+
 - **File summaries name large functions** — a function that is stored in pieces was missing from the summary
   of its file. **Reindex in full** to get the new summaries.
 

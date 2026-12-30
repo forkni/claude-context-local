@@ -77,3 +77,6 @@ function text was in no embedding. The longest function has 4,320 lines.
 - Still cut: a function that is one huge value (a table in an initializer, a macro call), a function of at
   most 100 lines that is longer than the embedding, and one that
   stays whole because two of its pieces would have the same lines (none in voro-engine or hyprzero).
+- Also cut: a Python function whose decorators and signature are very long. Every piece repeats them, and
+  keeps at least 2,500 characters for the body, so over about 3,500 characters part of each piece is in no
+  embedding.
