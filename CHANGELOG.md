@@ -87,6 +87,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reader refused such a file, so only the calls that another tool found were stored. In one project 1,278
   of 1,793 calls were missing, in another 519 of 723. **Reindex Python projects in full.**
 
+- **A Python class is linked to a base class whose name starts with `_`** — `class CppChunker(_CFamilyChunker)`
+  had no `inherits` link, so `find_connections` on the base class did not list the class as a child. A large
+  Python project gains 43 such links. **Reindex Python projects in full.**
+
 - **File summaries name large functions** — a function that is stored in pieces was missing from the summary
   of its file. **Reindex in full** to get the new summaries.
 
