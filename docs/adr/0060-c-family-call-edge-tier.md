@@ -284,3 +284,12 @@ tree-sitter tier).
   have other candidates, and 5 `exact` links moved from an unrelated file to the template beside the
   caller. 18 went from `exact` to `ambiguous`: overloads of which one is a template, mostly in the OptiX
   headers. The templates themselves have 486 `exact` and 256 `ambiguous` calls that were missing.)*
+- *(Update 2026-12-30, second: a specialization (`template <> int grow<int>(int)`) is named with its
+  arguments, `grow<int>`, and a member with two `template <...>` lines is a node. A bare call `grow(s)`
+  binds to the template and not to its specialization, because a name lookup in C++ does not find a
+  specialization. An explicit `grow<int>(s)` binds to the template too, because a call is stored without its
+  template arguments: the specialization shows no callers. A deduction guide has no `has_body`, so it is no node. `__launch_bounds__(...)` is blanked
+  before the parse, as the other CUDA specifiers are (ADR-0054): the grammar took it for the declarator and
+  cut the kernel there. Measured on voro-engine: 40 kernel chunks have the start of their signature again,
+  10 `template <...>` lines are part of their kernel and no chunk of their own, 4 specializations have a
+  name, and no call was gained or lost. cuda-link: no change.)*

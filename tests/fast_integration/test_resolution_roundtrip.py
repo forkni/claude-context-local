@@ -518,6 +518,20 @@ CPP_BINDING_CASES: dict[str, tuple[dict[str, str], list[tuple[str, str]]]] = {
         },
         [("own.h:2-2:method:F.grow", "exact")],
     ),
+    # A name lookup in C++ finds the template, never a specialization of it.
+    "template-not-its-specialization": (
+        {
+            "own.cpp": "template <class T>\nT grow(T s) { return s; }\n"
+            "template <>\nint grow<int>(int s) { return s + 1; }\n" + _USE_GROW,
+        },
+        [("own.cpp:1-2:template:grow", "exact")],
+    ),
+    "deduction-guide-is-no-function": (
+        {
+            "own.cpp": "template <class T>\ngrow(T) -> grow<T>;\n" + _USE_GROW,
+        },
+        [],
+    ),
     "template-alias-is-no-function": (
         {
             "own.cpp": "template <class T>\nusing grow = Box<T>;\n" + _USE_GROW,

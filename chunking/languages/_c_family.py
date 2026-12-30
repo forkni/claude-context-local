@@ -56,6 +56,8 @@ _ParseFn = Callable[[bytes], Any]
 #: Terminal node types that carry a declarator's name directly.
 #: qualified_identifier: out-of-class definitions (`Foo::getPtr`).
 #: destructor_name: `~Foo`. operator_name: `operator=`, `operator+`, etc.
+#: template_function: a specialization (`template <> int grow<int>(int)`), named
+#: with its arguments, as `ns::grow<int>` is.
 _TERMINAL_DECLARATOR_TYPES = frozenset(
     {
         "identifier",
@@ -63,6 +65,7 @@ _TERMINAL_DECLARATOR_TYPES = frozenset(
         "qualified_identifier",
         "destructor_name",
         "operator_name",
+        "template_function",
     }
 )
 
@@ -311,6 +314,15 @@ _CUDA_ATTRS = re.compile(
     rb"|__restrict__|__constant__|__shared__|__managed__)\b"
 )
 
+#: `__launch_bounds__(256)` between a kernel's return type and its name. The
+#: grammar reads it as the declarator, so the kernel's chunk began at its name:
+#: the text before it was cut off, and a `template <...>` became a nameless chunk.
+#: Two levels of parentheses fit in the arguments (`MAX(64, sizeof(T))`).
+_LAUNCH_BOUNDS = re.compile(
+    rb"(#[ \t]*(?:define|undef)[ \t]+)?"
+    rb"\b__launch_bounds__\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
+)
+
 
 def _blank_cuda_specifier(match: re.Match[bytes]) -> bytes:
     """Blank a CUDA specifier unless it is the name a `#define` declares."""
@@ -327,6 +339,7 @@ def neutralize_cuda_specifiers(source_bytes: bytes) -> bytes:
     un-rewritten source, per `LanguageChunker.preprocess_source_for_parse`'s
     contract). Length- and newline-position-preserving.
     """
+    source_bytes = _LAUNCH_BOUNDS.sub(_blank_cuda_specifier, source_bytes)
     return _CUDA_ATTRS.sub(_blank_cuda_specifier, source_bytes)
 
 
