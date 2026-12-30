@@ -153,6 +153,8 @@ class CppChunker(_CFamilyChunker):
             )
             if name is not None:
                 metadata["name"] = name
+            # `= default` and `= delete` count: no other body can exist.
+            metadata["has_body"] = node.type == "function_definition"
 
         elif node.type in ("class_specifier", "struct_specifier", "union_specifier"):
             for child in node.children:
@@ -263,6 +265,8 @@ class CppChunker(_CFamilyChunker):
                     child_metadata = self.extract_metadata(child, source)
                     if "name" in child_metadata:
                         metadata["name"] = child_metadata["name"]
+                    if "has_body" in child_metadata:
+                        metadata["has_body"] = child_metadata["has_body"]
                     if "calls" in child_metadata:
                         # Propagates a templated function's calls up to the
                         # template_declaration chunk itself -- the walk above

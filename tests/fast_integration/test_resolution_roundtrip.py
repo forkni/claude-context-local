@@ -81,6 +81,22 @@ class _RoundtripHarness:
             self.graph.add_chunk(chunk_id, entry["metadata"])
         self.graph.resolve_call_edges(self.store)
 
+    def reindex_file(self, relative_name: str, text: str) -> None:
+        """Index one changed file, as the incremental indexer handles it."""
+        path = self.project_path / relative_name
+        path.write_text(text)
+        stale = [c for c in self.store.keys() if c.startswith(f"{relative_name}:")]  # noqa: SIM118
+        self.store.delete_batch(stale)
+        self.graph_storage.remove_file_nodes(relative_name)
+        for i, chunk in enumerate(self.chunker.chunk_file(str(path))):
+            chunk_id = CodeEmbedder._build_chunk_id(chunk)
+            metadata = CodeEmbedder._build_chunk_metadata(chunk)
+            metadata.pop("content", None)
+            self.store.set(chunk_id, 100 + i, metadata)
+            self.graph.add_chunk(chunk_id, metadata)
+        self.store.commit()
+        self.graph.resolve_call_edges(self.store)
+
     def resolved_chunk_id(self, chunk_id_suffix: str) -> str:
         """Return the single node chunk_id ending in the given suffix."""
         matches = [
@@ -528,6 +544,81 @@ CPP_BINDING_CASES: dict[str, tuple[dict[str, str], list[tuple[str, str]]]] = {
         },
         [("other.cpp:1-1:function:grow", "exact")],
     ),
+    # Two functions with a body are two functions, whatever their names.
+    "own-body-not-the-namesake-elsewhere": (
+        {
+            "own.h": "inline int grow(int s) { return s; }\ninline " + _USE_GROW,
+            "other.cpp": "bool grow(int n) { return n > 0; }\n",
+        },
+        [("own.h:1-1:function:grow", "exact")],
+    ),
+    "included-body-not-the-namesake-elsewhere": (
+        {
+            "tool.h": "inline int grow(int s) { return s; }\n",
+            "other.cpp": "bool grow(int n) { return n > 0; }\n",
+            "app.cpp": '#include "tool.h"\n' + _USE_GROW,
+        },
+        [("tool.h:1-1:function:grow", "exact")],
+    ),
+    "declared-in-a-source-file-body-in-a-header": (
+        {
+            "app.cpp": "int grow(int s);\n",
+            "body.h": "int grow(int s) { return s; }\n",
+            "worker.h": "inline " + _USE_GROW,
+        },
+        [("body.h:1-1:function:grow", "exact")],
+    ),
+    # The body, and a stub of the same name in a test: nothing tells them apart.
+    "declared-here-two-bodies-elsewhere": (
+        {
+            "app.cpp": "int grow(int s);\n" + _USE_GROW,
+            "body.h": "int grow(int s) { return s; }\n",
+            "stub_test.cpp": "int grow(int) { return 0; }\n",
+        },
+        [
+            ("app.cpp:1-1:function:grow", "ambiguous"),
+            ("body.h:1-1:function:grow", "ambiguous"),
+            ("stub_test.cpp:1-1:function:grow", "ambiguous"),
+        ],
+    ),
+    "declared-only": (
+        {
+            "tool.h": "int grow(int s);\n",
+            "tool.cpp": "int grow(int s);\n",
+            "app.cpp": '#include "tool.h"\n' + _USE_GROW,
+        },
+        [("tool.cpp:1-1:function:grow", "exact")],
+    ),
+    # A source file that only declares the function does not define it.
+    "declared-in-a-source-file": (
+        {
+            "own.inl": "inline int grow(int s) { return s; }\ninline " + _USE_GROW,
+            "app.cpp": "int grow(int s);\n",
+        },
+        [("own.inl:1-1:function:grow", "exact")],
+    ),
+    "forward-declared-in-the-own-source-file": (
+        {
+            "app.cpp": "static int grow(int s);\n"
+            + _USE_GROW
+            + "static int grow(int s) { return s; }\n",
+            "other.cpp": "static int grow(int n) { return n + 1; }\n",
+        },
+        [("app.cpp:3-3:function:grow", "exact")],
+    ),
+    # One overload has its body here, the other in the source file.
+    "overload-here-and-elsewhere": (
+        {
+            "own.h": "struct F {\n    int grow(int s);\n"
+            "    int grow(float s) { return 1; }\n    " + _USE_GROW + "};\n",
+            "other.cpp": "int F::grow(int s) { return s; }\n",
+        },
+        [
+            ("other.cpp:1-1:function:F::grow", "ambiguous"),
+            ("own.h:2-2:method:F.grow", "ambiguous"),
+            ("own.h:3-3:method:F.grow", "ambiguous"),
+        ],
+    ),
     "local-declared-after-the-call": (
         {
             "other.cpp": "int grow(int n) { return n; }\n",
@@ -566,6 +657,31 @@ class TestCppCallBinding:
         finally:
             h.teardown()
 
+    def test_index_without_has_body_keeps_the_own_source_file(self, tmp_path):
+        """A server update must not cost an old index its exact links."""
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in (
+                ("app.cpp", "int grow(int s) { return s; }\n" + _USE_GROW),
+                ("other.cpp", "bool grow(int n) { return n > 0; }\n"),
+            ):
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            for chunk_id, entry in list(h.store.items()):
+                metadata = dict(entry["metadata"])
+                metadata.pop("has_body", None)
+                h.store.set(chunk_id, entry["index_id"], metadata)
+            h.store.commit()
+            h.build_graph_from_persisted()
+
+            caller = h.resolved_chunk_id(":function:use")
+            bound = [
+                (c, h.confidence(caller, c)) for c in h.callees_of(caller) if ":" in c
+            ]
+            assert bound == [("app.cpp:1-1:function:grow", "exact")]
+        finally:
+            h.teardown()
+
     def test_include_added_later_binds_like_a_full_index(self, tmp_path):
         """The rules read the caller's `#include` lines from the graph's own
         include nodes, so an incremental pass sees them too."""
@@ -578,25 +694,50 @@ class TestCppCallBinding:
                 h.index_file(name)
             h.build_graph_from_persisted()
 
-            # One changed file, as the incremental indexer handles it.
-            (tmp_path / "app.cpp").write_text('#include "a.h"\n' + _USE_GROW)
-            stale = [c for c in h.store.keys() if c.startswith("app.cpp:")]  # noqa: SIM118
-            h.store.delete_batch(stale)
-            h.graph_storage.remove_file_nodes("app.cpp")
-            for i, chunk in enumerate(h.chunker.chunk_file(str(tmp_path / "app.cpp"))):
-                chunk_id = CodeEmbedder._build_chunk_id(chunk)
-                metadata = CodeEmbedder._build_chunk_metadata(chunk)
-                metadata.pop("content", None)
-                h.store.set(chunk_id, 100 + i, metadata)
-                h.graph.add_chunk(chunk_id, metadata)
-            h.store.commit()
-            h.graph.resolve_call_edges(h.store)
+            h.reindex_file("app.cpp", '#include "a.h"\n' + _USE_GROW)
 
             caller = h.resolved_chunk_id(":function:use")
             bound = sorted(
                 (c, h.confidence(caller, c)) for c in h.callees_of(caller) if ":" in c
             )
             assert bound == expected
+        finally:
+            h.teardown()
+
+    @pytest.mark.parametrize(
+        ("before", "after", "bound_to"),
+        [
+            ("int grow(int s);\n", "inline int grow(int s) { return s; }\n", "tool.h"),
+            (
+                "inline int grow(int s) { return s; }\n",
+                "int grow(int s);\n",
+                "tool.cpp",
+            ),
+        ],
+        ids=["gains-a-body", "loses-its-body"],
+    )
+    def test_changed_header_moves_the_calls_of_other_files(
+        self, tmp_path, before, after, bound_to
+    ):
+        """Only the header changes; its chunk keeps its lines, kind and name."""
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in (
+                ("tool.h", before),
+                ("tool.cpp", "int grow(int s) { return s; }\n"),
+                ("app.cpp", '#include "tool.h"\n' + _USE_GROW),
+            ):
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            h.build_graph_from_persisted()
+
+            h.reindex_file("tool.h", after)
+
+            caller = h.resolved_chunk_id(":function:use")
+            bound = [
+                (c, h.confidence(caller, c)) for c in h.callees_of(caller) if ":" in c
+            ]
+            assert bound == [(f"{bound_to}:1-1:function:grow", "exact")]
         finally:
             h.teardown()
 

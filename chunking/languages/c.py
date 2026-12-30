@@ -48,6 +48,7 @@ class CChunker(_CFamilyChunker):
             )
             if name is not None:
                 metadata["name"] = name
+            metadata["has_body"] = True
             metadata["calls"] = extract_call_sites(node, get_text)
 
         # Extract struct/union/enum name

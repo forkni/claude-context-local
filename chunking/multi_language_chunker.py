@@ -1089,6 +1089,7 @@ class MultiLanguageChunker:
                 complexity_score=tchunk.metadata.get("complexity_score", 0),
                 tags=tags,
                 language=tchunk.language,
+                has_body=tchunk.metadata.get("has_body"),
             )
 
             # Assign chunk_id to the chunk

@@ -36,6 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pointer is no longer a call of a project function. `.c` counts as a source file. **Reindex C and C++
   projects in full** to get the new edges.
 
+- **The index knows if a C or C++ function has a body** ([ADR-0060](docs/adr/0060-c-family-call-edge-tier.md)) —
+  an inline function in the caller's header and another function of that name in a `.cpp` looked like a
+  declaration and its definition, so the call was bound as `exact` to the `.cpp`. A function with a body
+  near the call is now the target. A forward declaration no longer makes a call ambiguous, and a call that
+  only a stub in a test file could match is no longer `exact`. **Reindex C and C++ projects in full.**
+
 - **A call by name no longer links two languages that cannot call each other** — `find_connections`
   listed a Rust call of `run` as a caller of the Python function `run` when no other function had the name,
   showed the callers of that call as exact indirect callers, and listed the Python function as a callee.

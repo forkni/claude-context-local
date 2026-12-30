@@ -605,6 +605,8 @@ class CodeEmbedder:
         # Only merged chunks carry member provenance; keep ordinary records lean.
         if chunk.merged_from:
             metadata["merged_from"] = chunk.merged_from
+        if chunk.has_body is not None:
+            metadata["has_body"] = chunk.has_body
         return metadata
 
     def embed_chunk(self, chunk: CodeChunk) -> EmbeddingResult:

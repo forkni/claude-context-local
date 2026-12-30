@@ -26,6 +26,7 @@ from graph.schema import (
     EDGE_ATTR_LINE,
     EDGE_ATTR_TYPE,
     NODE_ATTR_FILE,
+    NODE_ATTR_HAS_BODY,
     NODE_ATTR_IS_CALL_TARGET,
     NODE_ATTR_IS_TARGET_NAME,
     NODE_ATTR_LANGUAGE,
@@ -139,14 +140,15 @@ def is_ambiguous_call_edge(edge_data: dict) -> bool:
 class NodeChanges:
     """Chunk nodes added and removed since the last ``take_node_changes()``.
 
-    ``added`` and ``removed`` map a chunk id to its ``(name, language)``. A
+    ``added`` and ``removed`` map a chunk id to its ``(name, language,
+    has_body)``; ``has_body`` is None when the node does not say. A
     chunk id holds the chunk's line range, so a chunk that only moved is in
     both. ``cut_off_calls`` are the call edges that went away with a removed
     callee, as ``(caller id, callee id, edge attributes)``.
     """
 
-    added: dict[str, tuple[str, str]] = field(default_factory=dict)
-    removed: dict[str, tuple[str, str]] = field(default_factory=dict)
+    added: dict[str, tuple[str, str, bool | None]] = field(default_factory=dict)
+    removed: dict[str, tuple[str, str, bool | None]] = field(default_factory=dict)
     cut_off_calls: list[tuple[str, str, dict[str, Any]]] = field(default_factory=list)
 
 
@@ -334,7 +336,11 @@ class CodeGraphStorage:
             self._name_index[name] = []
         if chunk_id not in self._name_index[name]:
             self._name_index[name].append(chunk_id)
-        self._node_changes.added[chunk_id] = (name, language)
+        self._node_changes.added[chunk_id] = (
+            name,
+            language,
+            kwargs.get(NODE_ATTR_HAS_BODY),
+        )
         self._bump_version()
 
     def take_node_changes(self) -> NodeChanges:
@@ -1256,6 +1262,7 @@ class CodeGraphStorage:
                 changes.removed[node_id] = (
                     attrs.get(NODE_ATTR_NAME, ""),
                     attrs.get(NODE_ATTR_LANGUAGE, ""),
+                    attrs.get(NODE_ATTR_HAS_BODY),
                 )
             # Clean _name_index before removing the node
             node_name = attrs.get("name")

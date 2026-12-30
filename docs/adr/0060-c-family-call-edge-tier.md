@@ -253,7 +253,22 @@ tree-sitter tier).
   links to ambiguous candidates 153,539 -> 137,765; cuda-link 3,664 -> 3,603 calls, `exact`
   909 -> 918, links to ambiguous candidates 1,448 -> 1,402. These counts hold only chunks that have a
   graph node; the 141,546 calls of the two updates above also count `template` chunks, which have none.
-  Not solved, because a graph node does not say if its chunk has a body: two bodies with one symbol
-  still bind to the one in a source file. A rule may read only the caller's own chunk and file and the
+  Two bodies with one symbol still bound to the one in a source file; see the next update. A rule may
+  read only the caller's own chunk and file and the
   file, kind and symbol of the candidates; `_match_definitions` resolves a caller again only when one
   of these changes. A full reindex is needed for the chunker change.)*
+- *(Update 2026-12-29: a C/C++ function chunk now states whether it has a body. The chunker sets
+  `has_body` (True for a `function_definition`, `= default` and `= delete` included; False for a
+  declaration), and the chunk metadata, the graph node and `NodeChanges` carry it, so an incremental
+  pass resolves the callers again when a function gains or loses its body. `_definitions_of` uses it:
+  a function with a body beside the call is the one meant; a declaration in a header leads to a body in
+  a source file, else in a header; a declaration in a source file, or none beside the call, leads to the
+  only body, and two bodies are a tie (`ambiguous`). Without the flag (an index from before it) a
+  candidate in a source file counts as a body, which gives nearly the links of before. Measured on
+  voro-engine, 133,294 calls: `exact` 42,197 -> 43,843. 185 calls moved to another target, mostly from
+  a stub in a test or a forward declaration to the real function. 2,119 calls went from `ambiguous` to
+  `exact`; in 1,017 of them only a declaration of the same function was dropped, and 24 of 24 sampled
+  pairs of the rest were right. 473 calls went from `exact` to `ambiguous`, nearly all from a CUDA stub
+  in one test file that the caller does not include. cuda-link: no change. Not solved: overloads with
+  one symbol, of which one has its body in the header, are a tie, because the call's arguments are not
+  read.)*
