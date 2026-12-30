@@ -132,6 +132,7 @@ def test_a_short_function_stays_whole():
         (f"struct S {{\n{_PLAIN}}};\n", "method"),
         (f"template <class T>\n{_PLAIN}", "function"),
         (f"struct S {{\ntemplate <class T>\n{_PLAIN}}};\n", "method"),
+        ("template <class T>\n" + _PLAIN.replace("big", "S<T>::big", 1), "function"),
     ],
     ids=[
         "free-function",
@@ -139,6 +140,7 @@ def test_a_short_function_stays_whole():
         "in-a-class",
         "template",
         "template-in-a-class",
+        "template-member-outside-its-class",
     ],
 )
 def test_the_first_piece_says_what_was_split(tmp_path, source, kind):

@@ -177,8 +177,8 @@ class CentralityRanker:
             scores = {}
 
         # The calls of a split function are on its first piece; a search can find any.
-        for node, part in storage.graph.nodes(data=NODE_ATTR_SPLIT_PART):
-            if part == "rest":
+        for node, attrs in GraphView(storage).nodes_with_attrs():
+            if attrs.get(NODE_ATTR_SPLIT_PART) == "rest":
                 scores[node] = scores.get(function_node(storage, node), 0.0)
 
         storage.set_cached_centrality(cache_key, version_at_start, scores)

@@ -1065,6 +1065,31 @@ class TestPythonSplitFunction:
         finally:
             h.teardown()
 
+    @pytest.mark.parametrize(
+        "small",
+        [
+            "@overload\ndef grow(s: int) -> int: ...\n",
+            "def grow(s):\n    return s\n",
+        ],
+        ids=["overload-stub", "earlier-definition"],
+    )
+    def test_small_function_of_the_same_name_is_not_the_first_piece(
+        self, tmp_path, small
+    ):
+        body = "".join(f"    if s > {i}:\n        s -= {i}\n" for i in range(400))
+        h = _make_harness(tmp_path)
+        try:
+            (tmp_path / "tool.py").write_text(f"{small}\ndef grow(s):\n{body}")
+            h.index_file("tool.py")
+            h.build_graph_from_persisted()
+            pieces = [n for n in h.graph_storage.graph if ":split_block:" in n]
+            first = min(pieces, key=lambda n: int(n.split(":")[1].split("-")[0]))
+
+            assert len(pieces) > 1
+            assert {function_node(h.graph_storage, p) for p in pieces} == {first}
+        finally:
+            h.teardown()
+
 
 class TestBuiltinFalsePositiveGuard:
     """Regression: calls to builtins/common stdlib methods must not produce a

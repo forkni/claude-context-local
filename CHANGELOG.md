@@ -48,7 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   chunk, and the embedding holds about 6,000 characters of a chunk. In a C++ project of 831 files, 23% of
   the function text was in no embedding; now it is 1.2%. Such a function, also a function template, is
   stored in pieces, as in Python and GLSL, and stays one function in the call graph. The pieces have the
-  type `split_block`, so a search with `chunk_type="function"` or `"method"` does not return them.
+  type `split_block`, so a search with `chunk_type="function"`, `"method"` or `"template"` does not return
+  them. Every piece gets the ranking boost of the function for its place in the call graph.
   **Reindex C and C++ projects in full.**
 
 - **Every piece of a large Python function shows its callers and callees**

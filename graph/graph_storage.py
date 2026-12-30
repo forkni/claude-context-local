@@ -85,20 +85,22 @@ def function_node(storage: "CodeGraphStorage", chunk_id: str) -> str:
         return chunk_id
 
     def place(node: str) -> tuple[str, int, str]:
-        path, lines, symbol = node.split(":", 2)
-        return path, int(lines.partition("-")[0]), symbol
+        path, lines, kind_and_symbol = node.split(":", 2)
+        return path, int(lines.partition("-")[0]), kind_and_symbol
 
-    path, line, symbol = place(piece)
+    # The kind is `split_block`: a small function of the same name is no candidate.
+    path, line, kind_and_symbol = place(piece)
     before = [
         node
         for node in storage.get_nodes_by_name(attrs[NODE_ATTR_NAME])
         if node.startswith(f"{path}:")
         and nodes[node].get(NODE_ATTR_SPLIT_PART) != "rest"
-        and place(node)[2] == symbol
+        and place(node)[2] == kind_and_symbol
         and place(node)[1] <= line
     ]
     # C++ overloads share the name: the piece belongs to the last one that starts
-    # before it. Python does not mark the first piece, and has no overloads.
+    # before it. Python does not mark the first piece, so two large functions of
+    # one name in one file count as one.
     pick = min if part is None else max
     return pick(before, key=lambda node: place(node)[1], default=chunk_id)
 
