@@ -259,11 +259,16 @@ def test_a_template_function_has_its_name(tmp_path, source, name, has_body):
     assert [c.callee_name for c in chunk.calls or []] == ["use"] * ("use(" in source)
 
 
-def test_a_class_below_two_template_lines_is_a_class(tmp_path):
-    source = (
-        "template <class T>\ntemplate <class U>\n"
-        "struct Foo<T>::Bar {\n    void run() { use(); }\n};\n"
-    )
+@pytest.mark.parametrize(
+    "source",
+    [
+        "// Doc.\ntemplate <class T>\ntemplate <class U>\nstruct Foo<T>::Bar {\n    void run() { use(); }\n};\n",
+        "// Doc.\ntemplate <class T>\nstruct Bar {\n    void run() { use(); }\n} /* Bar */;\n",
+        "// Doc.\ntemplate <class T>\nstruct Bar {\n    void run() { use(); }\n    Bar(int) -> Bar<int>;\n};\n",
+    ],
+    ids=["two-template-lines", "comment-before-semicolon", "deduction-guide-inside"],
+)
+def test_a_templated_class_is_a_class(tmp_path, source):
     (tmp_path / "a.h").write_text(source)
     chunks = MultiLanguageChunker(root_path=str(tmp_path)).chunk_file(
         str(tmp_path / "a.h")
@@ -271,3 +276,4 @@ def test_a_class_below_two_template_lines_is_a_class(tmp_path):
 
     kinds = [c.chunk_type for c in chunks if c.chunk_type != "module_preamble"]
     assert kinds == ["struct", "method"]
+    assert "Doc." in chunks[0].docstring

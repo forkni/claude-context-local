@@ -39,7 +39,9 @@ def _anonymous_typedef_name(node: Any) -> Any | None:
 def _templated(node: Any) -> Any | None:
     """What a `template_declaration` declares, below all its `template <...>` lines."""
     while node is not None and node.type == "template_declaration":
-        node = node.named_children[-1] if node.named_children else None
+        # A comment can stand between the class and its `;`.
+        declared = [c for c in node.named_children if c.type != "comment"]
+        node = declared[-1] if declared else None
     return node
 
 
@@ -142,7 +144,9 @@ class CppChunker(_CFamilyChunker):
             True if node should become its own chunk.
         """
         if node.type in ("field_declaration", "declaration"):
-            return declarator_is_function_shaped(node.child_by_field_name("declarator"))
+            return declarator_is_function_shaped(
+                node.child_by_field_name("declarator")
+            ) and not _is_deduction_guide(node)
         if node.type == "template_declaration":
             templated = _templated(node)
             if templated is not None and templated.type in (
@@ -314,11 +318,13 @@ class CppChunker(_CFamilyChunker):
 
         # A doc comment is a sibling of the node it documents, as in GLSL;
         # fold it into the CodeChunk.docstring channel (ADR-0087). A templated
-        # class chunks without its template_declaration wrapper, whose
-        # siblings hold the comment.
+        # class chunks without its template_declaration wrappers, and the
+        # siblings of the outermost one hold the comment.
         anchor = node
-        if node.parent is not None and node.parent.type == "template_declaration":
-            anchor = node.parent
+        while (
+            anchor.parent is not None and anchor.parent.type == "template_declaration"
+        ):
+            anchor = anchor.parent
         docstring = self._extract_sibling_comment_docstring(anchor, source)
         if docstring:
             metadata["docstring"] = docstring
