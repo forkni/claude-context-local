@@ -699,10 +699,10 @@ class GraphQueryEngine:
 
         Counts real chunk nodes only: phantom symbol-name nodes are no
         definitions, and ``_FULL_ID_EDGE_LANGUAGES`` nodes never receive
-        bare-name edges. A split C/C++ function counts once. A name with no definition in the graph counts as
-        unambiguous (a chunk with no edges is absent from the graph). A name
-        with exactly one definition is unambiguous only when it is *chunk_id*
-        itself.
+        bare-name edges. A split C/C++ function counts once. A name with no
+        definition in the graph counts as unambiguous (a chunk with no edges is
+        absent from the graph). A name with exactly one definition is
+        unambiguous only when it is *chunk_id* itself.
         """
         version = self.storage.version
         if version != self._definitions_version:

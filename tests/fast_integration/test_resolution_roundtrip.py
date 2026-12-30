@@ -850,12 +850,15 @@ class TestCppCallBinding:
         finally:
             h.teardown()
 
-    def test_split_method_is_no_target_of_a_free_function(self, tmp_path):
+    @pytest.mark.parametrize(
+        "prefix", ["", "template <class T>\n"], ids=["plain", "template"]
+    )
+    def test_split_method_is_no_target_of_a_free_function(self, tmp_path, prefix):
         """The id of a piece says `split_block`; the rule needs `method`."""
         h = _make_harness(tmp_path)
         try:
             for name, text in (
-                ("other.h", f"struct Buffer {{\n{_LARGE_GROW}}};\n"),
+                ("other.h", f"struct Buffer {{\n{prefix}{_LARGE_GROW}}};\n"),
                 ("app.cpp", _USE_GROW),
             ):
                 (tmp_path / name).write_text(text)
@@ -1025,6 +1028,42 @@ class TestCppCallBinding:
     )
     def test_symbol_of_a_chunk_ignores_template_arguments(self, chunk_id, expected):
         assert _innermost_name(chunk_id) == expected
+
+
+class TestPythonSplitFunction:
+    def test_later_piece_finds_the_calls_of_its_function(self, tmp_path):
+        """Both `grow` have pieces of one name; the enclosing class tells them apart."""
+        body = "".join(
+            f"        if s > {i}:\n            s -= {i}\n" for i in range(400)
+        )
+        grow = f"    def grow(self, s):\n{body}        return leaf(s)\n"
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in (
+                ("leaf.py", "def leaf(s):\n    return s\n"),
+                ("tool.py", f"class First:\n{grow}\n\nclass Second:\n{grow}"),
+            ):
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            h.build_graph_from_persisted()
+            leaf = h.resolved_chunk_id(":function:leaf")
+            engine = GraphQueryEngine(h.graph_storage)
+
+            for symbol in ("First.grow", "Second.grow"):
+                pieces = sorted(
+                    (n for n in h.graph_storage.graph if n.endswith(f":{symbol}")),
+                    key=lambda n: int(n.split(":")[1].split("-")[0]),
+                )
+                assert len(pieces) > 1
+                assert {function_node(h.graph_storage, p) for p in pieces} == {
+                    pieces[0]
+                }
+                calls = engine.get_relationships(pieces[-1], relation_types=["calls"])
+                assert ("outbound", leaf) in {(e.direction, e.chunk_id) for e in calls}
+                # What a search adds stays that of the piece: measured in ADR-0098.
+                assert leaf not in h.graph_storage.get_neighbors(pieces[-1])
+        finally:
+            h.teardown()
 
 
 class TestBuiltinFalsePositiveGuard:

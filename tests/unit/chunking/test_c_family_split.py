@@ -56,6 +56,7 @@ def _pieces(source, chunker=CppChunker):
         (CppChunker, _PLAIN),
         (CChunker, _PLAIN),
         (CudaChunker, _PLAIN),
+        (CppChunker, "template <class T>\n" + _PLAIN),
         (CppChunker, _ONE_LOOP),
         (CppChunker, _ONE_LAMBDA),
         (CppChunker, _ONE_SWITCH),
@@ -65,6 +66,7 @@ def _pieces(source, chunker=CppChunker):
         "cpp",
         "c",
         "cuda",
+        "function-template",
         "one-loop",
         "one-lambda",
         "one-switch",
@@ -85,6 +87,18 @@ def test_a_piece_starts_with_the_signature_only():
     assert {p.content.split("\n")[0] for p in pieces} == {
         "Shape::Shape(int value) : side(value)"
     }
+
+
+def test_a_piece_of_a_template_starts_with_the_template_line():
+    pieces = _pieces(f"template <class T>\n{_PLAIN}")
+
+    assert {tuple(p.content.split("\n")[:2]) for p in pieces} == {
+        ("template <class T>", "int big(int value)")
+    }
+
+
+def test_a_class_template_stays_whole():
+    assert _pieces(f"template <class T>\nstruct S {{\n{_STATEMENTS}}};\n") == []
 
 
 def test_a_loop_header_is_not_cut():
@@ -116,8 +130,16 @@ def test_a_short_function_stays_whole():
         (_PLAIN, "function"),
         (f"namespace n {{\n{_PLAIN}}}\n", "function"),
         (f"struct S {{\n{_PLAIN}}};\n", "method"),
+        (f"template <class T>\n{_PLAIN}", "function"),
+        (f"struct S {{\ntemplate <class T>\n{_PLAIN}}};\n", "method"),
     ],
-    ids=["free-function", "in-a-namespace", "in-a-class"],
+    ids=[
+        "free-function",
+        "in-a-namespace",
+        "in-a-class",
+        "template",
+        "template-in-a-class",
+    ],
 )
 def test_the_first_piece_says_what_was_split(tmp_path, source, kind):
     (tmp_path / "big.h").write_text(source)

@@ -1074,9 +1074,10 @@ class MultiLanguageChunker:
 
             split_part = None
             if split_first is not None:
+                # Only functions are split, also when the chunk is a `template <...>`.
                 split_part = (
                     self._map_node_type(
-                        tchunk.metadata["node_type"],
+                        "function_definition",
                         parent_name,
                         parent_type,
                         tchunk.language,
