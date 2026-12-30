@@ -1035,6 +1035,76 @@ def _is_cast_keyword(name: str) -> bool:
     return name in _CAST_KEYWORDS
 
 
+#: Nodes that end the scope of the names declared inside them.
+_SCOPE_NODE_TYPES: frozenset[str] = frozenset(
+    {
+        "compound_statement",
+        "for_statement",
+        "for_range_loop",
+        "if_statement",
+        "while_statement",
+        "switch_statement",
+        "catch_clause",
+        "lambda_expression",
+        "function_definition",
+    }
+)
+
+#: Nodes whose `declarator` fields name a local variable or a parameter.
+_LOCAL_DECLARATION_TYPES: frozenset[str] = frozenset(
+    {
+        "declaration",
+        "parameter_declaration",
+        "optional_parameter_declaration",
+        "for_range_loop",
+    }
+)
+
+
+def _variable_name(declarator: Any, get_text: Callable[[Any], str]) -> str | None:
+    """The variable a declarator names, or None for a function prototype.
+
+    `auto grow = [&] {...}`, `int (*fp)(int)`, `Visitor& visit` name a variable.
+    `void helper(int);` inside a body declares a function, which a call can mean.
+    """
+    node = declarator
+    if node.type == "init_declarator":
+        node = node.child_by_field_name("declarator")
+    while node is not None and node.type in (
+        "pointer_declarator",
+        "reference_declarator",
+    ):
+        node = _next_declarator(node)
+    if node is not None and node.type == "function_declarator":
+        inner = node.child_by_field_name("declarator")
+        if inner is None or inner.type != "parenthesized_declarator":
+            return None
+    name = unwrap_declarator_name(node, get_text)
+    return name if name and "::" not in name else None
+
+
+def _local_scope(declaration: Any, root: Any) -> Any | None:
+    """The node that ends the scope of a local declaration's names.
+
+    None for a parameter of a prototype or of a function pointer type
+    (`void helper(int parse);`): its name means nothing outside the parentheses.
+    """
+    if declaration.type == "for_range_loop":
+        return declaration
+    parameter = declaration.type != "declaration"
+    scope = declaration.parent
+    while scope is not None and scope != root:
+        if scope.type in _SCOPE_NODE_TYPES:
+            return scope
+        if parameter and (
+            scope.type in _LOCAL_DECLARATION_TYPES
+            or scope.type in ("field_declaration", "type_descriptor")
+        ):
+            return None
+        scope = scope.parent
+    return root
+
+
 def extract_call_sites(
     node: Any,
     get_text: Callable[[Any], str],
@@ -1096,9 +1166,26 @@ def extract_call_sites(
         mirrors `GLSLChunker._extract_call_metadata`'s contract.
     """
     calls: list[tuple[str, int, bool, str | None]] = []
+    plain_calls: dict[int, int] = {}  # index in `calls` -> byte offset of the name
+    local_scopes: dict[str, list[tuple[int, int]]] = {}
     stack = [node]
     while stack:
         current = stack.pop()
+        if (
+            current.type in _LOCAL_DECLARATION_TYPES
+            and (scope := _local_scope(current, node)) is not None
+        ):
+            for declarator in current.children_by_field_name("declarator"):
+                local = _variable_name(declarator, get_text)
+                if local is not None:
+                    # In scope from its own name on: the initializer of a
+                    # `std::function` can call it.
+                    named = declarator
+                    if named.type == "init_declarator":
+                        named = named.child_by_field_name("declarator") or named
+                    local_scopes.setdefault(local, []).append(
+                        (named.end_byte, scope.end_byte)
+                    )
         if current.type == "call_expression":
             func_node = current.child_by_field_name("function")
             entry: tuple[str, int, bool, str | None] | None = None
@@ -1106,6 +1193,7 @@ def extract_call_sites(
                 line = func_node.start_point[0] + 1
                 if func_node.type == "identifier":
                     entry = (get_text(func_node), line, False, None)
+                    plain_calls[len(calls)] = func_node.start_byte
                 elif func_node.type == "field_expression":
                     name = _leaf_call_name(
                         func_node.child_by_field_name("field"), get_text
@@ -1127,6 +1215,17 @@ def extract_call_sites(
             if entry is not None:
                 calls.append(entry)
         stack.extend(current.children)
+    # `auto grow = [&] {...}; grow(b);` calls the local, and a local hides every
+    # function of that name: it is no call to a project symbol.
+    calls = [
+        call
+        for index, call in enumerate(calls)
+        if index not in plain_calls
+        or not any(
+            start <= plain_calls[index] < end
+            for start, end in local_scopes.get(call[0], ())
+        )
+    ]
     # Stack-based traversal visits children in reverse order; sort by source
     # line so metadata["calls"] reads in document order (mirrors GLSL).
     calls.sort(key=lambda c: c[1])

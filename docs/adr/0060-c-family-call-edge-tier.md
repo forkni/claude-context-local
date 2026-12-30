@@ -236,3 +236,22 @@ tree-sitter tier).
   (141,546 calls): 378 calls changed, all to a candidate in the caller's file, 29 of them from `exact` to
   `ambiguous` (overloads); cuda-link: none. Not solved: two global functions with one name, one in the
   caller's header and one in a source file, look like a declaration and its definition.)*
+- *(Update 2026-12-29: one function now chooses among the C/C++ candidates of a call
+  (`_c_family_choice`). A candidate's symbol is its `(parent, name)`. (1) A bare call in a
+  namespace-scope function binds to no method (constructors stay). (2) The symbols of the caller's own
+  file come first, then those of a file it includes itself; the `#include` lines are read from the
+  graph's `include` nodes, and a line names the file beside the including file, else every file whose
+  path ends with the line's path. (3) For a call without a receiver: of several symbols, the one in the
+  caller's own class or namespace. (4) One symbol gives its only source-file candidate, else the only
+  candidate. The link is `exact` when rule 2 found the symbol or the name has one symbol in the
+  project; a choice by rule 1 or 3 alone is written as one `ambiguous` edge. Ambiguous candidates are
+  kept nearest first (definitions before declarations for one symbol), so the cap keeps those of the
+  caller's file. `.c` counts as a source file. The chunker no longer emits a call whose callee is a
+  local variable or a parameter (`auto grow = [&] {...}; grow(b);`). Measured by re-chunking:
+  voro-engine 138,505 -> 133,294 calls (5,211 local calls gone, 823 of them were `exact` links), exact
+  40,923 -> 42,197, ambiguous edges 153,640 -> 137,765; cuda-link 3,664 -> 3,603 calls, exact
+  909 -> 918, ambiguous edges 1,448 -> 1,402.
+  Not solved, because a graph node does not say if its chunk has a body: two bodies with one symbol
+  still bind to the one in a source file. A rule may read only the caller's own chunk and file and the
+  file, kind and symbol of the candidates; `_match_definitions` resolves a caller again only when one
+  of these changes. A full reindex is needed for the chunker change.)*
