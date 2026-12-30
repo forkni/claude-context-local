@@ -271,4 +271,5 @@ tree-sitter tier).
   pairs of the rest were right. 473 calls went from `exact` to `ambiguous`, nearly all from a CUDA stub
   in one test file that the caller does not include. cuda-link: no change. Not solved: overloads with
   one symbol, of which one has its body in the header, are a tie, because the call's arguments are not
-  read.)*
+  read. A declaration and its own body in one header look the same, so they are a tie too when a source
+  file has another body with that symbol; voro-engine has no such call.)*

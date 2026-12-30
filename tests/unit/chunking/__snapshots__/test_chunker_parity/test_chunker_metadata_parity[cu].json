@@ -6,6 +6,7 @@
     "metadata": {
       "calls": [],
       "complexity_score": 1,
+      "has_body": true,
       "name": "square",
       "node_type": "function_definition",
       "relationships": []
@@ -27,6 +28,7 @@
         ]
       ],
       "complexity_score": 1,
+      "has_body": true,
       "name": "computeSquares",
       "node_type": "function_definition",
       "relationships": []
@@ -49,6 +51,7 @@
       ],
       "complexity_score": 1,
       "docstring": "Host launcher with a triple-chevron kernel launch -- not valid C++ token\nsyntax, exercises the CudaChunker-only _LAUNCH_CFG blanking pass.",
+      "has_body": true,
       "name": "launchComputeSquares",
       "node_type": "function_definition",
       "relationships": []
