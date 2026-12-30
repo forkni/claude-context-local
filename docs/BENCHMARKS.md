@@ -465,7 +465,7 @@ The Mixed approach demonstrates that **MCP semantic search is production-ready**
 
 ## SSCG Retrieval Benchmark
 
-**Added**: v0.9.0 | **Last run**: 2026-10-01 (see provenance below)
+**Added**: v0.9.0 | **Last run**: 2026-12-30 (see provenance below)
 
 Measures end-to-end retrieval quality for `search_code` queries: how well the ranked results cover the labeled relevant chunks for each query.
 
@@ -474,7 +474,7 @@ Measures end-to-end retrieval quality for `search_code` queries: how well the ra
 Golden datasets:
 
 - `evaluation/golden_dataset.json` — 77 queries across categories A–F (canonical; the tables below use the 63 non-D queries)
-- `evaluation/golden_dataset_expanded.json` — 147 queries (133 non-D after the 2026-08-02 H-category promotion plus a 2026-08-04 top-up, which together added 39 commit-mined bug-localization queries)
+- `evaluation/golden_dataset_expanded.json` — 207 queries (193 non-D; 99 of them are commit-mined bug-localization queries: 39 added on 2026-08-02 and 2026-08-04, 60 on 2026-11-22)
 
 Categories:
 
@@ -490,7 +490,46 @@ Relevance grades: 3 = primary target, 2 = expected, 1 = acceptable/hard-negative
 
 **Runner**: `scripts/benchmark/run_sscg_benchmark.py` (shell wrapper: `scripts/benchmark/run_benchmark.sh`)
 
-### Results (2026-12-28, LSP workspace folder — current canon-of-record)
+### Results (2026-12-30, corrected labels and large functions in pieces — current canon-of-record)
+
+Provenance: HEAD `d75b9f2a` (PR #148), full reindex, 269 files / 3,930 chunks, 4,259 LSP edges. Same
+runner and flags as below. 63q r1 == r2 bit-identical.
+
+| Dataset | Queries | MRR | Recall@5 | Recall@10 | Recall@20 | NDCG@5 | pool_hit_rate |
+|---|---|---|---|---|---|---|---|
+| Canonical (`golden_dataset.json`, A–F excl. D) | 63 | **0.8623** | 0.6471 | 0.7777 | 0.8243 | 0.7014 | 1.0000 |
+| Expanded (`golden_dataset_expanded.json`, non-D, 193 queries) | 193 | **0.7086** | 0.6198 | 0.7776 | 0.8258 | 0.6265 | 0.9637 |
+| F-via-similar (anchor-chunk view, whole-63q aggregate) | 63 | **0.9056** | 0.6442 | 0.7879 | 0.8228 | 0.7053 | 1.0000 |
+
+Drift against the 12-28 pin: MRR (+0.0149 / +0.0040 / +0.0144) and recall@20 (+0.0114 / +0.0079 /
++0.0131) are inside the ±0.02 band on every view. **This is not a like-for-like comparison**, because
+three things changed:
+
+- **Labels.** PR #147 corrected 24 golden queries, 12 of them in the scored 193 (the others are category
+  D). One more, H126, was corrected in `6f75a569`.
+- **Code.** PRs #133 to #148, with large Python functions in smaller pieces (ADR-0098).
+- **Index.** Files that Git ignores stay out (ADR-0097). `tools/summarize_audit.py` was one of them, so
+  the highest complexity that sets the split size is now 64, not 120.
+
+To see the label effect alone, the saved 12-28 result lists were scored with the old and the new labels.
+The lists hold 10 results, so MRR here counts only those, and recall@20 cannot be split:
+
+| View | Queries with new labels | Measure | Labels | Code and index |
+|---|---|---|---|---|
+| 63q | 6 | MRR | +0.0106 | +0.0055 |
+| 63q | 6 | Recall@5 | +0.0240 | -0.0172 |
+| 63q | 6 | Recall@10 | +0.0176 | +0.0218 |
+| 193q | 13 | MRR | +0.0009 | +0.0040 |
+| 193q | 13 | Recall@5 | +0.0057 | -0.0010 |
+| 193q | 13 | Recall@10 | +0.0057 | +0.0197 |
+| F-via-similar | 6 | MRR | +0.0106 | +0.0038 |
+| F-via-similar | 6 | Recall@5 | +0.0240 | -0.0119 |
+| F-via-similar | 6 | Recall@10 | +0.0176 | +0.0146 |
+
+So most of the MRR gain on 63q and F-via-similar comes from the labels. The split is an estimate, because
+some old chunk ids no longer exist. Code and index were not measured apart.
+
+### Results (2026-12-28, LSP workspace folder — superseded 2026-12-30)
 
 Provenance: HEAD `0a2d17e0` (PR #132), full reindex, 268 files / 3,771 chunks, 4,157 LSP edges
 (2,142 in the previous pin). Same runner and flags as below. 63q r1 == r2 bit-identical.
@@ -521,8 +560,8 @@ recall@5: on 193q its 95% bootstrap CI is -0.0173 to -0.0013. The rest of the dr
 changes to the code and the index since 11-22; it was not split further.
 
 **An index of a clean export is not comparable with this pin.** The adaptive split size depends on the
-highest cyclomatic complexity in the project. The git-ignored `tools/summarize_audit.py` sets it to 120
-here; without that file it is 64, and unchanged functions are split at other lines. An export of tracked
+highest cyclomatic complexity in the project. The git-ignored `tools/summarize_audit.py` set it to 120
+in this index; without that file it is 64, and unchanged functions are split at other lines. An export of tracked
 files at `03212f19`, indexed the same day, gave 193q recall@10 0.7702 (193q paired delta -0.0179, 95%
 bootstrap CI -0.0343 to -0.0022), with identical lists under the old and the new search code. How much of
 that gap comes from the split size, and how much from the files that changed in between, is not measured.
