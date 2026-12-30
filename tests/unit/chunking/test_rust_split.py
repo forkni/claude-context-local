@@ -2,6 +2,7 @@
 
 import pytest
 
+from chunking.file_summarizer import collect_symbol_summary
 from chunking.languages.rust import RustChunker
 from chunking.multi_language_chunker import MultiLanguageChunker
 from search.config import ChunkingConfig
@@ -70,7 +71,9 @@ def test_docs_and_attributes_are_on_the_first_piece():
 
 
 @pytest.mark.parametrize(
-    "above", ['#[cfg(feature = "f{i}")]', "// Step {i}."], ids=["attribute", "comment"]
+    "above",
+    ['#[cfg(feature = "f{i}")]', "// Step {i}.", '#[cfg(feature = "f{i}")] // Why.'],
+    ids=["attribute", "comment", "attribute-with-a-comment"],
 )
 def test_what_is_above_a_statement_stays_with_it(above):
     body = "".join(
@@ -126,3 +129,15 @@ def test_the_first_piece_says_what_was_split(tmp_path, source, kind):
 
     assert parts == [kind] + ["rest"] * (len(parts) - 1)
     assert len(parts) > 1
+
+
+def test_the_file_summary_names_a_large_function_once(tmp_path):
+    (tmp_path / "big.rs").write_text(
+        f"{_PLAIN}struct S;\nimpl S {{\n{_PLAIN.replace('big', 'grow')}}}\n"
+    )
+    chunks = MultiLanguageChunker(root_path=str(tmp_path)).chunk_file(
+        str(tmp_path / "big.rs")
+    )
+
+    summary = collect_symbol_summary(chunks)
+    assert (summary.functions, summary.methods) == (["big"], ["S.grow"])

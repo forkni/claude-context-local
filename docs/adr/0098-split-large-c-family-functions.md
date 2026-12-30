@@ -67,4 +67,5 @@ function text was in no embedding. The longest function has 4,320 lines.
 - The frozen 40-query set of hyprzero shows no proven loss: MRR 0.533 -> 0.521 (95% CI of the change -0.040
   to +0.016), recall@5 0.617 -> 0.667, recall@10 0.762 both times. Its answers are functions of 6 to 120
   lines, so it does not measure the gain for large ones. A search takes 2% to 8% longer.
-- Still cut: a function that is one huge value (a table in an initializer, a macro call).
+- Still cut: a function that is one huge value (a table in an initializer, a macro call), and one that
+  stays whole because two of its pieces would have the same lines (none in voro-engine or hyprzero).

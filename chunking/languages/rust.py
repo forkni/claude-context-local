@@ -113,13 +113,16 @@ class RustChunker(SplitFunctionChunker):
         if node.type in self._BRANCH_NODE_TYPES:
             return super()._may_cut_before(node, split_types)
         above = node.prev_sibling
-        return (
-            above is not None
-            and node.is_named
-            and node.parent.type in self._BLOCK_NODE_TYPES
-            and self._last_row(above) < node.start_point[0]
-            and (above.type not in self._LEADING_TYPES or self._ends_a_line(above))
-        )
+        if (
+            above is None
+            or not node.is_named
+            or node.parent.type not in self._BLOCK_NODE_TYPES
+            or self._last_row(above) >= node.start_point[0]
+        ):
+            return False
+        while self._ends_a_line(above):
+            above = above.prev_sibling
+        return above.type not in self._LEADING_TYPES
 
     def _ends_a_line(self, node: Any) -> bool:
         """Whether *node* is a comment after something else on its line."""
