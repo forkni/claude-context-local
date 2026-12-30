@@ -1290,6 +1290,27 @@ class TestPythonSplitFunction:
         finally:
             h.teardown()
 
+    def test_a_changed_import_is_read_again(self, tmp_path):
+        """One GraphIntegration serves many index runs, so it keeps no old imports."""
+        body = "    p = codec.load(s)\n" + "".join(
+            f"    s = s * {i} - {i} * other\n" for i in range(400)
+        )
+        text = f"import json as codec\n\n\ndef large(s):\n{body}    return p\n"
+        h = _make_harness(tmp_path)
+        try:
+            h.reindex_file("tool.py", text)
+            h.reindex_file("tool.py", text.replace("import json", "import yaml"))
+            calls = {
+                c
+                for n in h.graph_storage.graph
+                if n.endswith(":split_block:large")
+                for c in h.graph_storage.get_callees(n)
+            }
+
+            assert calls == {"yaml.load"}
+        finally:
+            h.teardown()
+
     def test_two_large_methods_of_one_name_are_two_candidates(self, tmp_path):
         """All candidates are pieces, but not pieces of one method."""
         body = "".join(

@@ -95,6 +95,19 @@ def decorated_func():
         assert sig.rstrip().endswith(":")
         assert "param1" in sig
 
+    def test_comment_on_the_def_line(self):
+        """The signature ends at the colon, not at the next line that ends in one."""
+        code = (
+            "def big(\n    a: int,  # first:\n    b=lambda: 0,\n) -> int:  # noqa: C901\n"
+            "    x = 1\n    if a:\n        return x\n"
+        )
+        chunker = PythonChunker()
+        node = chunker.parser.parse(bytes(code, "utf-8")).root_node.children[0]
+
+        assert chunker._extract_signature(node, bytes(code, "utf-8")) == (
+            "def big(\n    a: int,  # first:\n    b=lambda: 0,\n) -> int:"
+        )
+
 
 class TestSplitLargeNode:
     """Test _split_large_node() method."""

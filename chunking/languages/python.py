@@ -177,24 +177,16 @@ class PythonChunker(LanguageChunker):
         Returns:
             Complete signature string
         """
-        content = self.get_node_text(node, source_bytes)
-        lines = content.split("\n")
-
-        sig_lines = []
-        seen_def = False
-        for line in lines:
-            sig_lines.append(line)
-            stripped = line.strip()
-
-            # Track if we've seen the def line
-            if stripped.startswith(("def ", "async def ")):
-                seen_def = True
-
-            # Stop after finding a line ending with ':' (after seeing def)
-            if seen_def and stripped.endswith(":"):
-                break
-
-        return "\n".join(sig_lines)
+        function = (
+            node.child_by_field_name("definition")
+            if node.type == "decorated_definition"
+            else node
+        )
+        # A comment can follow the colon, so the end of a line does not show it.
+        colon = next(child for child in function.children if child.type == ":")
+        return source_bytes[node.start_byte : colon.end_byte].decode(
+            "utf-8", errors="replace"
+        )
 
     def extract_metadata(self, node: Any, source: bytes) -> dict[str, Any]:
         """Extract Python-specific metadata."""

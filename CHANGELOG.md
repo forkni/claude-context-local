@@ -66,7 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   top-level blocks, so one huge `with` or `try` stayed one piece that the embedding cannot hold. In a
   project of 625 Python files, 12.5% of the function text was in no embedding; now it is 0.15%. Every piece
   also shows the callers and callees of its function, a large getter and setter each show their own, and a
-  call that can mean two large functions of one name is `ambiguous`. **Reindex Python projects in full.**
+  call that can mean two large functions of one name is `ambiguous`. **Reindex Python projects in full:**
+  until then, a later piece shows no callers or callees, and a new call to a large function is `ambiguous`.
 
 - **Calls in a large Python function use the imports of its file** — they were read without them, so
   `argparse.ArgumentParser()` was stored as `ArgumentParser` and an imported function could match others

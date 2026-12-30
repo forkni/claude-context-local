@@ -1414,6 +1414,7 @@ class GraphIntegration:
             else None
         )
         self._file_ast_cache = {}
+        self._call_extractor = None  # it keeps the imports of each file
         self._seen_split_methods = set()
         call_edges = 0
         resolved_edges = 0
