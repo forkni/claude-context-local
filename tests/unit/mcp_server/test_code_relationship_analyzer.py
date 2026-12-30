@@ -24,6 +24,7 @@ def mock_searcher():
     """Create a mock searcher with get_by_chunk_id method."""
     searcher = Mock()
     searcher.index_manager = Mock()
+    searcher.chunk_ids = []
     return searcher
 
 
@@ -1090,6 +1091,7 @@ class TestLeakPrevention:
 
         searcher = Mock()
         searcher.get_by_chunk_id.return_value = get_by_chunk_id_return
+        searcher.chunk_ids = []
 
         engine = Mock()
         engine.get_relationships.return_value = []
@@ -1149,8 +1151,9 @@ class TestNameDoesNotMatch:
 
     def _analyzer(self, tmp_path, chunks, hits=(), previews=None):
         """Analyzer over a real graph; *chunks* are (chunk_id, name) pairs,
-        *hits* is what the semantic search returns, best first, and *previews*
-        maps a chunk_id to the text its metadata holds."""
+        *hits* is what the semantic search returns, best first (in the index,
+        also when not in the graph), and *previews* maps a chunk_id to the text
+        its metadata holds."""
         from graph.graph_queries import GraphQueryEngine
         from graph.graph_storage import CodeGraphStorage
 
@@ -1158,11 +1161,13 @@ class TestNameDoesNotMatch:
         for chunk_id, name in chunks:
             path, _, kind = chunk_id.split(":")[:3]
             storage.add_node(chunk_id, name, kind, path, "rust")
-        known = {chunk_id: _make_mock_result(chunk_id) for chunk_id, _ in chunks}
+        indexed = [*(chunk_id for chunk_id, _ in chunks), *hits]
+        known = {chunk_id: _make_mock_result(chunk_id) for chunk_id in indexed}
         for chunk_id, text in (previews or {}).items():
             known[chunk_id].metadata["content_preview"] = text
         searcher = Mock()
         searcher.get_by_chunk_id.side_effect = lambda cid, **kwargs: known.get(cid)
+        searcher.chunk_ids = list(known)
         searcher.search.return_value = [_make_mock_result(cid) for cid in hits]
         searcher.find_similar_to_chunk.return_value = []
         return RelationshipAnalyzer(searcher, GraphQueryEngine(storage)), storage
@@ -1708,8 +1713,8 @@ class TestSharedCalleeNames:
         assert ids == [moved]
         assert counts["recovered"] == 1
 
-    def test_search_hits_follow_the_same_rule(self, tmp_path):
-        """Two search hits with the name are as shared as two graph nodes."""
+    def test_chunks_without_a_node_follow_the_same_rule(self, tmp_path):
+        """Two chunks with the name are as shared as two graph nodes."""
         hits = ["src/a.rs:1-9:function:active", "src/b.rs:1-9:function:active"]
 
         shared, counts = self._callees(tmp_path / "two", [], "active", hits)

@@ -183,6 +183,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- **`find_connections` on a large function no longer takes up to a minute** — each call to a name that the
+  project does not define (`startswith`) ran a full search. The server now reads the list of chunk names.
+  For a Python function of 1,472 lines in a 50K-chunk project, the reply takes 0.4 s, before 36 s, with the
+  same callers and callees. A call such as `exchange()` no longer binds to a file of that name
+  (`exchange.cuh`). No reindex.
 - **The server uses 6 GB less commit memory after the first search** — numpy, scipy and faiss
   commit a work buffer of about 125 MB per thread and never release it. With one thread per CPU,
   a 28-CPU machine reached 17.7 GB of private memory after the first search of a 96K-chunk

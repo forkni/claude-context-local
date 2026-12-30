@@ -53,6 +53,11 @@ class BaseSearcher(ABC):
         self._cache_misses = 0
         self._logger = logging.getLogger(__name__)
 
+    @property
+    @abstractmethod
+    def chunk_ids(self) -> list[str]:
+        """The chunk_id of every chunk in the index."""
+
     @abstractmethod
     def execute(self, request: RetrievalRequest) -> list["SearchResult"]:
         """Execute a fully-resolved retrieval request.

@@ -408,6 +408,11 @@ class HybridSearcher(BaseSearcher):
         return self._is_shutdown
 
     @property
+    def chunk_ids(self) -> list[str]:
+        """The chunk_id of every chunk in the index."""
+        return self.dense_index.chunk_ids
+
+    @property
     def is_ready(self) -> bool:
         """Check if both indices are ready."""
         bm25_ready = not self.bm25_index.is_empty

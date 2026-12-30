@@ -48,6 +48,10 @@ class _FakeSearcher(BaseSearcher):
         return []
 
     @property
+    def chunk_ids(self) -> list[str]:
+        return []
+
+    @property
     def is_ready(self) -> bool:
         return True
 
