@@ -89,7 +89,8 @@ class PythonChunker(LanguageChunker):
         room = max(_MAX_PIECE_CHARS - len(signature), _MAX_PIECE_CHARS // 2)
         pieces: list[list[Any]] = []
         for group in super()._split_groups(body, signature, source_bytes, policy):
-            size = group[-1].end_byte - group[0].start_byte
+            text = source_bytes[group[0].start_byte : group[-1].end_byte]
+            size = len(text.decode("utf-8", errors="replace"))
             if size <= room:
                 pieces.append(group)
                 continue
