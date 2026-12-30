@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   symbol) and the caller's language can call the target's. `target_resolved.unresolved` is now set for a `target_chunk_id` too. Paths to
   shared names such as `new` or `map` that rest on such a call are no longer found. No reindex.
 
+- **A C++ call in a header binds to the function of its own file** ([ADR-0060](docs/adr/0060-c-family-call-edge-tier.md)) —
+  `parse(s)` next to `p::parse` was bound as `exact` to a `parse` in an unrelated `.cpp`, because the only
+  candidate in a source file was taken as the definition of all of them. It is now taken only when it
+  defines the symbol that the caller's file declares. **Reindex C and C++ projects in full** to get the new edges.
+
 - **A call by name no longer links two languages that cannot call each other** — `find_connections`
   listed a Rust call of `run` as a caller of the Python function `run` when no other function had the name,
   showed the callers of that call as exact indirect callers, and listed the Python function as a callee.

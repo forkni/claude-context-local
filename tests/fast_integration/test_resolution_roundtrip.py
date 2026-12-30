@@ -22,6 +22,8 @@ not vectors -- so this stays in ``fast_integration``.
 
 from pathlib import Path
 
+import pytest
+
 from chunking.multi_language_chunker import MultiLanguageChunker
 from embeddings.embedder import CodeEmbedder
 from graph.graph_storage import CodeGraphStorage
@@ -261,6 +263,62 @@ class TestCppQualifiedCalls:
                 h.resolved_chunk_id(":function:Buffer::make"),
                 h.resolved_chunk_id(":function:outer::inner.flat"),
             }
+        finally:
+            h.teardown()
+
+
+class TestCppCallInItsOwnFile:
+    """A bare C++ call means the symbol of its own file before a namesake elsewhere."""
+
+    OTHER = "bool parse(int n) { return n > 0; }\n"
+
+    @pytest.mark.parametrize(
+        ("header", "source", "expected"),
+        [
+            (
+                "namespace p {\nint parse(int s) { return s; }\n"
+                "int use(int s) { return parse(s); }\n}\n",
+                OTHER,
+                "own.h:2-2:function:p.parse",
+            ),
+            (
+                "struct F {\n    static int parse(int s) { return s; }\n"
+                "    int use(int s) { return parse(s); }\n};\n",
+                OTHER,
+                "own.h:2-2:method:F.parse",
+            ),
+            (
+                "struct F {\n    int parse(int s);\n"
+                "    int use(int s) { return parse(s); }\n};\n",
+                "int F::parse(int s) { return s; }\n",
+                "other.cpp:1-1:function:F::parse",
+            ),
+            (
+                "int use(int s) { return parse(s); }\n",
+                OTHER,
+                "other.cpp:1-1:function:parse",
+            ),
+        ],
+        ids=["namespace", "class", "declared-here", "only-elsewhere"],
+    )
+    def test_bare_call_binds_to(self, tmp_path, header, source, expected):
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in (("own.h", header), ("other.cpp", source)):
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            h.build_graph_from_persisted()
+
+            caller = next(
+                n
+                for n in h.graph_storage.graph
+                if n.split(":")[-1] in ("use", "p.use", "F.use")
+            )
+            bound = [c for c in h.callees_of(caller) if ":" in c]
+
+            assert [(c, h.confidence(caller, c)) for c in bound] == [
+                (expected, "exact")
+            ]
         finally:
             h.teardown()
 

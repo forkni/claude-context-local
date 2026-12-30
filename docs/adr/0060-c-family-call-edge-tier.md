@@ -230,3 +230,9 @@ tree-sitter tier).
   lost names were read: library calls, or a namesake in another class. cuda-link (57 files): 94 gained,
   none lost. Still unresolved: an alias from another file, `using X = Y`, and a static method called
   through a derived class.)*
+- *(Update 2026-12-29: prefer-definition no longer takes a call out of the caller's file for another
+  symbol. With one candidate in a source file and the rest in headers, that candidate wins only when the
+  caller's file has no candidate, or has one with the same parent and name. Measured on voro-engine
+  (141,546 calls): 378 calls changed, all to a candidate in the caller's file, 29 of them from `exact` to
+  `ambiguous` (overloads); cuda-link: none. Not solved: two global functions with one name, one in the
+  caller's header and one in a source file, look like a declaration and its definition.)*

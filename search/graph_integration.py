@@ -2,6 +2,7 @@
 
 import ast
 import logging
+import re
 import time
 from collections import defaultdict
 from collections.abc import Iterable
@@ -739,6 +740,18 @@ def _is_c_family_source_file(chunk_id: str) -> bool:
     file_portion = chunk_id.split(":", 1)[0]
     suffix = Path(file_portion).suffix.lower()
     return suffix in _C_FAMILY_SOURCE_EXTENSIONS
+
+
+def _innermost_name(chunk_id: str) -> list[str]:
+    """Parent and name of a C/C++ chunk, equal for a declaration and its definition.
+
+    ``v.h:5-5:method:Foo.run`` and ``v.cpp:9-20:function:ns.Foo<T>::run`` both give
+    ``["Foo", "run"]``: a chunk in a header holds only its innermost parent.
+    """
+    name, stripped = chunk_id.split(":", 3)[-1], 1
+    while stripped:
+        name, stripped = re.subn(r"<[^<>]*>", "", name)
+    return name.replace("::", ".").split(".")[-2:]
 
 
 class _BuildSpec(NamedTuple):
@@ -1934,10 +1947,19 @@ class GraphIntegration:
         # declaration and its out-of-class source definition. The
         # definition carries the body (and thus the outbound edges), so
         # prefer it whenever exactly one candidate is a source file and the
-        # rest are headers. Independent of caller_file/same-file below.
+        # rest are headers. When the caller's own file has a candidate, only
+        # the definition of that same symbol wins: a `parse` in another .cpp
+        # is not the definition of the `p::parse` next to the caller.
         if len(candidates) > 1 and language in _C_FAMILY_LANGUAGES:
             definitions = [c for c in candidates if _is_c_family_source_file(c)]
-            if len(definitions) == 1:
+            own = [
+                _innermost_name(c)
+                for c in candidates
+                if caller_file and _file_suffix_matches(c, caller_file)
+            ]
+            if len(definitions) == 1 and (
+                not own or _innermost_name(definitions[0]) in own
+            ):
                 return definitions[0]
 
         # Context-aware disambiguation: prefer same-file match for ambiguous calls
