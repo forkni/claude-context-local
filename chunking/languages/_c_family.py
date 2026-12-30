@@ -1035,6 +1035,104 @@ def _is_cast_keyword(name: str) -> bool:
     return name in _CAST_KEYWORDS
 
 
+#: Nodes that end the scope of the names declared inside them.
+_SCOPE_NODE_TYPES: frozenset[str] = frozenset(
+    {
+        "compound_statement",
+        "for_statement",
+        "for_range_loop",
+        "if_statement",
+        "while_statement",
+        "switch_statement",
+        "catch_clause",
+        "lambda_expression",
+        "function_definition",
+    }
+)
+
+#: Nodes whose `declarator` fields name a local variable or a parameter.
+_LOCAL_DECLARATION_TYPES: frozenset[str] = frozenset(
+    {
+        "declaration",
+        "parameter_declaration",
+        "optional_parameter_declaration",
+        "for_range_loop",
+    }
+)
+
+
+def _variable_name(declarator: Any, get_text: Callable[[Any], str]) -> str | None:
+    """The variable a declarator names, or None for a function prototype.
+
+    `auto grow = [&] {...}`, `int (*fp)(int)`, `Visitor& visit` name a variable.
+    `void helper(int);` inside a body declares a function, which a call can mean.
+    """
+    node = declarator
+    if node.type == "init_declarator":
+        node = node.child_by_field_name("declarator")
+    while node is not None and node.type in (
+        "pointer_declarator",
+        "reference_declarator",
+    ):
+        node = _next_declarator(node)
+    if node is not None and node.type == "function_declarator":
+        inner = node.child_by_field_name("declarator")
+        if inner is None or inner.type != "parenthesized_declarator":
+            return None
+    name = unwrap_declarator_name(node, get_text)
+    return name if name and "::" not in name else None
+
+
+def _local_scope(declaration: Any, root: Any) -> Any | None:
+    """The node that ends the scope of a local declaration's names.
+
+    None for a parameter of a prototype or of a function pointer type
+    (`void helper(int parse);`): its name means nothing outside the parentheses.
+    """
+    if declaration.type == "for_range_loop":
+        return declaration
+    parameter = declaration.type != "declaration"
+    scope = declaration.parent
+    while scope is not None and scope != root:
+        if scope.type in _SCOPE_NODE_TYPES:
+            return scope
+        if parameter and (
+            scope.type in _LOCAL_DECLARATION_TYPES
+            or scope.type in ("field_declaration", "type_descriptor")
+        ):
+            return None
+        scope = scope.parent
+    return root
+
+
+def _local_scopes(
+    root: Any, get_text: Callable[[Any], str]
+) -> dict[str, list[tuple[int, int]]]:
+    """Byte ranges in which each variable or parameter inside `root` is in scope.
+
+    A range starts at the variable's own name, not after its initializer: the
+    initializer of a `std::function` can call it.
+    """
+    scopes: dict[str, list[tuple[int, int]]] = {}
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        stack.extend(current.children)
+        if current.type not in _LOCAL_DECLARATION_TYPES:
+            continue
+        scope = _local_scope(current, root)
+        if scope is None:
+            continue
+        for declarator in current.children_by_field_name("declarator"):
+            name = _variable_name(declarator, get_text)
+            if name is None:
+                continue
+            if declarator.type == "init_declarator":
+                declarator = declarator.child_by_field_name("declarator") or declarator
+            scopes.setdefault(name, []).append((declarator.end_byte, scope.end_byte))
+    return scopes
+
+
 def extract_call_sites(
     node: Any,
     get_text: Callable[[Any], str],
@@ -1063,6 +1161,9 @@ def extract_call_sites(
       (`clamp<int>(...)`) -- name from the `name` field.
     - anything else (function-pointer calls, etc.): skipped.
 
+    A plain call of a local (`auto grow = [&] {...}; grow(b);`) is dropped: the
+    local hides every function of that name (`_local_scopes`).
+
     `std::`/`::std::`-qualified calls are dropped (`_is_std_qualified`), and
     bare `static_cast`/`dynamic_cast`/`const_cast`/`reinterpret_cast`
     "calls" are dropped (`_is_cast_keyword`) -- both are unconditional,
@@ -1071,12 +1172,8 @@ def extract_call_sites(
     context this per-file walk doesn't have, so that lives at index time
     instead (Wall 2, `_C_FAMILY_COMMON_MEMBERS`).
 
-    tree-sitter-c produces only the `identifier` shape (verified against
-    the Phase 0 probe -- C's grammar has no `qualified_identifier` or
-    `template_function`, and C's rare struct-function-pointer
-    `field_expression` calls are covered by the same dispatch row as C++
-    method calls), so this same function already covered C's call sites
-    fully before this widening; only C++ gains new dispatch rows here.
+    C has only the `identifier` and (function pointer in a struct)
+    `field_expression` shapes.
 
     Iterative (explicit stack), not recursive -- same rationale as
     `_error_nodes` and `unwrap_declarator_name`: deep real-world trees can
@@ -1096,6 +1193,7 @@ def extract_call_sites(
         mirrors `GLSLChunker._extract_call_metadata`'s contract.
     """
     calls: list[tuple[str, int, bool, str | None]] = []
+    local_scopes = _local_scopes(node, get_text)
     stack = [node]
     while stack:
         current = stack.pop()
@@ -1105,7 +1203,11 @@ def extract_call_sites(
             if func_node is not None and not func_node.is_missing:
                 line = func_node.start_point[0] + 1
                 if func_node.type == "identifier":
-                    entry = (get_text(func_node), line, False, None)
+                    name, at = get_text(func_node), func_node.start_byte
+                    if not any(
+                        start <= at < end for start, end in local_scopes.get(name, ())
+                    ):
+                        entry = (name, line, False, None)
                 elif func_node.type == "field_expression":
                     name = _leaf_call_name(
                         func_node.child_by_field_name("field"), get_text

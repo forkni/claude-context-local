@@ -1,7 +1,10 @@
 """Graph integration layer for call graph storage operations."""
 
 import ast
+import functools
 import logging
+import posixpath
+import re
 import time
 from collections import defaultdict
 from collections.abc import Iterable
@@ -725,12 +728,15 @@ _RUST_COMMON_MEMBERS: frozenset[str] = frozenset(
 
 # File extensions that hold a C/C++ definition rather than a declaration --
 # used by prefer-definition disambiguation (Wall-2 item 4).
-_C_FAMILY_SOURCE_EXTENSIONS: frozenset[str] = frozenset({".cpp", ".cc", ".cxx", ".cu"})
+_C_FAMILY_SOURCE_EXTENSIONS: frozenset[str] = frozenset(
+    {".c", ".cpp", ".cc", ".cxx", ".cu"}
+)
 
 
+@functools.lru_cache(maxsize=1 << 17)
 def _is_c_family_source_file(chunk_id: str) -> bool:
     """True when a chunk_id's file portion has a C/C++ *source* (not header)
-    extension -- ``.cpp``/``.cc``/``.cxx``/``.cu`` vs. ``.h``/``.hpp``/etc.
+    extension -- ``.c``/``.cpp``/``.cc``/``.cxx``/``.cu`` vs. ``.h``/``.hpp``/etc.
 
     Used by prefer-definition disambiguation: a symbol declared in a header
     and defined in its matching source file should resolve to the
@@ -739,6 +745,89 @@ def _is_c_family_source_file(chunk_id: str) -> bool:
     file_portion = chunk_id.split(":", 1)[0]
     suffix = Path(file_portion).suffix.lower()
     return suffix in _C_FAMILY_SOURCE_EXTENSIONS
+
+
+def _symbol_parts(symbol: str) -> list[str]:
+    """Names in a C/C++ symbol, outermost first, without template arguments.
+
+    ``ns.Foo<Box<T>>::run`` gives ``["ns", "Foo", "run"]``.
+    """
+    stripped = 1
+    while stripped:
+        symbol, stripped = re.subn(r"<[^<>]*>", "", symbol)
+    return [part for part in symbol.replace("::", ".").split(".") if part]
+
+
+@functools.lru_cache(maxsize=1 << 17)
+def _innermost_name(chunk_id: str) -> tuple[str, ...]:
+    """Parent and name of a C/C++ chunk, equal for a declaration and its definition.
+
+    ``v.h:5-5:method:Foo.run`` and ``v.cpp:9-20:function:ns.Foo<T>::run`` both give
+    ``("Foo", "run")``: a chunk in a header holds only its innermost parent.
+    """
+    return tuple(_symbol_parts(chunk_id.split(":", 3)[-1])[-2:])
+
+
+class _FileIncludes:
+    """The ``#include`` lines of one C/C++ file.
+
+    The include folders of the build are not known. A line names the file at
+    its path from the including folder, where the compiler looks first. When
+    no candidate is there, it names every file whose path ends with the line's
+    path: two files that end alike then both count as included.
+    """
+
+    __slots__ = ("_folder", "_lines", "_matches")
+
+    def __init__(self, file: str) -> None:
+        self._folder = posixpath.dirname(file)
+        self._lines: list[tuple[str, str]] = []
+        # By file: the lines that name it by place, and those that do by ending.
+        self._matches: dict[str, tuple[frozenset[int], frozenset[int]]] = {}
+
+    def add(self, include: str) -> None:
+        include = normalize_path(include)
+        near = posixpath.normpath(posixpath.join(self._folder, include))
+        tail = "/".join(p for p in include.split("/") if p not in ("", ".", ".."))
+        self._lines.append((near, tail))
+
+    def _lines_naming(self, chunk_id: str) -> tuple[frozenset[int], frozenset[int]]:
+        file = chunk_id.partition(":")[0]
+        found = self._matches.get(file)
+        if found is None:
+            path = normalize_path(file)
+            by_place = frozenset(
+                i for i, (near, _) in enumerate(self._lines) if path == near
+            )
+            by_ending = frozenset(
+                i
+                for i, (_, tail) in enumerate(self._lines)
+                if path == tail or path.endswith("/" + tail)
+            )
+            found = self._matches[file] = (by_place, by_ending - by_place)
+        return found
+
+    def named(self, candidates: list[str]) -> list[str]:
+        """The candidates in a file that one of the lines names, in their order."""
+        lines = [self._lines_naming(c) for c in candidates]
+        placed = frozenset().union(*(by_place for by_place, _ in lines))
+        return [
+            c
+            for c, (by_place, by_ending) in zip(candidates, lines, strict=True)
+            if by_place or by_ending - placed
+        ]
+
+
+def _index_includes(definitions: "Iterable[_BuildSpec]") -> dict[str, _FileIncludes]:
+    """Map each C/C++ file (as in a chunk id) to its ``#include`` lines."""
+    includes: dict[str, _FileIncludes] = {}
+    for spec in definitions:
+        if spec.chunk_type == "include" and spec.language in _C_FAMILY_LANGUAGES:
+            file = normalize_path(spec.chunk_id.partition(":")[0])
+            if file not in includes:
+                includes[file] = _FileIncludes(file)
+            includes[file].add(spec.name)
+    return includes
 
 
 class _BuildSpec(NamedTuple):
@@ -1237,6 +1326,7 @@ class GraphIntegration:
         use_paths_on = call_graph_config.rust_use_paths is True
         scip_on = call_graph_config.rust_scip is True
         name_maps = _index_names(definitions)
+        includes_by_file = _index_includes(definitions)
         rust_chunks = _rust_locations(definitions) if use_paths_on or scip_on else None
 
         # === PASS 2: add call edges ===
@@ -1264,6 +1354,9 @@ class GraphIntegration:
 
         for spec in callers:
             name_to_chunk_ids = _call_target_map(name_maps, spec.language)
+            caller_includes = includes_by_file.get(
+                normalize_path(spec.chunk_id.partition(":")[0])
+            )
             try:
                 for call in spec.calls:
                     callee_name = call["callee_name"]
@@ -1395,6 +1488,9 @@ class GraphIntegration:
                         caller_file=spec.file_path,
                         callee_qualified=callee_qualified,
                         language=spec.language,
+                        caller=spec,
+                        is_method_call=is_method_call,
+                        includes=caller_includes,
                     )
                     if resolved:
                         self.storage.add_call_edge(
@@ -1420,6 +1516,9 @@ class GraphIntegration:
                             callee_qualified=callee_qualified,
                             language=spec.language,
                             fanout_cap=fanout_cap,
+                            caller=spec,
+                            is_method_call=is_method_call,
+                            includes=caller_includes,
                         )
                         if ambiguous:
                             # Edges land between spec.chunk_id and real candidate
@@ -1844,6 +1943,9 @@ class GraphIntegration:
         caller_file: str | None = None,
         callee_qualified: str | None = None,
         language: str = "python",
+        caller: "_BuildSpec | None" = None,
+        is_method_call: bool = False,
+        includes: "_FileIncludes | None" = None,
     ) -> str | None:
         """Resolve a call target name to its chunk_id.
 
@@ -1873,6 +1975,11 @@ class GraphIntegration:
                 resolution additions are byte-identical no-ops for the
                 others. Defaults to "python" to preserve existing
                 callers/tests that don't pass it.
+            caller: The calling chunk. C-family only: its kind and parents
+                say which candidates a bare call can mean.
+            is_method_call: True for ``obj.m()`` / ``ptr->m()``. C-family only.
+            includes: The ``#include`` lines of the caller's file
+                (:func:`_index_includes`). C-family only.
 
         Returns:
             chunk_id if exactly one match, None otherwise
@@ -1925,26 +2032,29 @@ class GraphIntegration:
 
         candidates = name_to_chunk_ids.get(callee_name, [])
 
-        if len(candidates) == 1:
+        # C-family: the symbol nearest to the call, then its definition
+        # (Wall-2 item 4, prefer-definition). See _c_family_choice. Also for
+        # one candidate: a method is no target of a bare call in a function.
+        if candidates and language in _C_FAMILY_LANGUAGES:
+            target, _ = self._c_family_choice(
+                callee_name, candidates, caller_file, caller, is_method_call, includes
+            )
+            if target is not None:
+                return target
+        elif len(candidates) == 1:
             return candidates[0]
-
-        # Prefer-definition disambiguation (Wall-2 item 4, C-family only):
-        # once separator-agnostic Pass-1 indexing lands a decl/def pair in
-        # the same bucket, a name like "execute" can resolve to a header
-        # declaration and its out-of-class source definition. The
-        # definition carries the body (and thus the outbound edges), so
-        # prefer it whenever exactly one candidate is a source file and the
-        # rest are headers. Independent of caller_file/same-file below.
-        if len(candidates) > 1 and language in _C_FAMILY_LANGUAGES:
-            definitions = [c for c in candidates if _is_c_family_source_file(c)]
-            if len(definitions) == 1:
-                return definitions[0]
 
         # Context-aware disambiguation: prefer same-file match for ambiguous calls
         if len(candidates) > 1 and caller_file:
             # Scope-aware disambiguation: prefer the file the caller's own
             # import actually points at (Part 3 of the call-graph deepening).
-            suffix = _qualified_to_file_suffix(callee_qualified, caller_file)
+            # Not for C-family: _c_family_choice has read the caller's file.
+            c_family = language in _C_FAMILY_LANGUAGES
+            suffix = (
+                None
+                if c_family
+                else _qualified_to_file_suffix(callee_qualified, caller_file)
+            )
             if suffix:
                 scoped = [c for c in candidates if _file_suffix_matches(c, suffix)]
                 if len(scoped) == 1:
@@ -1957,7 +2067,11 @@ class GraphIntegration:
             # containment (a raw substring check can never match across that
             # boundary, and would also false-positive "auth.py" inside
             # "oauth.py").
-            same_file = [c for c in candidates if _file_suffix_matches(c, caller_file)]
+            same_file = (
+                []
+                if c_family
+                else [c for c in candidates if _file_suffix_matches(c, caller_file)]
+            )
             if len(same_file) == 1:
                 return same_file[0]
 
@@ -1975,6 +2089,121 @@ class GraphIntegration:
         # No match or still ambiguous — caller should check _get_ambiguous_candidates
         return None
 
+    def _c_family_choice(
+        self,
+        callee_name: str,
+        candidates: list[str],
+        caller_file: str | None,
+        caller: "_BuildSpec | None",
+        is_method_call: bool,
+        includes: "_FileIncludes | None",
+    ) -> tuple[str | None, list[str]]:
+        """Choose the target of one C/C++ call among the candidates of its name.
+
+        A candidate's symbol is its ``(parent, name)`` (:func:`_innermost_name`):
+        a declaration and its definition are one symbol.
+
+        1. A bare call in a namespace-scope function never means a class
+           member, so methods and their out-of-class definitions are left out.
+           Constructors stay: ``Foo()`` makes a ``Foo``.
+        2. The symbols nearest to the call come first: those of the caller's
+           own file, else those of a file it includes itself (with the
+           source-file definition of a declaration found there).
+        3. Of several symbols, the one in the caller's own class or namespace
+           (not for ``obj.m()``: that is a member of the object's class).
+        4. One symbol left gives its definition: the only source-file candidate
+           of that symbol (it has the body), else the only candidate. A graph
+           node does not say if its chunk has a body, so two bodies with one
+           symbol (an inline function in a header, another function of that
+           name in a source file) still bind to the source file.
+
+        Each rule reads the caller's own chunk and file, and the file, kind and
+        symbol of the candidates. It must not read more (a candidate's lines,
+        the files that another file includes): an incremental pass resolves a
+        caller again only when one of these changes (:func:`_match_definitions`).
+
+        The link is exact when rule 2 found the symbol near the call, or when
+        the name has one symbol in the whole project. A choice that rests on
+        rule 1 or 3 alone is returned as the single ambiguous candidate: on
+        voro-engine a third of such targets were in no file the caller sees.
+
+        Returns:
+            ``(target, [])`` for an exact link, else ``(None, candidates)``
+            with the candidates the call can mean, nearest first.
+        """
+        symbol = {c: _innermost_name(c) for c in candidates}
+        pool = candidates
+        bare = not is_method_call and "::" not in callee_name
+        if (
+            bare
+            and caller is not None
+            and caller.chunk_type == "function"
+            and "::" not in caller.name
+        ):
+            members = {
+                symbol[c]
+                for c in pool
+                if c.split(":", 3)[2] == "method" and symbol[c][:-1] != symbol[c][-1:]
+            }
+            pool = [c for c in pool if symbol[c] not in members]
+
+        if caller is not None:
+            # Both ids hold the relative path: `main.cpp` is not `tools/main.cpp`.
+            own_file = caller.chunk_id.partition(":")[0]
+            first = [c for c in pool if c.partition(":")[0] == own_file]
+        else:
+            first = [
+                c for c in pool if caller_file and _file_suffix_matches(c, caller_file)
+            ]
+        if not first and includes is not None:
+            first = includes.named(pool)
+            declared = {symbol[c] for c in first}
+            first += [
+                c
+                for c in pool
+                if c not in first
+                and _is_c_family_source_file(c)
+                and symbol[c] in declared
+            ]
+        near = bool(first)
+        first = first or pool
+        # `obj.m()` is a member of the object's class, not of the caller's.
+        if (
+            caller is not None
+            and not is_method_call
+            and len({symbol[c] for c in first}) > 1
+        ):
+            scopes = _symbol_parts(f"{caller.parent_name or ''}.{caller.name}")[:-1]
+            for scope in reversed(scopes):
+                inside = [c for c in first if symbol[c][:-1] == (scope,)]
+                if inside:
+                    first = inside
+                    # A namespace of that name is the caller's own. A class of
+                    # that name in a file the caller does not see can be another
+                    # class (`Node`, `State`): that stays a guess.
+                    near = near or not any(":method:" in c for c in inside)
+                    break
+
+        target = None
+        if len({symbol[c] for c in first}) == 1:
+            bodies = [
+                c
+                for c in pool
+                if symbol[c] == symbol[first[0]] and _is_c_family_source_file(c)
+            ]
+            if len(bodies) == 1:
+                target = bodies[0]
+            elif len(first) == 1:
+                target = first[0]
+            else:
+                # Overloads: their definitions before their declarations.
+                first = bodies + [c for c in first if c not in bodies]
+        if target is None:
+            return None, first + [c for c in pool if c not in first]
+        if near or len(set(symbol.values())) == 1:
+            return target, []
+        return None, [target]
+
     def _get_ambiguous_candidates(
         self,
         callee_name: str,
@@ -1983,6 +2212,9 @@ class GraphIntegration:
         callee_qualified: str | None = None,
         language: str = "python",
         fanout_cap: int | None = None,
+        caller: "_BuildSpec | None" = None,
+        is_method_call: bool = False,
+        includes: "_FileIncludes | None" = None,
     ) -> list[str]:
         """Return candidate chunk_ids for a callee name that has multiple matches.
 
@@ -2019,6 +2251,12 @@ class GraphIntegration:
                 Rust. ``None`` (the default here) disables capping entirely
                 — the value existing direct callers (e.g. unit tests that
                 construct this call without it) get.
+            caller: The calling chunk (C-family only).
+            is_method_call: True for ``obj.m()`` / ``ptr->m()`` (C-family only).
+            includes: The ``#include`` lines of the caller's file (C-family
+                only). With these three, a C/C++ call gets only the
+                candidates it can mean, nearest first, so that the cap cuts
+                the far ones (:meth:`_c_family_choice`).
 
         Returns:
             List of candidate chunk_ids (possibly empty), truncated to
@@ -2026,6 +2264,10 @@ class GraphIntegration:
             cap is given.
         """
         candidates = list(name_to_chunk_ids.get(callee_name, []))
+        if candidates and language in _C_FAMILY_LANGUAGES:
+            _, candidates = self._c_family_choice(
+                callee_name, candidates, caller_file, caller, is_method_call, includes
+            )
         if (
             (language in _C_FAMILY_LANGUAGES or language in _RUST_LANGUAGES)
             and fanout_cap is not None

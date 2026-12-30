@@ -28,6 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   symbol) and the caller's language can call the target's. `target_resolved.unresolved` is now set for a `target_chunk_id` too. Paths to
   shared names such as `new` or `map` that rest on such a call are no longer found. No reindex.
 
+- **A C or C++ call binds to the function nearest to it** ([ADR-0060](docs/adr/0060-c-family-call-edge-tier.md)) —
+  `parse(s)` next to `p::parse` was bound as `exact` to a `parse` in an unrelated `.cpp`, because the only
+  candidate in a source file was taken as the definition of all of them. Functions of the caller's own file
+  now come first, then those of a header that it includes, then the caller's own class or namespace decides.
+  A bare call in a free function no longer binds to a method, and a call of a local lambda or function
+  pointer is no longer a call of a project function. `.c` counts as a source file. **Reindex C and C++
+  projects in full** to get the new edges.
+
 - **A call by name no longer links two languages that cannot call each other** — `find_connections`
   listed a Rust call of `run` as a caller of the Python function `run` when no other function had the name,
   showed the callers of that call as exact indirect callers, and listed the Python function as a callee.

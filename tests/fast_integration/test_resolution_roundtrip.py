@@ -22,10 +22,12 @@ not vectors -- so this stays in ``fast_integration``.
 
 from pathlib import Path
 
+import pytest
+
 from chunking.multi_language_chunker import MultiLanguageChunker
 from embeddings.embedder import CodeEmbedder
 from graph.graph_storage import CodeGraphStorage
-from search.graph_integration import GraphIntegration
+from search.graph_integration import GraphIntegration, _innermost_name
 from search.metadata import MetadataStore
 
 
@@ -251,18 +253,366 @@ class TestCppQualifiedCalls:
             library = set(h.callees_of(":function:library"))
             own = {c for c in h.callees_of(":function:own") if c.startswith("lib.")}
 
-            # The bare array<int>() can still mean the method, never the #include.
-            assert library == {
-                "json::array",
-                "array",
-                h.resolved_chunk_id(":method:Buffer.array"),
-            }
+            # In a free function the bare array<int>() means neither the method
+            # nor the #include.
+            assert library == {"json::array", "array"}
             assert own == {
                 h.resolved_chunk_id(":function:Buffer::make"),
                 h.resolved_chunk_id(":function:outer::inner.flat"),
             }
         finally:
             h.teardown()
+
+
+class TestCppCallInItsOwnFile:
+    """A bare C++ call means the symbol of its own file before a namesake elsewhere."""
+
+    OTHER = "bool parse(int n) { return n > 0; }\n"
+
+    @pytest.mark.parametrize(
+        ("header", "source", "expected"),
+        [
+            (
+                "namespace p {\nint parse(int s) { return s; }\n"
+                "int use(int s) { return parse(s); }\n}\n",
+                OTHER,
+                "own.h:2-2:function:p.parse",
+            ),
+            (
+                "struct F {\n    static int parse(int s) { return s; }\n"
+                "    int use(int s) { return parse(s); }\n};\n",
+                OTHER,
+                "own.h:2-2:method:F.parse",
+            ),
+            (
+                "struct F {\n    int parse(int s);\n"
+                "    int use(int s) { return parse(s); }\n};\n",
+                "int F::parse(int s) { return s; }\n",
+                "other.cpp:1-1:function:F::parse",
+            ),
+            (
+                "int use(int s) { return parse(s); }\n",
+                OTHER,
+                "other.cpp:1-1:function:parse",
+            ),
+        ],
+        ids=["namespace", "class", "declared-here", "only-elsewhere"],
+    )
+    def test_bare_call_binds_to(self, tmp_path, header, source, expected):
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in (("own.h", header), ("other.cpp", source)):
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            h.build_graph_from_persisted()
+
+            caller = next(
+                n
+                for n in h.graph_storage.graph
+                if n.split(":")[-1] in ("use", "p.use", "F.use")
+            )
+            bound = [c for c in h.callees_of(caller) if ":" in c]
+
+            assert [(c, h.confidence(caller, c)) for c in bound] == [
+                (expected, "exact")
+            ]
+        finally:
+            h.teardown()
+
+
+#: C++ fixtures of TestCppCallBinding: id -> (files, bound targets of `use`).
+#: A target is ``(chunk id, confidence)``; no target means no project link.
+_METHOD_ELSEWHERE = "struct Buffer {\n    int grow(int n) { return n; }\n};\n"
+_A_DECLARED = "namespace a {\nint grow(int s);\n}\n"
+_A_DEFINED = "int a::grow(int s) { return s; }\n"
+_B_INLINE = "namespace b {\ninline int grow(int s) { return s + 1; }\n}\n"
+_USE_GROW = "int use(int s) { return grow(s); }\n"
+CPP_BINDING_CASES: dict[str, tuple[dict[str, str], list[tuple[str, str]]]] = {
+    # Fault 2: the only candidate in a source file is not the definition of
+    # another symbol. A method cannot be meant; the included header is.
+    "included-header-not-a-method-elsewhere": (
+        {
+            "inc/tool.h": "inline int grow(int s) { return s; }\n",
+            "other.cpp": _METHOD_ELSEWHERE,
+            "app.cpp": '#include "tool.h"\n' + _USE_GROW,
+        },
+        [("inc/tool.h:1-1:function:grow", "exact")],
+    ),
+    # `tools/main.cpp` ends with `main.cpp`, and is another file.
+    "namesake-file-in-the-parent-folder": (
+        {
+            "main.cpp": "int grow(int s) { return s; }\n",
+            "other.cpp": "bool grow(int n) { return n > 0; }\n",
+            "tools/main.cpp": _USE_GROW,
+        },
+        [
+            ("main.cpp:1-1:function:grow", "ambiguous"),
+            ("other.cpp:1-1:function:grow", "ambiguous"),
+        ],
+    ),
+    "two-symbols-nothing-near": (
+        {
+            "a.h": _A_DECLARED,
+            "a.cpp": _A_DEFINED,
+            "b.h": _B_INLINE,
+            "app.cpp": _USE_GROW,
+        },
+        [
+            ("a.cpp:1-1:function:a::grow", "ambiguous"),
+            ("a.h:2-2:function:a.grow", "ambiguous"),
+            ("b.h:2-2:function:b.grow", "ambiguous"),
+        ],
+    ),
+    "two-symbols-one-included": (
+        {
+            "a.h": _A_DECLARED,
+            "a.cpp": _A_DEFINED,
+            "b.h": _B_INLINE,
+            "app.cpp": '#include "a.h"\n' + _USE_GROW,
+        },
+        [("a.cpp:1-1:function:a::grow", "exact")],
+    ),
+    "two-symbols-one-in-own-namespace": (
+        {
+            "a.h": _A_DECLARED,
+            "a.cpp": _A_DEFINED,
+            "b.h": _B_INLINE,
+            "app.cpp": "namespace a {\n" + _USE_GROW + "}\n",
+        },
+        [("a.cpp:1-1:function:a::grow", "exact")],
+    ),
+    "declared-in-a-namespace-defined-qualified": (
+        {
+            "own.h": "namespace a {\nint grow(int s);\ninline " + _USE_GROW + "}\n",
+            "a.cpp": _A_DEFINED,
+            "b.h": _B_INLINE,
+        },
+        [("a.cpp:1-1:function:a::grow", "exact")],
+    ),
+    # C: the prototype of the included header gives the body in the `.c` file.
+    "c-prototype-included": (
+        {
+            "util.h": "int grow(int s);\n",
+            "util.c": "int grow(int s) { return s; }\n",
+            "b.h": "static inline int grow(int s) { return s + 1; }\n",
+            "app.c": '#include "util.h"\n' + _USE_GROW,
+        },
+        [("util.c:1-1:function:grow", "exact")],
+    ),
+    # Fault 3: a bare call in a free function is no call of a method.
+    "free-function-not-the-method-beside-it": (
+        {
+            "util.h": "int grow(int s);\n",
+            "util.cpp": "int grow(int s) { return s; }\n",
+            "own.h": '#include "util.h"\nstruct F {\n    int grow(int s);\n};\n'
+            "inline " + _USE_GROW,
+        },
+        [("util.cpp:1-1:function:grow", "exact")],
+    ),
+    "free-function-not-the-method-beside-it-no-include": (
+        {
+            "util.h": "int grow(int s);\n",
+            "util.cpp": "int grow(int s) { return s; }\n",
+            "own.h": "struct F {\n    int grow(int s);\n};\ninline " + _USE_GROW,
+        },
+        [("util.cpp:1-1:function:grow", "ambiguous")],
+    ),
+    "only-methods-elsewhere": (
+        {"other.cpp": _METHOD_ELSEWHERE, "app.cpp": _USE_GROW},
+        [],
+    ),
+    # ... but `Foo()` in a free function makes a Foo: constructors stay.
+    "constructor-call": (
+        {
+            "own.h": "struct grow {\n    grow() {}\n    grow(int a) {}\n};\n"
+            "inline int use(int s) { grow g = grow(s); return s; }\n",
+        },
+        [
+            ("own.h:1-4:struct:grow", "ambiguous"),
+            ("own.h:2-2:method:grow.grow", "ambiguous"),
+            ("own.h:3-3:method:grow.grow", "ambiguous"),
+        ],
+    ),
+    # The out-of-class definition of a class template's member is a `template`
+    # chunk and no graph node, so the member's declaration is the target.
+    "template-class-member": (
+        {
+            "own.h": "template <typename T>\nstruct Foo {\n    int grow(int s);\n"
+            "    " + _USE_GROW + "};\n",
+            "foo.cpp": "template <typename T>\nint Foo<T>::grow(int s) { return s; }\n",
+            "other.cpp": "int grow(int s) { return s; }\n",
+        },
+        [("own.h:3-3:method:Foo.grow", "exact")],
+    ),
+    # Fault 4: two symbols in the caller's file; its own parent chooses.
+    "own-namespace-not-the-class-beside-it": (
+        {
+            "own.h": "struct Reader {\n    int grow(int s);\n};\n"
+            "namespace detail {\ninline int grow(int s) { return s; }\n"
+            "inline " + _USE_GROW + "}\n",
+            "reader.cpp": "int Reader::grow(int s) { return s; }\n",
+        },
+        [("own.h:5-5:function:detail.grow", "exact")],
+    ),
+    "own-class-not-the-namespace-beside-it": (
+        {
+            "own.h": "namespace detail {\ninline int grow(int s) { return s; }\n}\n"
+            "struct Reader {\n    int grow(int s);\n    " + _USE_GROW + "};\n",
+            "reader.cpp": "int Reader::grow(int s) { return s; }\n",
+        },
+        [("reader.cpp:1-1:function:Reader::grow", "exact")],
+    ),
+    # Overloads stay ambiguous, and the cap of 3 keeps those of the caller's
+    # file, not the namesakes of a file that sorts before it.
+    "own-file-overloads-first": (
+        {
+            "a.cpp": "struct Buffer {\n    int grow(int n) { return n; }\n"
+            "    int grow(float n) { return 1; }\n};\n",
+            "own.h": "struct F {\n    int grow(int s) { return s; }\n"
+            "    int grow(float s) { return 1; }\n"
+            "    int grow(char s) { return 2; }\n    " + _USE_GROW + "};\n",
+        },
+        [
+            ("own.h:2-2:method:F.grow", "ambiguous"),
+            ("own.h:3-3:method:F.grow", "ambiguous"),
+            ("own.h:4-4:method:F.grow", "ambiguous"),
+        ],
+    ),
+    # Overloads declared here and defined elsewhere: the definitions.
+    "own-file-overloads-defined-elsewhere": (
+        {
+            "other.cpp": "int F::grow(int s) { return s; }\n"
+            "int F::grow(float s) { return 1; }\nint F::grow(char s) { return 2; }\n",
+            "own.h": "struct F {\n    int grow(int s);\n    int grow(float s);\n"
+            "    int grow(char s);\n    " + _USE_GROW + "};\n",
+        },
+        [
+            ("other.cpp:1-1:function:F::grow", "ambiguous"),
+            ("other.cpp:2-2:function:F::grow", "ambiguous"),
+            ("other.cpp:3-3:function:F::grow", "ambiguous"),
+        ],
+    ),
+    # `#include "params.h"` is the file beside the caller, not its namesake.
+    "header-beside-the-caller": (
+        {
+            "in/params.h": "namespace in {\nint grow(int s);\n}\n",
+            "in/params.cpp": "int in::grow(int s) { return s; }\n",
+            "out/params.h": "namespace out {\ninline int grow(int s) { return s; }\n}\n",
+            "in/app.cpp": '#include "params.h"\n' + _USE_GROW,
+        },
+        [("in/params.cpp:1-1:function:in::grow", "exact")],
+    ),
+    # A local hides every function of its name.
+    "local-lambda": (
+        {
+            "other.cpp": "int grow(int n) { return n; }\n",
+            "app.cpp": "int use(int s) {\n    auto grow = [&](int n) { return n; };\n"
+            "    return grow(s);\n}\n",
+        },
+        [],
+    ),
+    "parameter-and-pointer": (
+        {
+            "other.cpp": "int grow(int n) { return n; }\nint done(int n) { return n; }\n",
+            "app.cpp": "int use(int s, int (*done)(int)) {\n"
+            "    int (*grow)(int) = done;\n    return grow(s) + done(s);\n}\n",
+        },
+        [],
+    ),
+    # The parameter names of a prototype and of a function pointer hide nothing.
+    "prototype-parameter": (
+        {
+            "other.cpp": "int grow(int n) { return n; }\n",
+            "app.cpp": "int use(int s, int (*done)(int grow)) {\n"
+            "    void helper(int grow);\n    return grow(s);\n}\n",
+        },
+        [("other.cpp:1-1:function:grow", "exact")],
+    ),
+    "local-declared-after-the-call": (
+        {
+            "other.cpp": "int grow(int n) { return n; }\n",
+            "app.cpp": "int use(int s) {\n    int r = grow(s);\n"
+            "    auto grow = [&](int n) { return n; };\n    return r;\n}\n",
+        },
+        [("other.cpp:1-1:function:grow", "exact")],
+    ),
+}
+
+
+class TestCppCallBinding:
+    """Which symbol a bare C++ call means when several have its name."""
+
+    @pytest.mark.parametrize("case", sorted(CPP_BINDING_CASES))
+    def test_use_binds_to(self, tmp_path, case):
+        files, expected = CPP_BINDING_CASES[case]
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in files.items():
+                (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            h.build_graph_from_persisted()
+
+            caller = next(
+                n
+                for n in h.graph_storage.graph
+                if n.rpartition(":")[2].replace("::", ".").split(".")[-1] == "use"
+            )
+            bound = sorted(
+                (c, h.confidence(caller, c)) for c in h.callees_of(caller) if ":" in c
+            )
+
+            assert bound == expected
+        finally:
+            h.teardown()
+
+    def test_include_added_later_binds_like_a_full_index(self, tmp_path):
+        """The rules read the caller's `#include` lines from the graph's own
+        include nodes, so an incremental pass sees them too."""
+        files, _ = CPP_BINDING_CASES["two-symbols-nothing-near"]
+        _, expected = CPP_BINDING_CASES["two-symbols-one-included"]
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in files.items():
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            h.build_graph_from_persisted()
+
+            # One changed file, as the incremental indexer handles it.
+            (tmp_path / "app.cpp").write_text('#include "a.h"\n' + _USE_GROW)
+            stale = [c for c in h.store.keys() if c.startswith("app.cpp:")]  # noqa: SIM118
+            h.store.delete_batch(stale)
+            h.graph_storage.remove_file_nodes("app.cpp")
+            for i, chunk in enumerate(h.chunker.chunk_file(str(tmp_path / "app.cpp"))):
+                chunk_id = CodeEmbedder._build_chunk_id(chunk)
+                metadata = CodeEmbedder._build_chunk_metadata(chunk)
+                metadata.pop("content", None)
+                h.store.set(chunk_id, 100 + i, metadata)
+                h.graph.add_chunk(chunk_id, metadata)
+            h.store.commit()
+            h.graph.resolve_call_edges(h.store)
+
+            caller = h.resolved_chunk_id(":function:use")
+            bound = sorted(
+                (c, h.confidence(caller, c)) for c in h.callees_of(caller) if ":" in c
+            )
+            assert bound == expected
+        finally:
+            h.teardown()
+
+    @pytest.mark.parametrize(
+        ("chunk_id", "expected"),
+        [
+            ("v.h:5-5:method:Foo.run", ("Foo", "run")),
+            ("v.cpp:9-20:function:ns.Foo<T>::run", ("Foo", "run")),
+            ("v.cpp:9-20:function:F<Box<T>>::parse", ("F", "parse")),
+            ("v.cpp:9-20:function:a::b.Map<K, Box<V>>::Node<K>::get", ("Node", "get")),
+            ("v.cpp:1-3:function:parse", ("parse",)),
+        ],
+        ids=["declared", "templated-parent", "nested", "templated-scopes", "free"],
+    )
+    def test_symbol_of_a_chunk_ignores_template_arguments(self, chunk_id, expected):
+        assert _innermost_name(chunk_id) == expected
 
 
 class TestBuiltinFalsePositiveGuard:
