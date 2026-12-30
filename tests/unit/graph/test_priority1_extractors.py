@@ -110,6 +110,24 @@ class Child(module.Parent):
     assert edges[0].target_name == "module.Parent"
 
 
+@pytest.mark.parametrize(
+    ("base", "target"),
+    [
+        ("_Shared", "_Shared"),
+        ("module._Shared", "module._Shared"),
+        ("_Shared[int]", "_Shared"),
+    ],
+    ids=["bare", "qualified", "subscripted"],
+)
+def test_inheritance_from_a_name_with_an_underscore(chunk_metadata, base, target):
+    """A shared base class is often private to its module or package."""
+    edges = InheritanceExtractor().extract(
+        f"class Child({base}):\n    pass\n", chunk_metadata
+    )
+
+    assert [edge.target_name for edge in edges] == [target]
+
+
 def test_inheritance_generic_parent(chunk_metadata):
     """Test inheritance from generic parent."""
     code = """

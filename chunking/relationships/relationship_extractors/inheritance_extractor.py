@@ -117,9 +117,10 @@ class InheritanceExtractor(BaseRelationshipExtractor):
         Check if parent class should be skipped.
 
         Skip:
-        - Builtins (object, Exception, etc.)
-        - Generic marker classes (Generic, Protocol)
-        - Private classes (starting with _)
+        - Implicit roots (object, type)
+        - Marker classes (Generic, Protocol, ABC)
+
+        A name that starts with ``_`` counts: ``class CppChunker(_CFamilyChunker)``.
 
         Args:
             parent_name: Name of parent class
@@ -140,11 +141,7 @@ class InheritanceExtractor(BaseRelationshipExtractor):
             # Note: We DO track list, dict, Exception, etc. as they're useful base classes
         }
 
-        if class_name in uninteresting_bases:
-            return True
-
-        # Skip private/dunder classes
-        return bool(class_name.startswith("_"))
+        return class_name in uninteresting_bases
 
     def _build_class_chunk_id(
         self, chunk_metadata: dict[str, Any], class_name: str, line_number: int
