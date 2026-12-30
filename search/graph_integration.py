@@ -894,7 +894,7 @@ class _BuildSpec(NamedTuple):
         list  # list[dict]: callee_name, line_number, is_method_call, callee_qualified
     )
     has_body: bool | None = None  # C/C++ functions of a definition; None: unknown
-    split_part: str | None = None  # C/C++ and Rust pieces; see ChunkMetadata
+    split_part: str | None = None  # pieces of a function; see ChunkMetadata
 
 
 # `resolver_source` values of the call edges that _two_pass_build itself writes.
@@ -963,7 +963,7 @@ def _index_names(
     ``td_network`` operator chunks) are left out, so a Python call to ``view``
     never binds to a TD operator that happens to be named ``view`` (ADR-0062).
     ``include`` chunks are left out too: ``string(x)`` does not call the line
-    ``#include <string>``. Of a split C/C++ or Rust function only the first
+    ``#include <string>``. Of a split function (not in GLSL) only the first
     piece is a call target.
     """
     name_maps: dict[str, defaultdict[str, list[str]]] = defaultdict(
@@ -1268,7 +1268,11 @@ class GraphIntegration:
         try:
             call_edges = self._call_extractor.extract_calls(
                 method_src,
-                {"chunk_id": fake_chunk_id, "parent_class": parent_name},
+                {
+                    "chunk_id": fake_chunk_id,
+                    "parent_class": parent_name,
+                    "file_path": file_path,  # the extractor reads its imports
+                },
             )
             # method_src starts at the def line, so the extractor's lines
             # count from it; shift them to file lines like every other edge.
@@ -1318,7 +1322,11 @@ class GraphIntegration:
 
         # Normalise calls: handle split_block extraction fallback
         raw_calls: list[Any] = meta.get("calls", [])
-        if chunk_type == "split_block" and not raw_calls:
+        if (
+            chunk_type == "split_block"
+            and not raw_calls
+            and meta.get("split_part") != "rest"
+        ):
             raw_calls = self._extract_split_block_calls(
                 file_path=file_path,
                 parent_name=meta.get("parent_name"),
@@ -2161,9 +2169,10 @@ class GraphIntegration:
             # Split block disambiguation: when all candidates are split_blocks
             # of the same function (same file, same name), resolve to the first
             # block (lowest start line = function entry point). This fixes graph
-            # isolation for large split functions. Not for C/C++ and Rust: only
-            # a first piece is a candidate there, so several are several functions.
-            if len(candidates) > 1 and not c_family and language not in _RUST_LANGUAGES:
+            # isolation for large split functions. Only for GLSL: of the other
+            # languages only a first piece is a candidate, so several are several
+            # functions.
+            if len(candidates) > 1 and language == "glsl":
                 split_blocks = [c for c in candidates if ":split_block:" in c]
                 if len(split_blocks) == len(candidates):
                     # All candidates are split_blocks - pick the entry block

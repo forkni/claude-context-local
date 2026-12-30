@@ -1,7 +1,7 @@
-# Split large C, C++ and Rust functions
+# Split large functions so that search sees all of them
 
 Status: accepted
-Date: 2026-12-29 (Rust added 2026-12-30)
+Date: 2026-12-29 (Rust and Python added 2026-12-30)
 
 ## Context
 
@@ -32,15 +32,15 @@ function text was in no embedding. The longest function has 4,320 lines.
    `find_connections`, `find_path`, the caller and callee hints, and the neighbours and subgraph of a
    search. Two large overloads in one file stay two symbols for a lookup by name. The centrality score
    of a later piece is that of the first.
-5. The lookups of rule 4 also start from the first piece in Python, with these differences:
-   - Python pieces have no `split_part`. Only a first piece has calls, so a piece belongs to the last
-     piece of that file and symbol before it that has any. This also tells a large getter from its
-     setter, except when the later of the two calls nothing: it then shows the calls of the earlier one.
-     No such pair is in five indexed projects; a mark on Python pieces would need a reindex of all.
+5. Rules 3 and 4 also hold for Python, and a piece that the embedding cannot hold is cut again:
+   - The first cut is as before: only before a top-level `if`, `for`, `try` and the like. A piece of more
+     than 5,000 characters is cut again, before any statement or branch, also inside a block. The other
+     pieces stay as they are, because smaller pieces for every function would change the ranking of all
+     searches.
+   - The calls are read from the source file, with its imports, and never from the text of a piece: a
+     piece that starts with a comment can be valid Python and would then store calls of its own.
    - The neighbours that a search adds stay those of the piece itself. With those of the first piece,
-     recall@10 on the 193-query golden set fell by 0.014 (95% CI -0.023 to -0.004). Without that part,
-     every query gives the same result as before.
-   - A later piece keeps its own centrality score. In five indexed projects, none lost ranking boost for it.
+     recall@10 on the 193-query golden set fell by 0.014 (95% CI -0.023 to -0.004).
 6. Rules 1 to 4 also hold for Rust. `SplitFunctionChunker` has the shared part. A piece can start at
    any statement of a block, a `match` arm or an `else`, not between an attribute or a comment and
    what is under it. The first piece also has the docs, attributes and signature (ADR-0095) and
@@ -67,5 +67,13 @@ function text was in no embedding. The longest function has 4,320 lines.
 - The frozen 40-query set of hyprzero shows no proven loss: MRR 0.533 -> 0.521 (95% CI of the change -0.040
   to +0.016), recall@5 0.617 -> 0.667, recall@10 0.762 both times. Its answers are functions of 6 to 120
   lines, so it does not measure the gain for large ones. A search takes 2% to 8% longer.
-- Still cut: a function that is one huge value (a table in an initializer, a macro call), and one that
+- Python, unseen function text: voro-engine 12.49% -> 0.15%, cuda-link 4.11% -> 0.35%, this repository
+  2.33% -> 0.91%, hyprzero 1.95% -> 0.19%. In this repository 31 of 371 pieces are cut again and give
+  144; the other 340 are the same. Python projects need a full reindex: until then, a later piece shows
+  no callers or callees.
+- The 193-query golden set of this repository, with corrected labels, shows no proven loss for Python:
+  MRR 0.704 -> 0.713 (95% CI of the change -0.007 to +0.029), recall@5 0.624 -> 0.627, recall@10
+  0.771 -> 0.770. Only 7 result lists stay the same.
+- Still cut: a function that is one huge value (a table in an initializer, a macro call), a function of at
+  most 100 lines that is longer than the embedding, and one that
   stays whole because two of its pieces would have the same lines (none in voro-engine or hyprzero).

@@ -5,11 +5,14 @@ other supported languages. `chunking/python_ast_chunker.py` is not a
 competing chunking path -- it holds only the shared `CodeChunk` dataclass.
 """
 
+from dataclasses import replace
 from typing import Any
 
 from tree_sitter import Language
 
-from .base import LanguageChunker
+from chunking.sizing import SizePolicy, pack_by_size
+
+from .base import LanguageChunker, TreeSitterChunk
 
 
 # Node types that always add exactly one decision point to cyclomatic complexity.
@@ -28,6 +31,14 @@ _SIMPLE_DECISION_TYPES = frozenset(
 # Comprehension types that add a decision point only when they have an if clause.
 _COMPREHENSION_TYPES = frozenset(
     {"list_comprehension", "dictionary_comprehension", "set_comprehension"}
+)
+
+# The embedding holds 6,000 characters of a chunk, its header, imports and docstring
+# included. A piece with more text than this is cut again.
+_MAX_PIECE_CHARS = 5000
+# Where the next branch of a large statement starts.
+_BRANCH_NODE_TYPES = frozenset(
+    {"elif_clause", "else_clause", "except_clause", "finally_clause", "case_clause"}
 )
 
 
@@ -53,6 +64,71 @@ class PythonChunker(LanguageChunker):
             "with_statement",  # context managers
             "match_statement",  # match/case (Python 3.10+)
         }
+
+    def _split_large_node(
+        self,
+        node: Any,
+        source_bytes: bytes,
+        parent_info: dict[str, Any] | None,
+        policy: SizePolicy,
+    ) -> list[TreeSitterChunk]:
+        """Mark the first piece, which stands for the function (ADR-0098)."""
+        return self._mark_first_piece(
+            super()._split_large_node(node, source_bytes, parent_info, policy)
+        )
+
+    def _split_groups(
+        self, body: Any, signature: str, source_bytes: bytes, policy: SizePolicy
+    ) -> list[list[Any]]:
+        """Cut before a top-level block, and again where the embedding needs it.
+
+        A piece that the embedding holds stays as it is: smaller pieces for every
+        function would change the ranking of all searches.
+        """
+        # Each piece repeats the signature, however long it is.
+        room = max(_MAX_PIECE_CHARS - len(signature), _MAX_PIECE_CHARS // 2)
+        pieces: list[list[Any]] = []
+        for group in super()._split_groups(body, signature, source_bytes, policy):
+            size = group[-1].end_byte - group[0].start_byte
+            if size <= room:
+                pieces.append(group)
+                continue
+            # The policy does not count spaces, and an inner block has many.
+            fits = room * policy.measure(group, source_bytes) // size
+            inner = replace(policy, threshold=min(policy.threshold, fits))
+            pieces.extend(
+                pack_by_size(
+                    self._parts_of_large_nodes(group, source_bytes, inner),
+                    source_bytes,
+                    inner,
+                    lambda _prev, child: self._starts_a_statement(child),
+                )
+            )
+        return pieces
+
+    def _starts_a_statement(self, node: Any) -> bool:
+        """Whether a branch, or a statement of a block, starts at *node* and its line.
+
+        A comment stays with the statement under it. The first statement of a
+        block stays with the line above the block.
+        """
+        while node.prev_sibling is None and node.parent is not None:
+            node = node.parent
+            if node.type == "block":
+                return False
+        above = node.prev_sibling
+        if above is None or self._last_row(above) >= node.start_point[0]:
+            return False
+        if node.type in _BRANCH_NODE_TYPES:
+            return True
+        return node.parent.type == "block" and not (
+            above.type == "comment" and self._starts_its_line(above)
+        )
+
+    def _starts_its_line(self, node: Any) -> bool:
+        """Whether nothing stands before *node* on its line."""
+        above = node.prev_sibling
+        return above is None or self._last_row(above) < node.start_point[0]
 
     def _container_traversal_root(self, node: Any) -> Any | None:
         """A decorated class is a container; a decorated function is not.

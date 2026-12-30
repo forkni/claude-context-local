@@ -6,6 +6,7 @@ beyond that hides its middle from search.
 
 import pytest
 
+from chunking.file_summarizer import collect_symbol_summary
 from chunking.languages.c import CChunker
 from chunking.languages.cpp import CppChunker, CudaChunker
 from chunking.multi_language_chunker import MultiLanguageChunker
@@ -142,6 +143,19 @@ def test_two_large_branches_on_one_line_keep_the_function_whole():
     )
 
     assert _pieces(source) == []
+
+
+def test_the_file_summary_names_a_large_function_once(tmp_path):
+    member = _PLAIN.replace("big", "grow", 1)
+    (tmp_path / "big.h").write_text(
+        f"{_PLAIN}struct S {{\ntemplate <class T>\n{member}}};\n"
+    )
+    chunks = MultiLanguageChunker(root_path=str(tmp_path)).chunk_file(
+        str(tmp_path / "big.h")
+    )
+
+    summary = collect_symbol_summary(chunks)
+    assert (summary.functions, summary.methods) == (["big"], ["S.grow"])
 
 
 def test_a_short_function_stays_whole():

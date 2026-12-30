@@ -406,16 +406,10 @@ class Holder:
         )
         assert parts[3] == "Holder.thing"
 
-    def test_split_blocks_of_large_decorated_method_stay_unparented(
+    def test_split_blocks_of_large_decorated_method_have_its_parent(
         self, chunker, tmp_path
     ):
-        """Scope pin: the gate widening covers decorated_definition, not the
-        split_block fragments a large decorated method is split into.
-
-        _create_split_chunk (chunking/languages/base.py) hardcodes
-        node_type="split_block" while still setting parent_class from
-        parent_info, so only the chunk-type gate keeps these out.
-        """
+        """The pieces of a large method belong to its class (ADR-0098)."""
         loop = "\n".join(
             f"        for kkkkkkkkkkkkkkkk{i} in range(1000000):\n"
             f"            total_aaaaaaaaaaaaaaaaaaaa += kkkkkkkkkkkkkkkk{i} * {i} "
@@ -442,12 +436,10 @@ class Host:
         assert len(fragments) > 1, (
             "large-node splitting did not fire -- test no longer exercises split_block"
         )
+        host = next(c for c in chunks if c.chunk_type == "class")
         for frag in fragments:
-            assert frag.parent_name == "Host", "split fragments do carry parent_name"
-            assert frag.parent_chunk_id is None, (
-                "split_block fragments are deliberately out of scope for the "
-                "decorated_definition gate widening"
-            )
+            assert frag.parent_name == "Host"
+            assert frag.parent_chunk_id == host.chunk_id
 
     def test_decorated_class_parenting_is_container_scoped(self, chunker, tmp_path):
         """Characterization: decorated_definition is shape-agnostic (it wraps

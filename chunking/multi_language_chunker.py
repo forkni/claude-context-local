@@ -726,11 +726,13 @@ class MultiLanguageChunker:
         if tchunk.language == "python":
             self._ensure_thread_extractors()
             call_graph_extractor = self._local.call_graph_extractor
+            # Not from the text of a split_block: some pieces are valid Python on their
+            # own, and the first one gets the calls of the whole function from the
+            # source (GraphIntegration._extract_split_block_calls).
             if call_graph_extractor is None or chunk.chunk_type not in (
                 "function",
                 "method",
                 "decorated_definition",
-                "split_block",
             ):
                 return
 
@@ -1058,7 +1060,7 @@ class MultiLanguageChunker:
             # functions unparented. Unlike the "function" arm, this arm
             # bypasses parent_type entirely -- safe today only because Python
             # has no namespace container and C++ has no decorated definitions.
-            # The pieces of a split C/C++ or Rust function have its parent too.
+            # The pieces of a split function have its parent too.
             split_first = tchunk.metadata.get("split_first")
             parent_chunk_id = None
             if parent_name and (
@@ -1074,9 +1076,9 @@ class MultiLanguageChunker:
 
             split_part = None
             if split_first is not None:
-                # Only functions are split, also when the chunk is a `template <...>`.
+                # Only functions are split, also under a `template <...>` or a decorator.
                 node_type = tchunk.metadata["node_type"]
-                if node_type == "template_declaration":
+                if node_type in ("template_declaration", "decorated_definition"):
                     node_type = "function_definition"
                 split_part = (
                     self._map_node_type(

@@ -684,9 +684,56 @@ class LanguageChunker(ABC):  # noqa: B024 — abstract by documentation; _extra_
         """The nodes of a large function's body to pack into pieces, in order."""
         return body.children
 
+    @staticmethod
+    def _parts_of_large_nodes(
+        nodes: list[Any], source_bytes: bytes, policy: SizePolicy
+    ) -> list[Any]:
+        """*nodes*, with each one that is too large replaced by its parts.
+
+        A main loop, a `try` or a lambda can hold a whole function of thousands
+        of lines. The parts cover the same text in the same order.
+        """
+        units: list[Any] = []
+        stack = list(reversed(nodes))
+        while stack:
+            node = stack.pop()
+            if (
+                node.children
+                and policy.measure([node], source_bytes) >= policy.threshold
+            ):
+                stack.extend(reversed(node.children))
+            else:
+                units.append(node)
+        return units
+
+    @staticmethod
+    def _mark_first_piece(pieces: list[TreeSitterChunk]) -> list[TreeSitterChunk]:
+        """Mark the first piece, which stands for the function in the call graph.
+
+        Two pieces of one line would have one chunk id, and a full reindex fails
+        on that: such a function stays whole.
+        """
+        if len({(p.start_line, p.end_line) for p in pieces}) < len(pieces):
+            return []
+        for index, piece in enumerate(pieces):
+            piece.metadata["split_first"] = index == 0
+        return pieces
+
     def _may_cut_before(self, node: Any, split_types: set[str]) -> bool:
         """Whether a piece of a large function may start with this node."""
         return node.type in split_types
+
+    def _split_groups(
+        self, body: Any, signature: str, source_bytes: bytes, policy: SizePolicy
+    ) -> list[list[Any]]:
+        """The nodes of each piece of a large function."""
+        split_types = self._get_block_boundary_types()
+        return pack_by_size(
+            self._split_units(body, source_bytes, policy),
+            source_bytes,
+            policy,
+            lambda _prev, child: self._may_cut_before(child, split_types),
+        )
 
     def _split_block_marker(self) -> str:
         """Comment-syntax marker inserted between a split chunk's signature and body.
@@ -776,8 +823,7 @@ class LanguageChunker(ABC):  # noqa: B024 — abstract by documentation; _extra_
             List of TreeSitterChunk objects with split content,
             or empty list if splitting not applicable
         """
-        split_types = self._get_block_boundary_types()
-        if not split_types:
+        if not self._get_block_boundary_types():
             # No split types defined, return empty list
             return []
 
@@ -788,12 +834,7 @@ class LanguageChunker(ABC):  # noqa: B024 — abstract by documentation; _extra_
         if not body_node:
             return []  # No body found, use default
 
-        groups = pack_by_size(
-            self._split_units(body_node, source_bytes, policy),
-            source_bytes,
-            policy,
-            lambda _prev, child: self._may_cut_before(child, split_types),
-        )
+        groups = self._split_groups(body_node, signature, source_bytes, policy)
 
         chunks = [
             self._create_split_chunk(signature, group, source_bytes, node, parent_info)

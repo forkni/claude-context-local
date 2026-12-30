@@ -127,7 +127,7 @@ def _in_split_block_window(chunk: CodeChunk, line: int) -> bool:
     previously duplicated inline in each before being hoisted into one predicate,
     then moved here from `chunking/multi_language_chunker.py`.
 
-    A C/C++ or Rust function gives them all to its first piece, as Python does: callers
+    A C/C++ or Rust function gives them all to its first piece, as in Python: callers
     link to that piece, so a path through the function must go on from there.
     """
     if chunk.split_part is not None:
