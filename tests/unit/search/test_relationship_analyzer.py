@@ -578,6 +578,31 @@ class TestEnrichCallees(TestCase):
         self.assertEqual([c["chunk_id"] for c in callees], [cid])
         mock_searcher.search.assert_not_called()
 
+    def test_a_moved_specialization_is_not_its_template(self):
+        """The template arguments were cut off first, so `grow` was the answer."""
+        template = "a.cpp:1-2:template:grow"
+        moved = "a.cpp:13-14:template:grow<std::string>"
+        member = "a.cpp:20-21:template:Foo<T>::set"
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        engine = MagicMock(storage=CodeGraphStorage("t", storage_dir=folder))
+        for index, stale, found in (
+            ((template, moved), "a.cpp:3-4:template:grow<std::string>", [moved]),
+            ((template,), "a.cpp:3-4:template:grow<std::string>", []),
+            ((template, member), "a.cpp:8-9:template:Foo<T>::set", [member]),
+        ):
+            with self.subTest(index=index, stale=stale):
+                analyzer, _ = _make_analyzer(
+                    chunk_ids=index,
+                    get_by_chunk_id_side_effect=lambda c, index=index, **kw: (
+                        _FakeResult(chunk_id=c) if c in index else None
+                    ),
+                )
+
+                analyzer.graph_engine = engine
+                callees, *_ = analyzer._enrich_callees([_make_entry(stale)], None)
+
+                self.assertEqual([c["chunk_id"] for c in callees], found)
+
     def test_real_name_match_still_recovered(self):
         """A phantom callee that legitimately name-matches a project symbol must
         still be recovered — the guard only blocks false binds, not real ones."""

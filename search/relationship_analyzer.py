@@ -1067,10 +1067,10 @@ class RelationshipAnalyzer:
         when several symbols have the name, so that naming one would be a guess.
         """
         # Single colons only: C++ writes a call to another namespace "ns::name".
-        symbol = re.split(r"(?<!:):(?!:)", node_id)[-1]
-        # Template arguments are no part of a chunk's name (Foo<int>::bar).
-        # The "<" of operator<< is part of the name, so stripping stops at that
-        # word; "operator_count" is no operator.
+        written = symbol = re.split(r"(?<!:):(?!:)", node_id)[-1]
+        # A call can write template arguments that the chunk's name does not have
+        # (Foo<int>::bar). The "<" of operator<< is part of the name, so stripping
+        # stops at that word; "operator_count" is no operator.
         operator = re.search(r"(?<!\w)operator(?!\w)", symbol)
         cut = operator.start() if operator else len(symbol)
         head, stripped = symbol[:cut], 1
@@ -1087,10 +1087,16 @@ class RelationshipAnalyzer:
         parsed = ChunkId.parse(node_id)
         # A chunk name keeps only the innermost parent, so "b::C::m" is looked
         # up as "b.C.m", then "C.m". A qualified call never falls back to "m".
-        for first in range(max(len(parts) - 1, 1)):
+        names = [".".join(parts[i:]) for i in range(max(len(parts) - 1, 1))]
+        if parsed is not None and written != symbol:
+            # A chunk_id has the name as the chunk has it. A specialization
+            # (grow<int>) is another function than its template (grow).
+            specialization = operator is None and written.endswith(">")
+            names = [written] if specialization else [written, *names]
+        for name in names:
             try:
                 found = self._resolve_by_symbol(
-                    ".".join(parts[first:]),
+                    name,
                     exclude_dirs,
                     strict_name_match=True,
                     path_hint=parsed.file_path if parsed else None,

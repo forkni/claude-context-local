@@ -68,7 +68,7 @@ jobs:
             - Security concerns
             - Test coverage
 
-            Note: CLAUDE.md is available in the development branch for guidance on style and conventions. Be constructive and helpful in your feedback.
+            Apply each rule of CODING_STANDARDS.md (at the root of the repository) to the diff. A violation is a finding that names the rule. Be constructive and helpful in your feedback.
 
             Use `gh pr comment` with your Bash tool to leave your review as a comment on the PR.
 

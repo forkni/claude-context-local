@@ -101,7 +101,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A Python class is linked to a base class whose name starts with `_`** — `class CppChunker(_CFamilyChunker)`
   had no `inherits` link, so `find_connections` on the base class did not list the class as a child. It
-  does now, if no other class has the name of the base. A large Python project gains 43 such links.
+  does now, if no other class has the name of the base and the base is written without its module
+  (`_Shared`, not `module._Shared`). A large Python project gains 43 such links.
   **Reindex Python projects in full.**
 
 - **File summaries name large functions** — a function that is stored in pieces was missing from the summary
@@ -129,6 +130,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   finds `ns.name`, and no longer lists an unrelated `name` for a library call such as
   `nlohmann::json::array` (stored as `json::array`). Longer qualifiers and template arguments are
   trimmed to match. No reindex.
+
+- **A moved C++ specialization is not taken for its template** — when the lines of `grow<int>` had changed
+  since its call was stored, `find_connections` answered with `grow`, and found nothing for a moved
+  `Foo<T>::set`. No reindex.
 
 - **Small fixes** — `install_pytorch_cuda.bat` stops when the venv cannot be made, warns when PyTorch
   cannot use the GPU, and no longer names old versions. The installation guide reinstalls a corrupted
