@@ -32,8 +32,8 @@ function text was in no embedding. The longest function has 4,320 lines.
    search. Two large overloads in one file stay two symbols for a lookup by name. The centrality score
    of a later piece is that of the first.
 5. The lookups of rule 4 also start from the first piece in Python, with these differences:
-   - Python pieces have no `split_part`: the first one is the piece of that file and symbol with the
-     lowest line. Two large functions of one name in one file therefore count as one.
+   - Python pieces have no `split_part`. Only a first piece has calls, so a piece belongs to the last
+     piece of that file and symbol before it that has any. This also tells a large getter from its setter.
    - The neighbours that a search adds stay those of the piece itself. With those of the first piece,
      recall@10 on the 193-query golden set fell by 0.014 (95% CI -0.023 to -0.004). Without that part,
      every query gives the same result as before.

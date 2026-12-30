@@ -1065,6 +1065,38 @@ class TestPythonSplitFunction:
         finally:
             h.teardown()
 
+    def test_large_getter_and_setter_show_their_own_calls(self, tmp_path):
+        body = "".join(
+            f"        if s > {i}:\n            s -= {i}\n" for i in range(400)
+        )
+        getter = f"    @property\n    def x(self):\n        s = 1\n{body}        return one(s)\n"
+        setter = f"    @x.setter\n    def x(self, s):\n{body}        two(s)\n"
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in (
+                (
+                    "lib.py",
+                    "def one(s):\n    return s\n\n\ndef two(s):\n    return s\n",
+                ),
+                ("tool.py", f"class A:\n{getter}\n{setter}"),
+            ):
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            h.build_graph_from_persisted()
+            one, two = (h.resolved_chunk_id(f":function:{n}") for n in ("one", "two"))
+            pieces = sorted(
+                (n for n in h.graph_storage.graph if ":split_block:" in n),
+                key=lambda n: int(n.split(":")[1].split("-")[0]),
+            )
+            engine = GraphQueryEngine(h.graph_storage)
+
+            assert engine.find_path(pieces[1], one) is not None
+            assert engine.find_path(pieces[1], two) is None
+            assert engine.find_path(pieces[-1], two) is not None
+            assert engine.find_path(pieces[-1], one) is None
+        finally:
+            h.teardown()
+
     @pytest.mark.parametrize(
         "small",
         [

@@ -98,11 +98,13 @@ def function_node(storage: "CodeGraphStorage", chunk_id: str) -> str:
         and place(node)[2] == kind_and_symbol
         and place(node)[1] <= line
     ]
-    # C++ overloads share the name: the piece belongs to the last one that starts
-    # before it. Python does not mark the first piece, so two large functions of
-    # one name in one file count as one.
-    pick = min if part is None else max
-    return pick(before, key=lambda node: place(node)[1], default=chunk_id)
+    before.sort(key=lambda node: place(node)[1])
+    # C++ overloads, or a Python getter and setter, share the name: the piece
+    # belongs to the last one that starts before it. Python does not mark a first
+    # piece, but no other piece has calls.
+    if part is None:
+        before = [n for n in before if storage.has_calls(n)] or before[:1]
+    return before[-1] if before else chunk_id
 
 
 def edge_confidence(edge_data: dict, edge_type: "str | None" = None) -> "float | None":
@@ -581,6 +583,13 @@ class CodeGraphStorage:
 
         # In a directed graph, predecessors are callers
         return list(self.graph.predecessors(normalized_chunk_id))
+
+    def has_calls(self, chunk_id: str) -> bool:
+        """Whether the node *chunk_id* calls anything itself."""
+        return any(
+            edge.get(EDGE_ATTR_TYPE, "calls") == "calls"
+            for _, _, edge in self.graph.out_edges(chunk_id, data=True)
+        )
 
     def get_callees(self, chunk_id: str) -> list[str]:
         """
