@@ -41,6 +41,33 @@
     "recommended_k": 7,
     "changelog": [
       {
+        "date": "2026-12-30",
+        "changes": [
+          "Labels compared with the code after the splits of ADR-0098. Each new grade 3 was read in the source.",
+          "Q01: added configured_model, which returns the model name that the config gives; it is newer than the label.",
+          "Q58: handle_find_connections has a new id: it is stored in pieces now (ADR-0098).",
+          "Q59: the build is behind _build_current_dag, which is the direct call.",
+          "Q60: embed_and_attach_metadata is the only caller; the two old answers call it.",
+          "Q61: added the shared base classes for GLSL, C, C++ and Rust.",
+          "Q62: the five functions that make the call today; reindex_now does not.",
+          "Q63: it calls get_neighbors_ranked with TraversalPolicy.ego, not get_neighbors.",
+          "Q64: the call moved into _incremental_index_body.",
+          "Q65: get_neighbors calls it through get_neighbors_ranked; _create_chunk_id does not call it.",
+          "Q66: removed three that load does not call (its .exists() is that of a Path), added _migrate_ivf_to_flat and get_model_info.",
+          "Q67: the chunkers call get_chunking_config, which makes the call.",
+          "Q69: added the step between the two ends of the path.",
+          "Q83: the two direct callers; the old answers go through _build_current_dag.",
+          "Q84: the direct calls are grade 3; _setup_from_storage is not called.",
+          "Q91: added the step between the two ends of the path.",
+          "H007: CodeIndexManager.clear_index deletes the old community file now.",
+          "H008: build_parser has a new id (ADR-0098); added _reset_cached_searcher, which is the rebuild that the query asks for.",
+          "H021: the probe position, the response ids and the URI parsing are in these four functions now.",
+          "H054: the second phase moved to resolve_call_edges (ADR-0096).",
+          "H063: handle_find_connections has a new id: it is stored in pieces now (ADR-0098).",
+          "Q87, Q88, Q92, H064: removed a grade 1 answer from expected, which is for grade 2 and higher."
+        ]
+      },
+      {
         "date": "2026-12-23",
         "changes": [
           "Q88: retargeted search/graph_integration.py:method:GraphIntegration.build_graph_from_chunks -> search/graph_integration.py:method:GraphIntegration.add_chunk (query text, expected, expected_primary, relevance_grades). build_graph_from_chunks had no production caller and was deleted; add_chunk is now the only writer of relationship edges.",
@@ -233,6 +260,7 @@
         "embeddings/embedder.py:method:CodeEmbedder._get_model_config",
         "search/config.py:function:get_model_config",
         "search/config.py:decorated_definition:EmbeddingConfig",
+        "scripts/resolve_project_selection.py:function:configured_model",
         "embeddings/embedder.py:method:CodeEmbedder.__init__",
         "mcp_server/model_pool_manager.py:function:get_embedder",
         "mcp_server/model_pool_manager.py:method:ModelPoolManager.get_embedder"
@@ -240,16 +268,18 @@
       "expected_primary": [
         "embeddings/embedder.py:method:CodeEmbedder._get_model_config",
         "search/config.py:function:get_model_config",
-        "search/config.py:decorated_definition:EmbeddingConfig"
+        "search/config.py:decorated_definition:EmbeddingConfig",
+        "scripts/resolve_project_selection.py:function:configured_model"
       ],
       "relevance_grades": {
         "embeddings/embedder.py:method:CodeEmbedder._get_model_config": 3,
         "search/config.py:function:get_model_config": 3,
         "search/config.py:decorated_definition:EmbeddingConfig": 3,
+        "scripts/resolve_project_selection.py:function:configured_model": 3,
         "embeddings/embedder.py:method:CodeEmbedder.__init__": 2,
         "mcp_server/model_pool_manager.py:function:get_embedder": 2,
-        "mcp_server/tools/status_handlers.py:decorated_definition:handle_list_embedding_models": 1,
-        "mcp_server/model_pool_manager.py:method:ModelPoolManager.get_embedder": 2
+        "mcp_server/model_pool_manager.py:method:ModelPoolManager.get_embedder": 2,
+        "mcp_server/tools/status_handlers.py:decorated_definition:handle_list_embedding_models": 1
       }
     },
     {
@@ -994,7 +1024,7 @@
       "split": "train",
       "expected": [
         "mcp_server/tools/search_handlers.py:decorated_definition:handle_find_similar_code",
-        "mcp_server/tools/search_handlers.py:decorated_definition:handle_find_connections",
+        "mcp_server/tools/search_handlers.py:method:handle_find_connections",
         "evaluation/chunk_mapping.py:function:build_line_to_chunk_map",
         "evaluation/metrics.py:function:normalize_chunk_ids",
         "evaluation/metrics.py:function:build_chunk_line_lookup",
@@ -1002,11 +1032,11 @@
       ],
       "expected_primary": [
         "mcp_server/tools/search_handlers.py:decorated_definition:handle_find_similar_code",
-        "mcp_server/tools/search_handlers.py:decorated_definition:handle_find_connections"
+        "mcp_server/tools/search_handlers.py:method:handle_find_connections"
       ],
       "relevance_grades": {
         "mcp_server/tools/search_handlers.py:decorated_definition:handle_find_similar_code": 3,
-        "mcp_server/tools/search_handlers.py:decorated_definition:handle_find_connections": 3,
+        "mcp_server/tools/search_handlers.py:method:handle_find_connections": 3,
         "evaluation/chunk_mapping.py:function:build_line_to_chunk_map": 2,
         "evaluation/metrics.py:function:normalize_chunk_ids": 2,
         "evaluation/metrics.py:function:build_chunk_line_lookup": 2,
@@ -1024,30 +1054,26 @@
       "split": "train",
       "expected": [
         "merkle/snapshot_manager.py:method:SnapshotManager.load_snapshot",
-        "merkle/merkle_dag.py:class:MerkleDAG",
-        "merkle/merkle_dag.py:method:MerkleDAG.build",
         "merkle/change_detector.py:decorated_definition:FileChanges",
         "merkle/change_detector.py:method:ChangeDetector.detect_changes",
-        "merkle/change_detector.py:method:ChangeDetector._add_snapshot_ignore",
+        "merkle/change_detector.py:method:ChangeDetector._build_current_dag",
         "merkle/merkle_dag.py:method:MerkleDAG.get_all_files"
       ],
       "expected_primary": [
         "merkle/snapshot_manager.py:method:SnapshotManager.load_snapshot",
-        "merkle/merkle_dag.py:class:MerkleDAG",
-        "merkle/merkle_dag.py:method:MerkleDAG.build",
         "merkle/change_detector.py:decorated_definition:FileChanges",
-        "merkle/change_detector.py:method:ChangeDetector.detect_changes"
+        "merkle/change_detector.py:method:ChangeDetector.detect_changes",
+        "merkle/change_detector.py:method:ChangeDetector._build_current_dag"
       ],
       "relevance_grades": {
         "merkle/snapshot_manager.py:method:SnapshotManager.load_snapshot": 3,
-        "merkle/merkle_dag.py:class:MerkleDAG": 3,
-        "merkle/merkle_dag.py:method:MerkleDAG.build": 3,
         "merkle/change_detector.py:decorated_definition:FileChanges": 3,
         "merkle/change_detector.py:method:ChangeDetector.detect_changes": 3,
-        "merkle/change_detector.py:method:ChangeDetector._add_snapshot_ignore": 2,
+        "merkle/change_detector.py:method:ChangeDetector._build_current_dag": 3,
         "merkle/merkle_dag.py:method:MerkleDAG.get_all_files": 2,
-        "merkle/change_detector.py:method:ChangeDetector.__init__": 1,
-        "merkle/merkle_dag.py:method:MerkleDAG.__init__": 1
+        "merkle/merkle_dag.py:class:MerkleDAG": 1,
+        "merkle/merkle_dag.py:method:MerkleDAG.build": 1,
+        "merkle/change_detector.py:method:ChangeDetector._add_snapshot_ignore": 1
       }
     },
     {
@@ -1056,16 +1082,17 @@
       "category": "D",
       "split": "train",
       "expected": [
+        "search/index_write_stage.py:method:IndexWriteStage.embed_and_attach_metadata",
         "search/incremental_indexer.py:decorated_definition:IncrementalIndexer._add_new_chunks",
         "search/index_write_stage.py:method:IndexWriteStage.run"
       ],
       "expected_primary": [
-        "search/incremental_indexer.py:decorated_definition:IncrementalIndexer._add_new_chunks",
-        "search/index_write_stage.py:method:IndexWriteStage.run"
+        "search/index_write_stage.py:method:IndexWriteStage.embed_and_attach_metadata"
       ],
       "relevance_grades": {
-        "search/incremental_indexer.py:decorated_definition:IncrementalIndexer._add_new_chunks": 3,
-        "search/index_write_stage.py:method:IndexWriteStage.run": 3
+        "search/index_write_stage.py:method:IndexWriteStage.embed_and_attach_metadata": 3,
+        "search/incremental_indexer.py:decorated_definition:IncrementalIndexer._add_new_chunks": 2,
+        "search/index_write_stage.py:method:IndexWriteStage.run": 2
       }
     },
     {
@@ -1082,7 +1109,10 @@
         "chunking/languages/rust.py:class:RustChunker",
         "chunking/languages/csharp.py:class:CSharpChunker",
         "chunking/languages/cpp.py:class:CppChunker",
-        "chunking/languages/glsl.py:class:GLSLChunker"
+        "chunking/languages/glsl.py:class:GLSLChunker",
+        "chunking/languages/_brace_body.py:class:BraceBodyChunker",
+        "chunking/languages/_brace_body.py:class:SplitFunctionChunker",
+        "chunking/languages/_c_family.py:class:_CFamilyChunker"
       ],
       "expected_primary": [
         "chunking/languages/c.py:class:CChunker",
@@ -1093,7 +1123,8 @@
         "chunking/languages/rust.py:class:RustChunker",
         "chunking/languages/csharp.py:class:CSharpChunker",
         "chunking/languages/cpp.py:class:CppChunker",
-        "chunking/languages/glsl.py:class:GLSLChunker"
+        "chunking/languages/glsl.py:class:GLSLChunker",
+        "chunking/languages/_brace_body.py:class:BraceBodyChunker"
       ],
       "relevance_grades": {
         "chunking/languages/c.py:class:CChunker": 3,
@@ -1105,6 +1136,9 @@
         "chunking/languages/csharp.py:class:CSharpChunker": 3,
         "chunking/languages/cpp.py:class:CppChunker": 3,
         "chunking/languages/glsl.py:class:GLSLChunker": 3,
+        "chunking/languages/_brace_body.py:class:BraceBodyChunker": 3,
+        "chunking/languages/_brace_body.py:class:SplitFunctionChunker": 2,
+        "chunking/languages/_c_family.py:class:_CFamilyChunker": 2,
         "chunking/tree_sitter.py:class:TreeSitterChunker": 1
       }
     },
@@ -1114,18 +1148,26 @@
       "category": "D",
       "split": "train",
       "expected": [
-        "mcp_server/tools/auto_reindex.py:method:reindex_now",
         "search/incremental_indexer.py:method:IncrementalIndexer.needs_reindex",
-        "search/incremental_indexer.py:method:IncrementalIndexer.incremental_index"
+        "mcp_server/tools/auto_reindex.py:function:is_stale",
+        "mcp_server/index_freshness.py:function:compute_index_freshness",
+        "mcp_server/index_freshness.py:function:growth_warning",
+        "search/incremental_indexer.py:method:IncrementalIndexer._incremental_index_body"
       ],
       "expected_primary": [
-        "mcp_server/tools/auto_reindex.py:method:reindex_now",
-        "search/incremental_indexer.py:method:IncrementalIndexer.needs_reindex"
+        "search/incremental_indexer.py:method:IncrementalIndexer.needs_reindex",
+        "mcp_server/tools/auto_reindex.py:function:is_stale",
+        "mcp_server/index_freshness.py:function:compute_index_freshness",
+        "mcp_server/index_freshness.py:function:growth_warning",
+        "search/incremental_indexer.py:method:IncrementalIndexer._incremental_index_body"
       ],
       "relevance_grades": {
-        "mcp_server/tools/auto_reindex.py:method:reindex_now": 3,
         "search/incremental_indexer.py:method:IncrementalIndexer.needs_reindex": 3,
-        "search/incremental_indexer.py:method:IncrementalIndexer.incremental_index": 2
+        "mcp_server/tools/auto_reindex.py:function:is_stale": 3,
+        "mcp_server/index_freshness.py:function:compute_index_freshness": 3,
+        "mcp_server/index_freshness.py:function:growth_warning": 3,
+        "search/incremental_indexer.py:method:IncrementalIndexer._incremental_index_body": 3,
+        "search/incremental_indexer.py:method:IncrementalIndexer.incremental_index": 1
       }
     },
     {
@@ -1137,21 +1179,24 @@
         "search/ego_graph_retriever.py:method:EgoGraphRetriever._expand_via_ppr",
         "search/ego_graph_retriever.py:method:EgoGraphRetriever._rank_neighbor",
         "search/graph_integration.py:function:is_chunk_id",
-        "graph/graph_storage.py:method:CodeGraphStorage.get_neighbors",
+        "graph/graph_storage.py:method:CodeGraphStorage.get_neighbors_ranked",
+        "graph/traversal_policy.py:decorated_definition:TraversalPolicy.ego",
         "search/config.py:decorated_definition:EgoGraphConfig"
       ],
       "expected_primary": [
         "search/ego_graph_retriever.py:method:EgoGraphRetriever._expand_via_ppr",
         "search/ego_graph_retriever.py:method:EgoGraphRetriever._rank_neighbor",
-        "search/graph_integration.py:function:is_chunk_id"
+        "search/graph_integration.py:function:is_chunk_id",
+        "graph/graph_storage.py:method:CodeGraphStorage.get_neighbors_ranked",
+        "graph/traversal_policy.py:decorated_definition:TraversalPolicy.ego"
       ],
       "relevance_grades": {
         "search/ego_graph_retriever.py:method:EgoGraphRetriever._expand_via_ppr": 3,
         "search/ego_graph_retriever.py:method:EgoGraphRetriever._rank_neighbor": 3,
         "search/graph_integration.py:function:is_chunk_id": 3,
-        "graph/graph_storage.py:method:CodeGraphStorage.get_neighbors": 2,
-        "search/config.py:decorated_definition:EgoGraphConfig": 2,
-        "search/ego_graph_retriever.py:method:EgoGraphRetriever.__init__": 1
+        "graph/graph_storage.py:method:CodeGraphStorage.get_neighbors_ranked": 3,
+        "graph/traversal_policy.py:decorated_definition:TraversalPolicy.ego": 3,
+        "search/config.py:decorated_definition:EgoGraphConfig": 2
       }
     },
     {
@@ -1160,15 +1205,16 @@
       "category": "D",
       "split": "val",
       "expected": [
-        "search/incremental_indexer.py:method:IncrementalIndexer.incremental_index",
-        "mcp_server/tools/index_handlers.py:function:_run_indexing"
-      ],
-      "expected_primary": [
+        "search/incremental_indexer.py:method:IncrementalIndexer._incremental_index_body",
         "search/incremental_indexer.py:method:IncrementalIndexer.incremental_index"
       ],
+      "expected_primary": [
+        "search/incremental_indexer.py:method:IncrementalIndexer._incremental_index_body"
+      ],
       "relevance_grades": {
-        "search/incremental_indexer.py:method:IncrementalIndexer.incremental_index": 3,
-        "mcp_server/tools/index_handlers.py:function:_run_indexing": 2,
+        "search/incremental_indexer.py:method:IncrementalIndexer._incremental_index_body": 3,
+        "search/incremental_indexer.py:method:IncrementalIndexer.incremental_index": 2,
+        "mcp_server/tools/index_handlers.py:function:_run_indexing": 1,
         "search/incremental_indexer.py:class:IncrementalIndexer": 1
       }
     },
@@ -1184,13 +1230,12 @@
         "graph/graph_storage.py:method:CodeGraphStorage.add_relationship_edge",
         "graph/graph_storage.py:method:CodeGraphStorage.get_callers",
         "graph/graph_storage.py:method:CodeGraphStorage.get_callees",
-        "graph/graph_storage.py:method:CodeGraphStorage.get_neighbors",
         "graph/graph_storage.py:method:CodeGraphStorage.get_node_data",
         "graph/graph_storage.py:method:CodeGraphStorage.get_all_edge_data",
         "graph/graph_storage.py:method:CodeGraphStorage.__contains__",
         "search/filters.py:function:extract_drive_agnostic_path",
         "search/filters.py:function:matches_directory_filter",
-        "chunking/multi_language_chunker.py:method:MultiLanguageChunker._create_chunk_id",
+        "graph/graph_storage.py:method:CodeGraphStorage.get_neighbors_ranked",
         "embeddings/embedder.py:decorated_definition:CodeEmbedder._build_chunk_id",
         "graph/graph_storage.py:class:CodeGraphStorage",
         "graph/graph_queries.py:class:GraphQueryEngine",
@@ -1206,12 +1251,12 @@
         "graph/graph_storage.py:method:CodeGraphStorage.add_relationship_edge",
         "graph/graph_storage.py:method:CodeGraphStorage.get_callers",
         "graph/graph_storage.py:method:CodeGraphStorage.get_callees",
-        "graph/graph_storage.py:method:CodeGraphStorage.get_neighbors",
         "graph/graph_storage.py:method:CodeGraphStorage.get_node_data",
         "graph/graph_storage.py:method:CodeGraphStorage.get_all_edge_data",
         "graph/graph_storage.py:method:CodeGraphStorage.__contains__",
         "search/filters.py:function:extract_drive_agnostic_path",
-        "search/filters.py:function:matches_directory_filter"
+        "search/filters.py:function:matches_directory_filter",
+        "graph/graph_storage.py:method:CodeGraphStorage.get_neighbors_ranked"
       ],
       "relevance_grades": {
         "chunking/file_summarizer.py:function:_build_file_summary": 3,
@@ -1220,13 +1265,12 @@
         "graph/graph_storage.py:method:CodeGraphStorage.add_relationship_edge": 3,
         "graph/graph_storage.py:method:CodeGraphStorage.get_callers": 3,
         "graph/graph_storage.py:method:CodeGraphStorage.get_callees": 3,
-        "graph/graph_storage.py:method:CodeGraphStorage.get_neighbors": 3,
         "graph/graph_storage.py:method:CodeGraphStorage.get_node_data": 3,
         "graph/graph_storage.py:method:CodeGraphStorage.get_all_edge_data": 3,
         "graph/graph_storage.py:method:CodeGraphStorage.__contains__": 3,
         "search/filters.py:function:extract_drive_agnostic_path": 3,
         "search/filters.py:function:matches_directory_filter": 3,
-        "chunking/multi_language_chunker.py:method:MultiLanguageChunker._create_chunk_id": 2,
+        "graph/graph_storage.py:method:CodeGraphStorage.get_neighbors_ranked": 3,
         "embeddings/embedder.py:decorated_definition:CodeEmbedder._build_chunk_id": 2,
         "graph/graph_storage.py:class:CodeGraphStorage": 2,
         "graph/graph_queries.py:class:GraphQueryEngine": 2,
@@ -1234,6 +1278,7 @@
         "search/metadata.py:decorated_definition:MetadataStore.normalize_chunk_id": 2,
         "search/relationship_analyzer.py:method:RelationshipAnalyzer._find_similar": 2,
         "search/relationship_analyzer.py:method:RelationshipAnalyzer._result_to_dict": 2,
+        "graph/graph_storage.py:method:CodeGraphStorage.get_neighbors": 1,
         "graph/graph_storage.py:method:CodeGraphStorage.get_edge_data": 1,
         "graph/graph_queries.py:method:GraphQueryEngine.find_path": 1,
         "search/bm25_index.py:method:BM25Index.remove_files": 1
@@ -1248,20 +1293,21 @@
         "search/faiss_index.py:method:FaissVectorIndex.move_to_gpu",
         "search/mmap_vectors.py:class:MmapVectorStorage",
         "search/mmap_vectors.py:method:MmapVectorStorage.load",
-        "search/metadata.py:method:MetadataStore.exists",
-        "search/faiss_index.py:function:estimate_index_memory_usage"
+        "search/faiss_index.py:method:FaissVectorIndex._migrate_ivf_to_flat",
+        "embeddings/embedder.py:method:CodeEmbedder.get_model_info"
       ],
       "expected_primary": [
         "search/faiss_index.py:method:FaissVectorIndex.move_to_gpu",
-        "search/mmap_vectors.py:class:MmapVectorStorage"
+        "search/mmap_vectors.py:class:MmapVectorStorage",
+        "search/mmap_vectors.py:method:MmapVectorStorage.load",
+        "search/faiss_index.py:method:FaissVectorIndex._migrate_ivf_to_flat"
       ],
       "relevance_grades": {
         "search/faiss_index.py:method:FaissVectorIndex.move_to_gpu": 3,
         "search/mmap_vectors.py:class:MmapVectorStorage": 3,
-        "search/mmap_vectors.py:method:MmapVectorStorage.load": 2,
-        "search/metadata.py:method:MetadataStore.exists": 2,
-        "search/faiss_index.py:function:estimate_index_memory_usage": 2,
-        "search/faiss_index.py:method:FaissVectorIndex.__init__": 1
+        "search/mmap_vectors.py:method:MmapVectorStorage.load": 3,
+        "search/faiss_index.py:method:FaissVectorIndex._migrate_ivf_to_flat": 3,
+        "embeddings/embedder.py:method:CodeEmbedder.get_model_info": 2
       }
     },
     {
@@ -1276,8 +1322,7 @@
         "search/reranking_engine.py:method:RerankingEngine.should_enable_neural_reranking",
         "search/reranking_engine.py:method:RerankingEngine._ensure_reranker",
         "search/reranking_engine.py:method:RerankingEngine._run_rerank",
-        "chunking/languages/base.py:method:LanguageChunker._get_chunking_config",
-        "chunking/tree_sitter.py:method:TreeSitterChunker._get_chunking_config"
+        "search/config.py:function:get_chunking_config"
       ],
       "expected_primary": [
         "search/config.py:function:is_hybrid_search_enabled",
@@ -1285,7 +1330,8 @@
         "search/incremental_indexer.py:method:IncrementalIndexer.__init__",
         "search/reranking_engine.py:method:RerankingEngine.should_enable_neural_reranking",
         "search/reranking_engine.py:method:RerankingEngine._ensure_reranker",
-        "search/reranking_engine.py:method:RerankingEngine._run_rerank"
+        "search/reranking_engine.py:method:RerankingEngine._run_rerank",
+        "search/config.py:function:get_chunking_config"
       ],
       "relevance_grades": {
         "search/config.py:function:is_hybrid_search_enabled": 3,
@@ -1294,8 +1340,9 @@
         "search/reranking_engine.py:method:RerankingEngine.should_enable_neural_reranking": 3,
         "search/reranking_engine.py:method:RerankingEngine._ensure_reranker": 3,
         "search/reranking_engine.py:method:RerankingEngine._run_rerank": 3,
-        "chunking/languages/base.py:method:LanguageChunker._get_chunking_config": 2,
-        "chunking/tree_sitter.py:method:TreeSitterChunker._get_chunking_config": 2,
+        "search/config.py:function:get_chunking_config": 3,
+        "chunking/languages/base.py:method:LanguageChunker._get_chunking_config": 1,
+        "chunking/tree_sitter.py:method:TreeSitterChunker._get_chunking_config": 1,
         "merkle/snapshot_manager.py:method:SnapshotManager._get_model_slug_and_dimension": 1,
         "scripts/benchmark/run_sscg_benchmark.py:method:run_single": 1
       }
@@ -1327,16 +1374,19 @@
       "split": "train",
       "expected": [
         "search/incremental_indexer.py:decorated_definition:IncrementalIndexer._add_new_chunks",
-        "embeddings/embedder.py:class:CodeEmbedder",
-        "embeddings/embedder.py:method:CodeEmbedder.embed_chunks"
+        "embeddings/embedder.py:method:CodeEmbedder.embed_chunks",
+        "search/index_write_stage.py:method:IndexWriteStage.embed_and_attach_metadata",
+        "embeddings/embedder.py:class:CodeEmbedder"
       ],
       "expected_primary": [
         "search/incremental_indexer.py:decorated_definition:IncrementalIndexer._add_new_chunks",
-        "embeddings/embedder.py:method:CodeEmbedder.embed_chunks"
+        "embeddings/embedder.py:method:CodeEmbedder.embed_chunks",
+        "search/index_write_stage.py:method:IndexWriteStage.embed_and_attach_metadata"
       ],
       "relevance_grades": {
         "search/incremental_indexer.py:decorated_definition:IncrementalIndexer._add_new_chunks": 3,
         "embeddings/embedder.py:method:CodeEmbedder.embed_chunks": 3,
+        "search/index_write_stage.py:method:IndexWriteStage.embed_and_attach_metadata": 3,
         "embeddings/embedder.py:class:CodeEmbedder": 2,
         "search/index_write_stage.py:method:IndexWriteStage.run": 1
       }
@@ -1659,19 +1709,21 @@
       "category": "D",
       "split": "train",
       "expected": [
-        "merkle/change_detector.py:method:ChangeDetector.detect_changes_from_snapshot",
-        "merkle/change_detector.py:method:ChangeDetector.quick_check",
-        "search/incremental_indexer.py:class:IncrementalIndexer"
-      ],
-      "expected_primary": [
+        "search/incremental_indexer.py:method:IncrementalIndexer._full_index",
+        "merkle/change_detector.py:method:ChangeDetector._build_current_dag",
         "merkle/change_detector.py:method:ChangeDetector.detect_changes_from_snapshot",
         "merkle/change_detector.py:method:ChangeDetector.quick_check"
       ],
+      "expected_primary": [
+        "search/incremental_indexer.py:method:IncrementalIndexer._full_index",
+        "merkle/change_detector.py:method:ChangeDetector._build_current_dag"
+      ],
       "relevance_grades": {
-        "merkle/change_detector.py:method:ChangeDetector.detect_changes_from_snapshot": 3,
-        "merkle/change_detector.py:method:ChangeDetector.quick_check": 3,
-        "search/incremental_indexer.py:class:IncrementalIndexer": 2,
-        "search/incremental_indexer.py:method:IncrementalIndexer._full_index": 1
+        "search/incremental_indexer.py:method:IncrementalIndexer._full_index": 3,
+        "merkle/change_detector.py:method:ChangeDetector._build_current_dag": 3,
+        "merkle/change_detector.py:method:ChangeDetector.detect_changes_from_snapshot": 2,
+        "merkle/change_detector.py:method:ChangeDetector.quick_check": 2,
+        "search/incremental_indexer.py:class:IncrementalIndexer": 1
       }
     },
     {
@@ -1682,19 +1734,27 @@
       "expected": [
         "chunking/relationships/relationship_types.py:decorated_definition:RelationshipEdge",
         "chunking/relationships/relationship_types.py:class:RelationshipType",
-        "search/graph_integration.py:method:GraphIntegration._setup_from_storage"
+        "graph/graph_storage.py:method:CodeGraphStorage.add_node",
+        "graph/graph_storage.py:method:CodeGraphStorage.add_relationship_edge",
+        "search/graph_integration.py:method:GraphIntegration._add_bare_name_call_edges",
+        "search/graph_integration.py:function:_containment_edge"
       ],
       "expected_primary": [
         "chunking/relationships/relationship_types.py:decorated_definition:RelationshipEdge",
-        "chunking/relationships/relationship_types.py:class:RelationshipType"
+        "chunking/relationships/relationship_types.py:class:RelationshipType",
+        "graph/graph_storage.py:method:CodeGraphStorage.add_node",
+        "graph/graph_storage.py:method:CodeGraphStorage.add_relationship_edge",
+        "search/graph_integration.py:method:GraphIntegration._add_bare_name_call_edges",
+        "search/graph_integration.py:function:_containment_edge"
       ],
       "relevance_grades": {
         "chunking/relationships/relationship_types.py:decorated_definition:RelationshipEdge": 3,
         "chunking/relationships/relationship_types.py:class:RelationshipType": 3,
-        "search/graph_integration.py:method:GraphIntegration._setup_from_storage": 2,
-        "graph/graph_storage.py:method:CodeGraphStorage.add_node": 1,
-        "graph/graph_storage.py:method:CodeGraphStorage.add_call_edge": 1,
-        "graph/graph_storage.py:method:CodeGraphStorage.add_relationship_edge": 1
+        "graph/graph_storage.py:method:CodeGraphStorage.add_node": 3,
+        "graph/graph_storage.py:method:CodeGraphStorage.add_relationship_edge": 3,
+        "search/graph_integration.py:method:GraphIntegration._add_bare_name_call_edges": 3,
+        "search/graph_integration.py:function:_containment_edge": 3,
+        "graph/graph_storage.py:method:CodeGraphStorage.add_call_edge": 1
       }
     },
     {
@@ -1741,8 +1801,7 @@
       "split": "train",
       "expected": [
         "search/graph_integration.py:method:GraphIntegration.add_chunk",
-        "graph/graph_storage.py:method:CodeGraphStorage.add_node",
-        "search/graph_integration.py:class:GraphIntegration"
+        "graph/graph_storage.py:method:CodeGraphStorage.add_node"
       ],
       "expected_primary": [
         "search/graph_integration.py:method:GraphIntegration.add_chunk",
@@ -1762,8 +1821,7 @@
       "split": "val",
       "expected": [
         "search/graph_integration.py:method:GraphIntegration.add_chunk",
-        "graph/graph_storage.py:method:CodeGraphStorage.add_relationship_edge",
-        "search/graph_integration.py:class:GraphIntegration"
+        "graph/graph_storage.py:method:CodeGraphStorage.add_relationship_edge"
       ],
       "expected_primary": [
         "search/graph_integration.py:method:GraphIntegration.add_chunk",
@@ -1831,15 +1889,17 @@
       "expected": [
         "merkle/change_detector.py:method:ChangeDetector.detect_changes_from_snapshot",
         "merkle/merkle_dag.py:method:MerkleDAG.build",
-        "merkle/merkle_dag.py:class:MerkleDAG"
+        "merkle/change_detector.py:method:ChangeDetector._build_current_dag"
       ],
       "expected_primary": [
         "merkle/change_detector.py:method:ChangeDetector.detect_changes_from_snapshot",
-        "merkle/merkle_dag.py:method:MerkleDAG.build"
+        "merkle/merkle_dag.py:method:MerkleDAG.build",
+        "merkle/change_detector.py:method:ChangeDetector._build_current_dag"
       ],
       "relevance_grades": {
         "merkle/change_detector.py:method:ChangeDetector.detect_changes_from_snapshot": 3,
         "merkle/merkle_dag.py:method:MerkleDAG.build": 3,
+        "merkle/change_detector.py:method:ChangeDetector._build_current_dag": 3,
         "merkle/merkle_dag.py:class:MerkleDAG": 1
       }
     },
@@ -1850,8 +1910,7 @@
       "split": "test",
       "expected": [
         "merkle/merkle_dag.py:method:MerkleDAG.build",
-        "merkle/merkle_dag.py:method:MerkleDAG.build_node",
-        "merkle/merkle_dag.py:class:MerkleDAG"
+        "merkle/merkle_dag.py:method:MerkleDAG.build_node"
       ],
       "expected_primary": [
         "merkle/merkle_dag.py:method:MerkleDAG.build",
@@ -2777,13 +2836,15 @@
       "category": "H",
       "split": "train",
       "expected": [
+        "search/indexer.py:method:CodeIndexManager.clear_index",
         "graph/graph_storage.py:method:CodeGraphStorage.clear"
       ],
       "expected_primary": [
-        "graph/graph_storage.py:method:CodeGraphStorage.clear"
+        "search/indexer.py:method:CodeIndexManager.clear_index"
       ],
       "relevance_grades": {
-        "graph/graph_storage.py:method:CodeGraphStorage.clear": 3
+        "search/indexer.py:method:CodeIndexManager.clear_index": 3,
+        "graph/graph_storage.py:method:CodeGraphStorage.clear": 2
       }
     },
     {
@@ -2793,15 +2854,18 @@
       "split": "train",
       "expected": [
         "scripts/benchmark/run_sscg_benchmark.py:method:run_single",
-        "scripts/benchmark/run_sscg_benchmark.py:function:build_parser"
+        "scripts/benchmark/run_sscg_benchmark.py:method:build_parser",
+        "scripts/benchmark/run_sscg_benchmark.py:function:_reset_cached_searcher"
       ],
       "expected_primary": [
         "scripts/benchmark/run_sscg_benchmark.py:method:run_single",
-        "scripts/benchmark/run_sscg_benchmark.py:function:build_parser"
+        "scripts/benchmark/run_sscg_benchmark.py:method:build_parser",
+        "scripts/benchmark/run_sscg_benchmark.py:function:_reset_cached_searcher"
       ],
       "relevance_grades": {
         "scripts/benchmark/run_sscg_benchmark.py:method:run_single": 3,
-        "scripts/benchmark/run_sscg_benchmark.py:function:build_parser": 3
+        "scripts/benchmark/run_sscg_benchmark.py:method:build_parser": 3,
+        "scripts/benchmark/run_sscg_benchmark.py:function:_reset_cached_searcher": 3
       }
     },
     {
@@ -2887,16 +2951,25 @@
       "category": "H",
       "split": "train",
       "expected": [
-        "chunking/relationships/lsp_call_graph.py:function:_path_to_uri",
-        "chunking/relationships/lsp_call_graph.py:method:LSPResolver._run_lsp"
+        "chunking/relationships/lsp_call_graph.py:method:LSPResolver._session",
+        "chunking/relationships/lsp_call_graph.py:function:_uri_to_path",
+        "chunking/relationships/lsp_call_graph.py:method:_LspClient._dispatch",
+        "chunking/relationships/lsp_call_graph.py:function:_find_def_position",
+        "chunking/relationships/lsp_call_graph.py:function:_path_to_uri"
       ],
       "expected_primary": [
-        "chunking/relationships/lsp_call_graph.py:function:_path_to_uri",
-        "chunking/relationships/lsp_call_graph.py:method:LSPResolver._run_lsp"
+        "chunking/relationships/lsp_call_graph.py:method:LSPResolver._session",
+        "chunking/relationships/lsp_call_graph.py:function:_uri_to_path",
+        "chunking/relationships/lsp_call_graph.py:method:_LspClient._dispatch",
+        "chunking/relationships/lsp_call_graph.py:function:_find_def_position"
       ],
       "relevance_grades": {
-        "chunking/relationships/lsp_call_graph.py:function:_path_to_uri": 3,
-        "chunking/relationships/lsp_call_graph.py:method:LSPResolver._run_lsp": 3
+        "chunking/relationships/lsp_call_graph.py:method:LSPResolver._session": 3,
+        "chunking/relationships/lsp_call_graph.py:function:_uri_to_path": 3,
+        "chunking/relationships/lsp_call_graph.py:method:_LspClient._dispatch": 3,
+        "chunking/relationships/lsp_call_graph.py:function:_find_def_position": 3,
+        "chunking/relationships/lsp_call_graph.py:function:_path_to_uri": 2,
+        "chunking/relationships/lsp_call_graph.py:method:LSPResolver._run_lsp": 1
       }
     },
     {
@@ -3151,16 +3224,20 @@
       "category": "H",
       "split": "val",
       "expected": [
-        "search/hybrid_searcher.py:method:HybridSearcher.add_embeddings",
-        "search/hybrid_searcher.py:method:HybridSearcher.save_indices"
+        "search/index_write_stage.py:method:IndexWriteStage.resolve_call_edges",
+        "search/graph_integration.py:method:GraphIntegration.resolve_call_edges",
+        "search/graph_integration.py:method:GraphIntegration._two_pass_build"
       ],
       "expected_primary": [
-        "search/hybrid_searcher.py:method:HybridSearcher.add_embeddings",
-        "search/hybrid_searcher.py:method:HybridSearcher.save_indices"
+        "search/index_write_stage.py:method:IndexWriteStage.resolve_call_edges",
+        "search/graph_integration.py:method:GraphIntegration.resolve_call_edges"
       ],
       "relevance_grades": {
-        "search/hybrid_searcher.py:method:HybridSearcher.add_embeddings": 3,
-        "search/hybrid_searcher.py:method:HybridSearcher.save_indices": 3
+        "search/index_write_stage.py:method:IndexWriteStage.resolve_call_edges": 3,
+        "search/graph_integration.py:method:GraphIntegration.resolve_call_edges": 3,
+        "search/graph_integration.py:method:GraphIntegration._two_pass_build": 2,
+        "search/hybrid_searcher.py:method:HybridSearcher.add_embeddings": 1,
+        "search/hybrid_searcher.py:method:HybridSearcher.save_indices": 1
       }
     },
     {
@@ -3202,16 +3279,16 @@
       "category": "H",
       "split": "test",
       "expected": [
-        "mcp_server/tools/search_handlers.py:decorated_definition:handle_find_connections",
-        "mcp_server/tools/search_handlers.py:decorated_definition:handle_find_similar_code"
+        "mcp_server/tools/search_handlers.py:decorated_definition:handle_find_similar_code",
+        "mcp_server/tools/search_handlers.py:method:handle_find_connections"
       ],
       "expected_primary": [
-        "mcp_server/tools/search_handlers.py:decorated_definition:handle_find_connections",
-        "mcp_server/tools/search_handlers.py:decorated_definition:handle_find_similar_code"
+        "mcp_server/tools/search_handlers.py:decorated_definition:handle_find_similar_code",
+        "mcp_server/tools/search_handlers.py:method:handle_find_connections"
       ],
       "relevance_grades": {
-        "mcp_server/tools/search_handlers.py:decorated_definition:handle_find_connections": 3,
-        "mcp_server/tools/search_handlers.py:decorated_definition:handle_find_similar_code": 3
+        "mcp_server/tools/search_handlers.py:decorated_definition:handle_find_similar_code": 3,
+        "mcp_server/tools/search_handlers.py:method:handle_find_connections": 3
       }
     },
     {
@@ -3222,7 +3299,6 @@
       "expected": [
         "search/bm25_index.py:method:BM25Index.clear",
         "search/index_sync.py:method:IndexSynchronizer.clear_index",
-        "search/hybrid_searcher.py:method:HybridSearcher.clear_index",
         "mcp_server/tools/index_handlers.py:method:handle_clear_index"
       ],
       "expected_primary": [
