@@ -1058,11 +1058,12 @@ class MultiLanguageChunker:
             # functions unparented. Unlike the "function" arm, this arm
             # bypasses parent_type entirely -- safe today only because Python
             # has no namespace container and C++ has no decorated definitions.
+            # The pieces of a split C/C++ function have its parent too.
+            split_first = tchunk.metadata.get("split_first")
             parent_chunk_id = None
-            if parent_name and chunk_type in (
-                "method",
-                "function",
-                "decorated_definition",
+            if parent_name and (
+                chunk_type in ("method", "function", "decorated_definition")
+                or split_first is not None
             ):
                 # Look up the enclosing class's chunk_id (innermost span
                 # containing this chunk, among same-named containers)
@@ -1072,7 +1073,7 @@ class MultiLanguageChunker:
                 )
 
             split_part = None
-            if (split_first := tchunk.metadata.get("split_first")) is not None:
+            if split_first is not None:
                 split_part = (
                     self._map_node_type(
                         tchunk.metadata["node_type"],

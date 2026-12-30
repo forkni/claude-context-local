@@ -1779,9 +1779,14 @@ class GraphIntegration:
                             f"Failed to add relationship edge from {chunk_id}: {e}"
                         )
 
-            # class -> method containment (see _containment_edge)
+            # class -> method containment (see _containment_edge); a split
+            # function is one member, its first piece
             parent_chunk_id = metadata.get("parent_chunk_id")
-            if parent_chunk_id and parent_chunk_id != chunk_id:
+            if (
+                parent_chunk_id
+                and parent_chunk_id != chunk_id
+                and metadata.get("split_part") != "rest"
+            ):
                 self.storage.add_relationship_edge(
                     _containment_edge(parent_chunk_id, chunk_id)
                 )

@@ -27,6 +27,23 @@ _ONE_LAMBDA = (
     "    work();\n    return value;\n}\n"
 )
 
+_ONE_SWITCH = (
+    "int big(int value) {\n    switch (value) {\n"
+    + "".join(
+        f"    case {i}:\n        value -= {i} * value;\n        break;\n"
+        for i in range(200)
+    )
+    + "    }\n    return value;\n}\n"
+)
+_ONE_ELSE_IF_CHAIN = (
+    "int big(int value) {\n    "
+    + " else ".join(
+        f"if (value == {i}) {{\n        value -= {i} * value;\n    }}"
+        for i in range(200)
+    )
+    + "\n    return value;\n}\n"
+)
+
 
 def _pieces(source, chunker=CppChunker):
     chunks = chunker().chunk_code(source, ChunkingConfig())
@@ -41,8 +58,18 @@ def _pieces(source, chunker=CppChunker):
         (CudaChunker, _PLAIN),
         (CppChunker, _ONE_LOOP),
         (CppChunker, _ONE_LAMBDA),
+        (CppChunker, _ONE_SWITCH),
+        (CppChunker, _ONE_ELSE_IF_CHAIN),
     ],
-    ids=["cpp", "c", "cuda", "one-loop", "one-lambda"],
+    ids=[
+        "cpp",
+        "c",
+        "cuda",
+        "one-loop",
+        "one-lambda",
+        "one-switch",
+        "one-else-if-chain",
+    ],
 )
 def test_pieces_are_small_and_hold_every_statement(chunker, source):
     pieces = _pieces(source, chunker)

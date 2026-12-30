@@ -1463,7 +1463,10 @@ _SPECIFIER_NODE_TYPES = frozenset(
 # Nodes whose children are statements.
 _BLOCK_NODE_TYPES = frozenset({"compound_statement", "case_statement"})
 
-# A large function is cut only before one of these.
+# Where the next branch of a large `if / else if` chain or `try` starts.
+_BRANCH_NODE_TYPES = frozenset({"else", "else_clause", "catch_clause"})
+
+# A large function is cut only before a branch or one of these.
 _SPLIT_BOUNDARY_TYPES = frozenset(
     {
         "declaration",
@@ -1474,6 +1477,7 @@ _SPLIT_BOUNDARY_TYPES = frozenset(
         "while_statement",
         "do_statement",
         "switch_statement",
+        "case_statement",
         "try_statement",
         "compound_statement",
         "return_statement",
@@ -1544,8 +1548,8 @@ class _CFamilyChunker(BraceBodyChunker):
         return units
 
     def _may_cut_before(self, node: Any, split_types: set[str]) -> bool:
-        """Only before a statement of a block, not inside a `for (...)` header."""
-        return (
+        """Before a branch, or a statement of a block: not in a `for (...)` header."""
+        return node.type in _BRANCH_NODE_TYPES or (
             super()._may_cut_before(node, split_types)
             and node.parent.type in _BLOCK_NODE_TYPES
         )

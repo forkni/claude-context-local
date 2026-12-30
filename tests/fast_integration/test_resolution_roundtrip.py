@@ -769,6 +769,35 @@ class TestCppCallBinding:
         finally:
             h.teardown()
 
+    @pytest.mark.parametrize(
+        ("source", "container"),
+        [
+            (f"struct Buffer {{\n{_LARGE_GROW}}};\n", ":struct:Buffer"),
+            (f"namespace n {{\n{_LARGE_GROW}}}\n", ":namespace:n"),
+        ],
+        ids=["method", "in-a-namespace"],
+    )
+    def test_split_function_is_one_member_of_its_container(
+        self, tmp_path, source, container
+    ):
+        """Every piece knows its container; the container holds the first one."""
+        h = _make_harness(tmp_path)
+        try:
+            (tmp_path / "tool.h").write_text(source)
+            h.index_file("tool.h")
+            h.build_graph_from_persisted()
+            parent = h.resolved_chunk_id(container)
+            pieces = [c for c in h.store.keys() if ":split_block:" in c]  # noqa: SIM118
+
+            assert len(pieces) > 1
+            assert {
+                h.store.get_chunk_metadata(p)["parent_chunk_id"] for p in pieces
+            } == {parent}
+            members = h.graph_storage.get_neighbors(parent, ["contains"])
+            assert members == {function_node(h.graph_storage, pieces[-1])}
+        finally:
+            h.teardown()
+
     def test_split_method_is_no_target_of_a_free_function(self, tmp_path):
         """The id of a piece says `split_block`; the rule needs `method`."""
         h = _make_harness(tmp_path)

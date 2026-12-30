@@ -18,18 +18,21 @@ function text was in no embedding. The longest function has 4,320 lines.
 1. `_CFamilyChunker` splits a `function_definition` over the limit. `BraceBodyChunker` holds the body,
    signature and marker hooks that GLSL already had.
 2. A statement that is itself too large (a main loop, a `try`, a lambda) is cut inside its block. A cut
-   is made only before a statement of a block, never inside a `for (...)` header.
+   is made only before a statement of a block or a branch (`case`, `else`, `catch`), never inside a
+   `for (...)` header.
 3. The first piece stands for the function in the call graph. It has all calls and relationships, as in
    Python, and it is the only call target. `split_part` on the chunk, its metadata and its graph node is
    `function` or `method` on the first piece and `rest` on the others. Without it, the pieces of one
    function count as several functions, and the ADR-0060 rules do not see that a piece is a method.
+   Each piece has the `parent_chunk_id` of the function, and the class or namespace `contains` the
+   first piece only.
 4. A graph lookup that starts from a later piece starts from the first piece (`function_node`). A search
    can return any piece, and its callers and callees are those of the function. This covers
    `find_connections`, `find_path`, the caller and callee hints and the graph neighbours of a search.
 
 ## Consequences
 
-- Unseen function text in voro-engine: 22.9% -> 1.8%. 513 functions give 2,098 pieces, 6% more chunks.
+- Unseen function text in voro-engine: 22.9% -> 1.5%. 514 functions give 2,127 pieces, 6% more chunks.
 - The call links are the same as without the split, per function: none of 133,294 calls changed in
   voro-engine, none of 3,603 in cuda-link. Without `split_part`, 2,535 changed.
 - C and C++ projects need a full reindex.
