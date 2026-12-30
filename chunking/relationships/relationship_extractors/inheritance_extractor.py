@@ -117,8 +117,8 @@ class InheritanceExtractor(BaseRelationshipExtractor):
         Check if parent class should be skipped.
 
         Skip:
-        - Builtins (object, Exception, etc.)
-        - Generic marker classes (Generic, Protocol)
+        - Implicit roots (object, type)
+        - Marker classes (Generic, Protocol, ABC)
 
         A name that starts with ``_`` counts: ``class CppChunker(_CFamilyChunker)``.
 

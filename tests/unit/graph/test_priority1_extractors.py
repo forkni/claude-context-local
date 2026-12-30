@@ -112,8 +112,12 @@ class Child(module.Parent):
 
 @pytest.mark.parametrize(
     ("base", "target"),
-    [("_Shared", "_Shared"), ("module._Shared", "module._Shared")],
-    ids=["bare", "qualified"],
+    [
+        ("_Shared", "_Shared"),
+        ("module._Shared", "module._Shared"),
+        ("_Shared[int]", "_Shared"),
+    ],
+    ids=["bare", "qualified", "subscripted"],
 )
 def test_inheritance_from_a_name_with_an_underscore(chunk_metadata, base, target):
     """A shared base class is often private to its module or package."""
