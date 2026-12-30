@@ -84,6 +84,13 @@ _CALLABLE_KINDS = frozenset(
     {"function", "method", "decorated_definition", "split_block", "template"}
 )
 
+#: Links from code whose target is the bare name of a class.
+_CLASS_NAME_LINKS = frozenset(
+    {"inherits", "implements", "raises", "catches", "instantiates"}
+)
+#: A decorated or template chunk can be a class or a function.
+_CLASS_KINDS = _OWNER_DEFINITION_KINDS | {"decorated_definition", "template"}
+
 
 class SharedNameError(Exception):
     """Several symbols have a name: none of them is the answer.
@@ -695,7 +702,7 @@ class RelationshipAnalyzer:
                 )
                 if not fwd_field or fwd_field not in result:
                     continue
-                enriched = self._enrich_forward(typed_entry, _should_include)
+                enriched = self._enrich_forward(typed_entry, _should_include, chunk_id)
                 if enriched is not None:
                     result[fwd_field].append(enriched)
 
@@ -726,8 +733,12 @@ class RelationshipAnalyzer:
         self,
         entry: RelationshipEntry,
         should_include: Any,
+        source_id: str | None = None,
     ) -> dict[str, Any] | None:
-        """Enrich an outbound RelationshipEntry with metadata from the searcher."""
+        """Enrich an outbound RelationshipEntry with metadata from the searcher.
+
+        *source_id* is the chunk that the link starts at.
+        """
         rel_type = entry.relationship_type
         target = entry.chunk_id  # symbol name for uses_type/imports; chunk_id otherwise
         edge_data = entry.edge_data
@@ -789,9 +800,19 @@ class RelationshipAnalyzer:
                 }
 
         # All other outbound types (inherits, decorates, raises, …)
-        result_obj = self.searcher.get_by_chunk_id(target)
+        result_obj, found_id = self.searcher.get_by_chunk_id(target), target
+        shared = False
+        if not result_obj and rel_type in _CLASS_NAME_LINKS:
+            # A class is never its own base: "class Foo(Foo)" extends another Foo.
+            itself = source_id if rel_type in ("inherits", "implements") else None
+            try:
+                found = self._class_named(target, _language_of(source_id or ""), itself)
+            except SharedNameError:
+                found, shared = None, True
+            if found is not None:
+                result_obj, found_id = found
         if result_obj:
-            info = self._extract_result_info(result_obj, target)
+            info = self._extract_result_info(result_obj, found_id)
             if not should_include(info.get("file", "")):
                 return None
             info.update(
@@ -812,9 +833,47 @@ class RelationshipAnalyzer:
             "relationship_type": rel_type,
             "line": line,
             "confidence": confidence,
-            "note": "External or builtin type (not in index)",
+            "note": (
+                "Several classes in the index have this name"
+                if shared
+                else "External or builtin type (not in index)"
+            ),
             "resolvable": False,
         }
+
+    def _class_named(
+        self, name: str, language: str | None, itself: str | None = None
+    ) -> tuple[Any, str] | None:
+        """The one class with this *name* that code in *language* can use.
+
+        *name* is as the code writes it. ``lib.Base`` finds nothing, because the
+        index does not say which file ``lib`` is. *itself* is no answer.
+
+        Raises:
+            SharedNameError: Several classes have the name.
+        """
+        storage = self._graph_storage()
+        if storage is None or hasattr(builtins, name):
+            return None
+        # A specialization has its own name (Base<int>); else its template counts.
+        for form in dict.fromkeys([name, re.sub(r"<.*>$", "", name)]):
+            classes = [
+                c
+                for c in storage.get_nodes_by_name(
+                    form, exclude_languages=PSEUDO_LANGUAGES
+                )
+                if c != itself
+                and (parsed := ChunkId.parse(c)) is not None
+                and parsed.kind in _CLASS_KINDS
+                and can_call(language, _language_of(c))
+            ]
+            classes = only_definition(
+                classes, storage, None, self.searcher.get_by_chunk_id
+            )
+            found = self._first_loadable(storage, classes, True, None)
+            if found is not None:
+                return found
+        return None
 
     def _enrich_reverse(
         self,
