@@ -199,6 +199,24 @@ class TestResolveBySymbol(TestCase):
         resolved = analyzer._resolve_by_symbol("len", None, strict_name_match=True)
         self.assertIsNone(resolved)
 
+    def test_strict_name_match_leaves_out_files_and_excluded_folders(self):
+        """A call means no file, and no chunk in an excluded folder."""
+        for cid, exclude_dirs in [
+            ("src/exchange.cuh:0-0:module:exchange", None),
+            ("tests/a.py:1-2:function:exchange", ["tests/"]),
+        ]:
+            with self.subTest(cid):
+                analyzer, _ = _make_analyzer(
+                    chunk_ids=(cid,),
+                    graph_nodes_map={},
+                    get_by_chunk_id_side_effect=lambda c, **kw: _FakeResult(chunk_id=c),
+                )
+                self.assertIsNone(
+                    analyzer._resolve_by_symbol(
+                        "exchange", exclude_dirs, strict_name_match=True
+                    )
+                )
+
     def test_strict_name_match_still_resolves_real_match(self):
         """strict_name_match=True must not block genuine name matches."""
         cid = "src/util.py:1-2:function:frobnicate"
