@@ -584,6 +584,57 @@ def test_unique_bare_name_is_still_followed(graph_storage, query_engine):
     assert [(e.chunk_id, e.depth) for e in entries] == [(helper, 1), (caller, 2)]
 
 
+def test_call_by_name_from_another_language_is_no_caller(graph_storage, query_engine):
+    """A Rust call of ``run`` cannot mean the Python function; C can call C++."""
+    nodes = {
+        "a.py:1-5:function:run": "python",
+        "main.rs:1-5:function:rust_caller": "rust",
+        "up.rs:1-5:function:its_caller": "rust",
+        "lib.cpp:1-5:function:draw": "cpp",
+        "main.c:1-5:function:c_caller": "c",
+    }
+    for cid, language in nodes.items():
+        path, _, kind, name = cid.split(":")
+        graph_storage.add_node(cid, name, kind, path, language)
+    run, rust_caller, its_caller, draw, c_caller = nodes
+    graph_storage.add_call_edge(rust_caller, "run")
+    graph_storage.add_call_edge(its_caller, rust_caller, is_resolved=True)
+    graph_storage.add_call_edge(c_caller, "draw")
+
+    def callers(cid):
+        entries = query_engine.get_relationships(
+            cid, direction="inbound", relation_types=["calls"], max_depth=3
+        )
+        return [e.chunk_id for e in entries]
+
+    assert (callers(run), callers(draw)) == ([], [c_caller])
+
+
+def test_dotted_name_shared_by_two_languages_keeps_both_callers(
+    graph_storage, query_engine
+):
+    """Both ``A.run`` methods reach the target, each with its own caller."""
+    target = "t.py:1-5:function:target"
+    graph_storage.add_node(target, "target", "function", "t.py", "")
+    callers = set()
+    for suffix, language in (("py", "python"), ("rs", "rust")):
+        method = f"a.{suffix}:1-5:method:A.run"
+        caller = f"m.{suffix}:1-5:function:main_{suffix}"
+        graph_storage.add_node(method, "run", "method", f"a.{suffix}", language)
+        graph_storage.add_node(
+            caller, f"main_{suffix}", "function", f"m.{suffix}", language
+        )
+        graph_storage.add_call_edge(method, target, is_resolved=True)
+        graph_storage.add_call_edge(caller, "A.run")
+        callers.add(caller)
+
+    entries = query_engine.get_relationships(
+        target, direction="inbound", relation_types=["calls"], max_depth=2
+    )
+
+    assert {e.chunk_id for e in entries if e.depth == 2} == callers
+
+
 def test_origin_with_shared_name_does_not_pull_same_name_callers(
     graph_storage, query_engine
 ):

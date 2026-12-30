@@ -847,6 +847,32 @@ class TestResolveCallEdges(TestCase):
 
         self.assertEqual(self._resolved(), {self.HELPER: "exact"})
 
+    def test_qualified_cpp_call_resolves_when_its_definition_arrives(self):
+        caller = _make_result(
+            "app.cpp:1-5:function:main",
+            name="main",
+            file_path="app.cpp",
+            language="cpp",
+            calls=[
+                {"callee_name": "in::flat", "line_number": 2, "is_method_call": False}
+            ],
+        )
+        definition = _make_result(
+            "lib.cpp:1-3:function:out::in.flat",
+            name="flat",
+            parent_name="out::in",
+            file_path="lib.cpp",
+            language="cpp",
+        )
+        for result in (caller, definition):
+            self.stored[result.chunk_id] = result.metadata
+            _add_chunk(self.graph, result)
+            self.graph.resolve_call_edges(self)
+
+        self.assertEqual(
+            self._resolved(caller.chunk_id), {definition.chunk_id: "exact"}
+        )
+
     def test_edge_follows_a_definition_that_moved(self):
         self._index_pass((self.HELPER, []), (self.CALLER, ["helper"]))
         self._index_pass((self.HELPER_MOVED, []), removed_files=["lib.py"])

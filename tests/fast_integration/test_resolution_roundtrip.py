@@ -219,6 +219,52 @@ class TestBareLocalSameFileResolution:
             h.teardown()
 
 
+class TestCppQualifiedCalls:
+    """A qualified C++ call binds only to a definition with that qualifier."""
+
+    SOURCES = {
+        "lib.h": (
+            "#include <array>\n"
+            "struct Buffer {\n    int array() { return 1; }\n    static int make();\n};\n"
+        ),
+        "lib.cpp": (
+            "int Buffer::make() { return 2; }\n"
+            "namespace outer::inner {\nint flat() { return 3; }\n}\n"
+        ),
+        "app.cpp": (
+            "namespace in = outer::inner;\n"
+            "void library() {\n    json::array();\n    array<int>();\n}\n"
+            "void own() {\n    Buffer::make();\n    in::flat();\n"
+            "    outer::inner::flat();\n}\n"
+        ),
+    }
+
+    def test_only_a_matching_qualifier_resolves(self, tmp_path):
+        for name, source in self.SOURCES.items():
+            (tmp_path / name).write_text(source)
+        h = _make_harness(tmp_path)
+        try:
+            for name in self.SOURCES:
+                h.index_file(name)
+            h.build_graph_from_persisted()
+
+            library = set(h.callees_of(":function:library"))
+            own = {c for c in h.callees_of(":function:own") if c.startswith("lib.")}
+
+            # The bare array<int>() can still mean the method, never the #include.
+            assert library == {
+                "json::array",
+                "array",
+                h.resolved_chunk_id(":method:Buffer.array"),
+            }
+            assert own == {
+                h.resolved_chunk_id(":function:Buffer::make"),
+                h.resolved_chunk_id(":function:outer::inner.flat"),
+            }
+        finally:
+            h.teardown()
+
+
 class TestBuiltinFalsePositiveGuard:
     """Regression: calls to builtins/common stdlib methods must not produce a
     false 'recovered'/'ambiguous' edge to an unrelated project chunk."""

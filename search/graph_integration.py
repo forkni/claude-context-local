@@ -803,6 +803,13 @@ def _lookup_names(name: str, parent_name: str | None, language: str) -> list[str
             names += [name.split("::")[-1], name.replace("::", ".")]
         if parent_name:
             names.append(f"{parent_name}::{name}")
+    if language in _C_FAMILY_LANGUAGES:
+        # A C++ call holds two parts at most (`_qualified_call_name`), and
+        # `namespace a::b` gives the parent "a::b".
+        parts = f"{parent_name or ''}::{name}".replace(".", "::").split("::")
+        innermost = "::".join(p for p in parts[-2:] if p)
+        if innermost not in names:
+            names.append(innermost)
     return names
 
 
@@ -820,12 +827,14 @@ def _index_names(
     (``chunking.language_registry.PSEUDO_LANGUAGES``, e.g. TouchDesigner
     ``td_network`` operator chunks) are left out, so a Python call to ``view``
     never binds to a TD operator that happens to be named ``view`` (ADR-0062).
+    ``include`` chunks are left out too: ``string(x)`` does not call the line
+    ``#include <string>``.
     """
     name_maps: dict[str, defaultdict[str, list[str]]] = defaultdict(
         lambda: defaultdict(list)
     )
     for spec in definitions:
-        if spec.language in PSEUDO_LANGUAGES:
+        if spec.language in PSEUDO_LANGUAGES or spec.chunk_type == "include":
             continue
         group_map = name_maps[_language_group(spec.language)]
         for key in _lookup_names(spec.name, spec.parent_name, spec.language):
