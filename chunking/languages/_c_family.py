@@ -35,9 +35,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .base import LanguageChunker, node_line_span
+from .base import LanguageChunker, TreeSitterChunk, node_line_span
+
+
+if TYPE_CHECKING:
+    from chunking.repo_profiler import RepoProfile
+    from search.config import ChunkingConfig
 
 
 #: A tree-sitter `Parser.parse`-shaped callable: bytes in, a parsed tree out.
@@ -947,7 +952,52 @@ def _leaf_call_name(node: Any | None, get_text: Callable[[Any], str]) -> str | N
         return None
     if node.type in ("template_function", "template_method"):
         return _leaf_call_name(node.child_by_field_name("name"), get_text)
+    if node.type == "dependent_name":  # the `template k<int>` of `T::template k<int>()`
+        return _leaf_call_name(node.children[-1], get_text)
     return get_text(node)
+
+
+def _qualified_call_name(node: Any, get_text: Callable[[Any], str]) -> str | None:
+    """The last two parts of a `qualified_identifier` call, without template arguments.
+
+    `nlohmann::json::array` -> `json::array`, `Foo<int>::bar` -> `Foo::bar`, `::f` ->
+    `f`. Two parts, because a chunk is indexed under its innermost parent only
+    (`_lookup_names`, search/graph_integration.py). With the name alone,
+    `json::array()` would bind to any project symbol called `array`.
+    """
+    scope = None
+    while node is not None and node.type == "qualified_identifier":
+        scope = node.child_by_field_name("scope")
+        node = node.child_by_field_name("name")
+    name = _leaf_call_name(node, get_text)
+    parent = _type_leaf_name(scope, get_text)
+    return f"{parent}::{name}" if name and parent else name
+
+
+_NAMESPACE_ALIAS = re.compile(rb"\bnamespace\s+\w+\s*=")
+
+
+def _namespace_aliases(root: Any, source: bytes) -> dict[str, str]:
+    """Innermost real name of each `namespace x = a::y;` in a file (`x` -> `y`).
+
+    An alias that stands for two namespaces in one file is left out.
+    """
+    targets: dict[str, set[str]] = {}
+    for match in _NAMESPACE_ALIAS.finditer(source):
+        node = root.descendant_for_byte_range(match.start(), match.end())
+        if node is None or node.type != "namespace_alias_definition":
+            continue
+        alias, target = node.named_children[0], node.named_children[-1]
+        text = source[target.start_byte : target.end_byte].decode("utf-8", "replace")
+        name = source[alias.start_byte : alias.end_byte].decode("utf-8", "replace")
+        targets.setdefault(name, set()).add(text.split("::")[-1].strip())
+    return {name: found.pop() for name, found in targets.items() if len(found) == 1}
+
+
+def _without_alias(call_name: str, aliases: dict[str, str]) -> str:
+    """*call_name* with the real namespace name when it starts with an alias."""
+    parent, separator, name = call_name.partition("::")
+    return f"{aliases.get(parent, parent)}::{name}" if separator else call_name
 
 
 def _is_std_qualified(qualified: str | None) -> bool:
@@ -1007,8 +1057,7 @@ def extract_call_sites(
       `is_method_call=True`, name from the `field` field (itself peeled via
       `_leaf_call_name` if it's a `template_method`, e.g. `obj.sort<Cmp>()`).
     - `qualified_identifier` (C++ only): `std::sort(...)` / `Foo::bar(...)`
-      -- name from the `name` field (peeled the same way for
-      `std::max<int>(...)`'s `template_function` nesting), `qualified` set
+      -- name is the last two parts (`_qualified_call_name`), `qualified` set
       to the full text.
     - `template_function` (C++ only): a bare, unqualified templated call
       (`clamp<int>(...)`) -- name from the `name` field.
@@ -1064,9 +1113,7 @@ def extract_call_sites(
                     if name is not None:
                         entry = (name, line, True, None)
                 elif func_node.type == "qualified_identifier":
-                    name = _leaf_call_name(
-                        func_node.child_by_field_name("name"), get_text
-                    )
+                    name = _qualified_call_name(func_node, get_text)
                     if name is not None:
                         qualified = get_text(func_node)
                         if not _is_std_qualified(qualified):
@@ -1355,6 +1402,24 @@ class _CFamilyChunker(LanguageChunker):
         return repair_export_macro_class_heads(
             self._neutralize(source_bytes), parse, then=repair_errors
         )
+
+    def chunk_parsed(
+        self,
+        tree: Any,
+        source_code: str,
+        config: ChunkingConfig | None = None,
+        repo_profile: RepoProfile | None = None,
+    ) -> list[TreeSitterChunk]:
+        """Chunk the tree, then write the real namespace in calls through an alias."""
+        chunks = super().chunk_parsed(tree, source_code, config, repo_profile)
+        aliases = _namespace_aliases(tree.root_node, source_code.encode("utf-8"))
+        if aliases:
+            for chunk in chunks:
+                if calls := chunk.metadata.get("calls"):
+                    chunk.metadata["calls"] = [
+                        (_without_alias(name, aliases), *rest) for name, *rest in calls
+                    ]
+        return chunks
 
     def should_chunk_node(self, node: Any) -> bool:
         """Multi-line macros chunk; one-line `#define`s stay in preambles.

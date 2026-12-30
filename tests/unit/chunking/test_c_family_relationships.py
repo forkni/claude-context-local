@@ -201,8 +201,8 @@ def test_cpp_templated_function_emits_calls(cpp_chunks):
 def test_cpp_function_with_qualified_and_template_calls_emits_calls(cpp_chunks):
     """`mixed_dispatch_calls` exercises non-`std::`-qualified and bare template calls.
 
-    `ns::helper2(5)` (`qualified_identifier`, not `std::`-prefixed) is recognized with
-    `callee_qualified` set to the full `"ns::helper2"` text. `identity<int>(5)` (a bare
+    `ns::helper2(5)` (`qualified_identifier`, not `std::`-prefixed) keeps its qualifier;
+    `callee_qualified` is the full `"ns::helper2"` text. `identity<int>(5)` (a bare
     `template_function`, not qualified) is recognized via the same name-peeling
     `_leaf_call_name` helper the `qualified_identifier` row uses for
     `std::max<int>(...)`-shaped nesting.
@@ -212,10 +212,54 @@ def test_cpp_function_with_qualified_and_template_calls_emits_calls(cpp_chunks):
     assert [
         (c.callee_name, c.is_method_call, c.callee_qualified) for c in chunk.calls
     ] == [
-        ("helper2", False, "ns::helper2"),
+        ("ns::helper2", False, "ns::helper2"),
         ("identity", False, None),
     ]
     assert not chunk.relationships
+
+
+@pytest.mark.parametrize(
+    ("call", "name"),
+    [
+        ("json::array()", "json::array"),
+        ("nlohmann::json::array()", "json::array"),
+        ("a::Box<b::C>::make<int>()", "Box::make"),
+        ("T::template make<int>()", "T::make"),
+        ("::helper()", "helper"),
+    ],
+    ids=["two-parts", "three-parts", "templates", "dependent", "global"],
+)
+def test_cpp_qualified_call_keeps_its_last_two_parts(tmp_path, call, name):
+    path = tmp_path / "q.cpp"
+    path.write_text(f"void run() {{\n    {call};\n}}\n", encoding="utf-8")
+
+    chunks = MultiLanguageChunker(root_path=str(tmp_path)).chunk_file(str(path))
+
+    calls = _chunk(chunks, "run").calls
+    assert [c.callee_name for c in calls] == [name]
+    assert calls[0].callee_qualified == call.removesuffix("()")
+
+
+@pytest.mark.parametrize(
+    ("aliases", "name"),
+    [
+        ("namespace vg = voro::geometry;", "geometry::draw"),
+        ("namespace vg = a;\nnamespace other { namespace vg = b; }", "vg::draw"),
+        ("// namespace vg = a;", "vg::draw"),
+    ],
+    ids=["one-target", "two-targets", "comment"],
+)
+def test_cpp_call_through_a_namespace_alias_names_the_namespace(
+    tmp_path, aliases, name
+):
+    path = tmp_path / "alias.cpp"
+    path.write_text(
+        f"{aliases}\nvoid run() {{\n    vg::draw();\n}}\n", encoding="utf-8"
+    )
+
+    chunks = MultiLanguageChunker(root_path=str(tmp_path)).chunk_file(str(path))
+
+    assert [c.callee_name for c in _chunk(chunks, "run").calls] == [name]
 
 
 def test_cpp_class_with_inheritance_emits_inherits_relationship(cpp_chunks):

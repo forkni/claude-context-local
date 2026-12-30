@@ -221,3 +221,12 @@ tree-sitter tier).
   for C-family call-graph edges today; disabling the tier requires a code change, not a config
   change. User decision 2026-09-03: leave it that way for now rather than add a dedicated enable
   flag — revisit if a real need surfaces during or after the voro-td/cuda-link reindex.)*
+- *(Update 2026-12-29: a `qualified_identifier` call is no longer stored under its last segment only.
+  The name is now the last two parts without template arguments (`nlohmann::json::array` ->
+  `json::array`), so it binds only to a definition whose innermost parent has that name; `_lookup_names`
+  indexes that form. A `namespace x = a::y;` alias in the same file is replaced by `y`. `include` chunks
+  are no call targets any more. Measured by re-chunking voro-engine (831 files, 141,546 calls) with the
+  old and the new code: 894 exact edges lost, 357 gained, 105 moved to another target. All 23 distinct
+  lost names were read: library calls, or a namesake in another class. cuda-link (57 files): 94 gained,
+  none lost. Still unresolved: an alias from another file, `using X = Y`, and a static method called
+  through a derived class.)*

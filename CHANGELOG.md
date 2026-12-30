@@ -28,6 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   symbol) and the caller's language can call the target's. `target_resolved.unresolved` is now set for a `target_chunk_id` too. Paths to
   shared names such as `new` or `map` that rest on such a call are no longer found. No reindex.
 
+- **A qualified C++ call binds only to a definition with that qualifier**
+  ([ADR-0060](docs/adr/0060-c-family-call-edge-tier.md)) — `json::array()` was stored as `array` and bound
+  to any project symbol of that name, even to the line `#include <array>`. It is now stored as
+  `json::array`, without template arguments, and a `namespace x = y;` alias in the same file is read. On a
+  large engine 894 exact edges went away, all wrong, and 357 calls gained one. **Reindex C and C++
+  projects in full** to get the new edges.
+
 - **Follow-ups to the `find_path` fixes** — a function of the same name in another language no longer
   blocks a bare-name path. A graph node whose chunk is gone is no longer answered. A C++ name such as
   `operator_count` has its template arguments removed again. `install_pytorch_cuda.bat` exits with 1
