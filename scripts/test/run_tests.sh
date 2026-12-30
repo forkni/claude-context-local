@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # run_tests.sh - Run pytest using project virtual environment
-# Usage: ./scripts/test/run_tests.sh [--parallel] [--no-sync-check] [pytest args...]
+# Usage: ./scripts/test/run_tests.sh [--changed] [--parallel] [--no-sync-check] [pytest args...]
 # Example: ./scripts/test/run_tests.sh tests/ -v --tb=short
 # Example: ./scripts/test/run_tests.sh --parallel tests/unit/ -q
+# Example: ./scripts/test/run_tests.sh --changed -q
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -37,17 +38,68 @@ WORKERS="${RUN_TESTS_WORKERS:-4}"
 PARALLEL_ARGS=()
 ARGS=()
 SYNC_CHECK=1
+CHANGED=0
 for arg in "$@"; do
     if [[ "$arg" == "--parallel" ]]; then
         PARALLEL_ARGS=("-n" "$WORKERS" "--dist" "loadfile")
     elif [[ "$arg" == "--no-sync-check" ]]; then
         SYNC_CHECK=0
+    elif [[ "$arg" == "--changed" ]]; then
+        CHANGED=1
     else
         ARGS+=("$arg")
     fi
 done
 
 cd "$PROJECT_ROOT" || exit 1
+
+# --changed: the test files that belong to what differs from the base branch
+# (RUN_TESTS_BASE, default origin/development), uncommitted and new files included.
+# For a module: the tests that name it, in an import or in a patch("a.b.c") string.
+# For any other file: the tests that name it. For a conftest.py: its whole folder.
+# A test that reaches a module only through another one is not found: CI runs all.
+tests_of_changed_files() {
+    local file module parent name pattern
+    { git diff --name-only --no-renames "$1"; git ls-files --others --exclude-standard; } |
+        while IFS= read -r file; do
+            name="${file##*/}"
+            if [[ "$file" == tests/* && "$name" == test_*.py ]]; then
+                if [[ -f "$file" ]]; then echo "$file"; fi
+            elif [[ "$file" == tests/* && "$name" == conftest.py ]]; then
+                echo "${file%/*}"
+            else
+                pattern="(^|[^[:alnum:]_])${name//./\\.}"
+                if [[ "$name" == *.py ]]; then
+                    module="${file%.py}"
+                    module="${module%/__init__}"
+                    module="${module//\//.}"
+                    parent="${module%.*}"
+                    pattern="${module//./\\.}([^[:alnum:]_]|$)"
+                    pattern+="|from ${parent//./\\.} import (.*[ ,(])?${module##*.}([^[:alnum:]_]|$)"
+                fi
+                git grep --untracked -lE "$pattern" -- 'tests/**/test_*.py' ':!tests/slow_integration' ':!tests/manual'
+            fi
+        done | sort -u
+}
+
+if [[ "$CHANGED" == "1" ]]; then
+    BASE="${RUN_TESTS_BASE:-origin/development}"
+    if ! FORK_POINT="$(git merge-base "$BASE" HEAD 2>/dev/null)"; then
+        echo "[ERROR] --changed: no common commit with $BASE (set RUN_TESTS_BASE)" >&2
+        exit 1
+    fi
+    SELECTED=0
+    while IFS= read -r test_file; do
+        [[ -n "$test_file" ]] || continue
+        ARGS+=("$test_file")
+        SELECTED=$((SELECTED + 1))
+    done < <(tests_of_changed_files "$FORK_POINT")
+    if [[ "$SELECTED" == "0" ]]; then
+        echo "[INFO] --changed: no test names a file that differs from $BASE"
+        exit 0
+    fi
+    echo "[INFO] --changed: $SELECTED test file(s) for the difference from $BASE"
+fi
 
 # Fail fast when the venv has drifted from uv.lock: a stale venv silently
 # skips optional tiers (e.g. pyan) and lets local results diverge from CI.

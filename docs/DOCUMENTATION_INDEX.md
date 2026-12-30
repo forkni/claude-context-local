@@ -114,6 +114,7 @@ Interactive scripts and batch files.
 | `tools/batch_index.py` | Universal indexing (new/incremental/force) |
 | `tools/cleanup_orphaned_projects.py` | Remove orphaned test projects |
 | `tools/cleanup_stale_snapshots.py` | Interactive snapshot cleanup |
+| `tools/graph_diff.py` | Compare the chunks and call graph that two versions of the code make of a project, without an index |
 
 ### Batch Files
 
