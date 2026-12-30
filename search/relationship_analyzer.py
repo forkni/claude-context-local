@@ -88,8 +88,8 @@ _CALLABLE_KINDS = frozenset(
 _CLASS_NAME_LINKS = frozenset(
     {"inherits", "implements", "raises", "catches", "instantiates"}
 )
-#: A decorated or template chunk can be a class or a function.
-_CLASS_KINDS = _OWNER_DEFINITION_KINDS | {"decorated_definition", "template"}
+#: Chunks that can be a class or a function: only their text tells.
+_MAYBE_CLASS_KINDS = frozenset({"decorated_definition", "template"})
 
 
 class SharedNameError(Exception):
@@ -801,14 +801,14 @@ class RelationshipAnalyzer:
 
         # All other outbound types (inherits, decorates, raises, …)
         result_obj, found_id = self.searcher.get_by_chunk_id(target), target
-        shared = False
+        same_name: list[str] | None = None
         if not result_obj and rel_type in _CLASS_NAME_LINKS:
             # A class is never its own base: "class Foo(Foo)" extends another Foo.
             itself = source_id if rel_type in ("inherits", "implements") else None
             try:
                 found = self._class_named(target, _language_of(source_id or ""), itself)
-            except SharedNameError:
-                found, shared = None, True
+            except SharedNameError as shared:
+                found, same_name = None, shared.chunk_ids
             if found is not None:
                 result_obj, found_id = found
         if result_obj:
@@ -823,37 +823,44 @@ class RelationshipAnalyzer:
                     "confidence": confidence,
                 }
             )
+            if found_id != target:
+                # An import or a namespace can mean another class of this name.
+                info["note"] = "Found by name only"
             return info
 
         if not should_include(""):
             return None
-        return {
+        missing = {
             "chunk_id": "",
             "target_name": target,
             "relationship_type": rel_type,
             "line": line,
             "confidence": confidence,
-            "note": (
-                "Several classes in the index have this name"
-                if shared
-                else "External or builtin type (not in index)"
-            ),
+            "note": "External or builtin type (not in index)",
             "resolvable": False,
         }
+        if same_name is not None:
+            missing["note"] = "Several classes in the index have this name"
+            missing["candidates"] = [
+                c for c in same_name if should_include(_chunk_id_path_for_hint(c))
+            ][:MAX_SYMBOL_CANDIDATES]
+        return missing
 
     def _class_named(
         self, name: str, language: str | None, itself: str | None = None
     ) -> tuple[Any, str] | None:
         """The one class with this *name* that code in *language* can use.
 
-        *name* is as the code writes it. ``lib.Base`` finds nothing, because the
+        *name* is as the link holds it. ``lib.Base`` finds nothing, because the
         index does not say which file ``lib`` is. *itself* is no answer.
 
         Raises:
             SharedNameError: Several classes have the name.
         """
         storage = self._graph_storage()
-        if storage is None or hasattr(builtins, name):
+        if storage is None:
+            return None
+        if language in (None, "python") and hasattr(builtins, name):
             return None
         # A specialization has its own name (Base<int>); else its template counts.
         for form in dict.fromkeys([name, re.sub(r"<.*>$", "", name)]):
@@ -863,9 +870,8 @@ class RelationshipAnalyzer:
                     form, exclude_languages=PSEUDO_LANGUAGES
                 )
                 if c != itself
-                and (parsed := ChunkId.parse(c)) is not None
-                and parsed.kind in _CLASS_KINDS
                 and can_call(language, _language_of(c))
+                and self._defines_class(c, form)
             ]
             classes = only_definition(
                 classes, storage, None, self.searcher.get_by_chunk_id
@@ -874,6 +880,27 @@ class RelationshipAnalyzer:
             if found is not None:
                 return found
         return None
+
+    def _defines_class(self, chunk_id: str, name: str) -> bool:
+        """True when the chunk is the class *name*, and not a function."""
+        parsed = ChunkId.parse(chunk_id)
+        if parsed is None or parsed.kind not in _MAYBE_CLASS_KINDS:
+            return parsed is not None and parsed.kind in _OWNER_DEFINITION_KINDS
+        metadata = getattr(self.searcher.get_by_chunk_id(chunk_id), "metadata", None)
+        text = metadata.get("content_preview") if isinstance(metadata, dict) else None
+        if not isinstance(text, str):
+            return False
+        if parsed.kind == "decorated_definition":
+            return bool(re.search(rf"^\s*class\s+{re.escape(name)}\b", text, re.M))
+        # Words between the keyword and the name are macros or alignas(8). A "("
+        # after the name makes it a function that returns the struct.
+        return bool(
+            re.search(
+                r"\b(?:class|struct)\s+(?:\w+(?:\([^()]*\))?\s+)*"
+                rf"{re.escape(name)}(?!\w|\s*\()",
+                text,
+            )
+        )
 
     def _enrich_reverse(
         self,

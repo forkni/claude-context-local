@@ -1778,18 +1778,29 @@ class TestLinkToANameInTheIndex:
     CHILD = "src/child.py:1-9:class:Child"
     BASE = "src/base.py:3-20:class:Base"
 
-    def _links(self, tmp_path, indexed, target="Base", rel_type="inherits", **kwargs):
-        """The answers for one link from CHILD to *target*."""
+    def _links(
+        self,
+        tmp_path,
+        indexed,
+        target="Base",
+        rel_type="inherits",
+        child=CHILD,
+        previews=None,
+        **kwargs,
+    ):
+        """The answers for one link from *child* to *target*."""
         from chunking.relationships.relationship_types import (
             get_relationship_field_mapping,
         )
 
-        chunks = [(c, c.split(":")[-1].split(".")[-1]) for c in [self.CHILD, *indexed]]
-        analyzer, storage = TestNameDoesNotMatch()._analyzer(tmp_path, chunks)
-        storage.graph.add_edge(
-            self.CHILD, target, key=rel_type, type=rel_type, line_number=1
+        chunks = [(c, c.split(":")[-1].split(".")[-1]) for c in [child, *indexed]]
+        analyzer, storage = TestNameDoesNotMatch()._analyzer(
+            tmp_path, chunks, previews=previews
         )
-        report = analyzer.analyze_impact(chunk_id=self.CHILD, **kwargs)
+        storage.graph.add_edge(
+            child, target, key=rel_type, type=rel_type, line_number=1
+        )
+        report = analyzer.analyze_impact(chunk_id=child, **kwargs)
         return report.relationships[get_relationship_field_mapping()[rel_type][0]]
 
     @pytest.mark.parametrize(
@@ -1802,7 +1813,7 @@ class TestLinkToANameInTheIndex:
 
         assert answer["chunk_id"] == self.BASE
         assert answer["target_name"] == "Base"
-        assert "note" not in answer
+        assert answer["note"] == "Found by name only"
 
     def test_a_function_of_that_name_does_not_count(self, tmp_path):
         function = "src/make.py:3-20:function:Base"
@@ -1819,11 +1830,60 @@ class TestLinkToANameInTheIndex:
         assert answer["chunk_id"] == base
 
     def test_template_arguments_are_no_part_of_the_class_name(self, tmp_path):
-        base = "src/base.py:3-20:template:Base"
+        base = "src/base.h:3-20:struct:Base"
 
-        (answer,) = self._links(tmp_path, [base], "Base<int>")
+        (answer,) = self._links(
+            tmp_path, [base], "Base<int>", child="src/child.cpp:1-9:class:Child"
+        )
 
         assert answer["chunk_id"] == base
+
+    @pytest.mark.parametrize(
+        ("base", "text", "is_class"),
+        [
+            ("decorated_definition:Base", "@dataclass\nclass Base(Root):\n", True),
+            ("decorated_definition:Base", "@fixture\ndef Base():\n", False),
+            ("decorated_definition:Maker.Base", "@property\n  def Base(self):", False),
+            ("template:Base", "template <class T>\nclass API Base final : R {", True),
+            ("template:Base", "template <class T>\nstruct alignas(8) Base {", True),
+            ("template:Base", "template <class T>\nT Base(T a) {", False),
+            ("template:Base", "template <class T>\nstruct Out Base(T a) {", False),
+        ],
+        ids=[
+            "decorated-class",
+            "decorated-function",
+            "property",
+            "class-template",
+            "aligned-struct-template",
+            "function-template",
+            "function-template-returns-struct",
+        ],
+    )
+    def test_only_a_chunk_that_defines_a_class_counts(
+        self, tmp_path, base, text, is_class
+    ):
+        ending = ".py" if "decorated" in base else ".cpp"
+        chunk_id = f"src/base{ending}:3-20:{base}"
+
+        (answer,) = self._links(
+            tmp_path,
+            [chunk_id],
+            child=f"src/child{ending}:1-9:class:Child",
+            previews={chunk_id: text},
+        )
+
+        assert answer["chunk_id"] == (chunk_id if is_class else "")
+
+    def test_a_python_builtin_name_is_free_in_rust(self, tmp_path):
+        rust, python = "src/map.rs:3-20:trait:map", "src/map.py:3-20:class:map"
+
+        (in_rust,) = self._links(
+            tmp_path / "rust", [rust], "map", child="src/a.rs:1-9:trait:Child"
+        )
+        (in_python,) = self._links(tmp_path / "python", [python], "map")
+
+        assert in_rust["chunk_id"] == rust
+        assert in_python["chunk_id"] == ""
 
     def test_shared_name_says_so_and_names_no_class(self, tmp_path):
         other = "src/other.py:3-20:class:Base"
@@ -1833,6 +1893,14 @@ class TestLinkToANameInTheIndex:
         assert answer["chunk_id"] == ""
         assert answer["resolvable"] is False
         assert answer["note"] == "Several classes in the index have this name"
+        assert sorted(answer["candidates"]) == [self.BASE, other]
+
+    def test_an_excluded_folder_gives_no_candidate(self, tmp_path):
+        other = "vendor/other.py:3-20:class:Base"
+
+        (answer,) = self._links(tmp_path, [self.BASE, other], exclude_dirs=["vendor"])
+
+        assert answer["candidates"] == [self.BASE]
 
     @pytest.mark.parametrize(
         ("indexed", "target"),
