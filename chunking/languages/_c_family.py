@@ -1105,6 +1105,34 @@ def _local_scope(declaration: Any, root: Any) -> Any | None:
     return root
 
 
+def _local_scopes(
+    root: Any, get_text: Callable[[Any], str]
+) -> dict[str, list[tuple[int, int]]]:
+    """Byte ranges in which each variable or parameter inside `root` is in scope.
+
+    A range starts at the variable's own name, not after its initializer: the
+    initializer of a `std::function` can call it.
+    """
+    scopes: dict[str, list[tuple[int, int]]] = {}
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        stack.extend(current.children)
+        if current.type not in _LOCAL_DECLARATION_TYPES:
+            continue
+        scope = _local_scope(current, root)
+        if scope is None:
+            continue
+        for declarator in current.children_by_field_name("declarator"):
+            name = _variable_name(declarator, get_text)
+            if name is None:
+                continue
+            if declarator.type == "init_declarator":
+                declarator = declarator.child_by_field_name("declarator") or declarator
+            scopes.setdefault(name, []).append((declarator.end_byte, scope.end_byte))
+    return scopes
+
+
 def extract_call_sites(
     node: Any,
     get_text: Callable[[Any], str],
@@ -1133,6 +1161,9 @@ def extract_call_sites(
       (`clamp<int>(...)`) -- name from the `name` field.
     - anything else (function-pointer calls, etc.): skipped.
 
+    A plain call of a local (`auto grow = [&] {...}; grow(b);`) is dropped: the
+    local hides every function of that name (`_local_scopes`).
+
     `std::`/`::std::`-qualified calls are dropped (`_is_std_qualified`), and
     bare `static_cast`/`dynamic_cast`/`const_cast`/`reinterpret_cast`
     "calls" are dropped (`_is_cast_keyword`) -- both are unconditional,
@@ -1141,12 +1172,8 @@ def extract_call_sites(
     context this per-file walk doesn't have, so that lives at index time
     instead (Wall 2, `_C_FAMILY_COMMON_MEMBERS`).
 
-    tree-sitter-c produces only the `identifier` shape (verified against
-    the Phase 0 probe -- C's grammar has no `qualified_identifier` or
-    `template_function`, and C's rare struct-function-pointer
-    `field_expression` calls are covered by the same dispatch row as C++
-    method calls), so this same function already covered C's call sites
-    fully before this widening; only C++ gains new dispatch rows here.
+    C has only the `identifier` and (function pointer in a struct)
+    `field_expression` shapes.
 
     Iterative (explicit stack), not recursive -- same rationale as
     `_error_nodes` and `unwrap_declarator_name`: deep real-world trees can
@@ -1166,34 +1193,21 @@ def extract_call_sites(
         mirrors `GLSLChunker._extract_call_metadata`'s contract.
     """
     calls: list[tuple[str, int, bool, str | None]] = []
-    plain_calls: dict[int, int] = {}  # index in `calls` -> byte offset of the name
-    local_scopes: dict[str, list[tuple[int, int]]] = {}
+    local_scopes = _local_scopes(node, get_text)
     stack = [node]
     while stack:
         current = stack.pop()
-        if (
-            current.type in _LOCAL_DECLARATION_TYPES
-            and (scope := _local_scope(current, node)) is not None
-        ):
-            for declarator in current.children_by_field_name("declarator"):
-                local = _variable_name(declarator, get_text)
-                if local is not None:
-                    # In scope from its own name on: the initializer of a
-                    # `std::function` can call it.
-                    named = declarator
-                    if named.type == "init_declarator":
-                        named = named.child_by_field_name("declarator") or named
-                    local_scopes.setdefault(local, []).append(
-                        (named.end_byte, scope.end_byte)
-                    )
         if current.type == "call_expression":
             func_node = current.child_by_field_name("function")
             entry: tuple[str, int, bool, str | None] | None = None
             if func_node is not None and not func_node.is_missing:
                 line = func_node.start_point[0] + 1
                 if func_node.type == "identifier":
-                    entry = (get_text(func_node), line, False, None)
-                    plain_calls[len(calls)] = func_node.start_byte
+                    name, at = get_text(func_node), func_node.start_byte
+                    if not any(
+                        start <= at < end for start, end in local_scopes.get(name, ())
+                    ):
+                        entry = (name, line, False, None)
                 elif func_node.type == "field_expression":
                     name = _leaf_call_name(
                         func_node.child_by_field_name("field"), get_text
@@ -1215,17 +1229,6 @@ def extract_call_sites(
             if entry is not None:
                 calls.append(entry)
         stack.extend(current.children)
-    # `auto grow = [&] {...}; grow(b);` calls the local, and a local hides every
-    # function of that name: it is no call to a project symbol.
-    calls = [
-        call
-        for index, call in enumerate(calls)
-        if index not in plain_calls
-        or not any(
-            start <= plain_calls[index] < end
-            for start, end in local_scopes.get(call[0], ())
-        )
-    ]
     # Stack-based traversal visits children in reverse order; sort by source
     # line so metadata["calls"] reads in document order (mirrors GLSL).
     calls.sort(key=lambda c: c[1])

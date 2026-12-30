@@ -253,12 +253,9 @@ class TestCppQualifiedCalls:
             library = set(h.callees_of(":function:library"))
             own = {c for c in h.callees_of(":function:own") if c.startswith("lib.")}
 
-            # The bare array<int>() can still mean the method, never the #include.
-            assert library == {
-                "json::array",
-                "array",
-                h.resolved_chunk_id(":method:Buffer.array"),
-            }
+            # In a free function the bare array<int>() means neither the method
+            # nor the #include.
+            assert library == {"json::array", "array"}
             assert own == {
                 h.resolved_chunk_id(":function:Buffer::make"),
                 h.resolved_chunk_id(":function:outer::inner.flat"),
@@ -340,6 +337,18 @@ CPP_BINDING_CASES: dict[str, tuple[dict[str, str], list[tuple[str, str]]]] = {
             "app.cpp": '#include "tool.h"\n' + _USE_GROW,
         },
         [("inc/tool.h:1-1:function:grow", "exact")],
+    ),
+    # `tools/main.cpp` ends with `main.cpp`, and is another file.
+    "namesake-file-in-the-parent-folder": (
+        {
+            "main.cpp": "int grow(int s) { return s; }\n",
+            "other.cpp": "bool grow(int n) { return n > 0; }\n",
+            "tools/main.cpp": _USE_GROW,
+        },
+        [
+            ("main.cpp:1-1:function:grow", "ambiguous"),
+            ("other.cpp:1-1:function:grow", "ambiguous"),
+        ],
     ),
     "two-symbols-nothing-near": (
         {

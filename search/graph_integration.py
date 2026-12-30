@@ -2147,9 +2147,14 @@ class GraphIntegration:
             }
             pool = [c for c in pool if symbol[c] not in members]
 
-        first = [
-            c for c in pool if caller_file and _file_suffix_matches(c, caller_file)
-        ]
+        if caller is not None:
+            # Both ids hold the relative path: `main.cpp` is not `tools/main.cpp`.
+            own_file = caller.chunk_id.partition(":")[0]
+            first = [c for c in pool if c.partition(":")[0] == own_file]
+        else:
+            first = [
+                c for c in pool if caller_file and _file_suffix_matches(c, caller_file)
+            ]
         if not first and includes is not None:
             first = includes.named(pool)
             declared = {symbol[c] for c in first}
