@@ -9,9 +9,13 @@ Tests cover:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from unittest import TestCase
 from unittest.mock import MagicMock
+
+from graph.graph_storage import CodeGraphStorage
 
 
 # ---------------------------------------------------------------------------
@@ -61,6 +65,7 @@ def _make_analyzer(
     get_by_chunk_id_side_effect=None,
     search_side_effect=None,
     graph_nodes_map: dict[str, list[str]] | None = None,
+    chunk_ids: tuple[str, ...] = (),
 ):
     """Return (analyzer, mock_searcher) with the given side-effects pre-wired.
 
@@ -74,6 +79,7 @@ def _make_analyzer(
         lambda cid, **kwargs: None
     )
     mock_searcher.search.side_effect = search_side_effect or (lambda *a, **kw: [])
+    mock_searcher.chunk_ids = list(chunk_ids)
 
     analyzer = RelationshipAnalyzer.__new__(RelationshipAnalyzer)
     analyzer.searcher = mock_searcher
@@ -179,29 +185,46 @@ class TestResolveBySymbol(TestCase):
         self.assertIsNone(analyzer._resolve_by_symbol("len", None))
 
     def test_strict_name_match_returns_none_when_no_name_match(self):
-        """strict_name_match=True (used by the edge-recovery paths): when no Tier 2
-        candidate's name matches the query, return None instead of guessing.
+        """strict_name_match=True (used by the edge-recovery paths): when no chunk
+        of the index has the name, return None instead of guessing.
 
         Regression test for the false-bind bug where an unresolved call-graph
         symbol (e.g. 'len') was recovered to an unrelated top semantic hit
         (e.g. 'estimate_tokens') purely because nothing matched by name."""
-        unrelated_cid = "src/wrong.py:function:unrelated_fn"
-        fake_result = _FakeResult(chunk_id=unrelated_cid)
-
-        analyzer, _ = _make_analyzer(search_side_effect=lambda *a, **kw: [fake_result])
+        analyzer, _ = _make_analyzer(
+            chunk_ids=("src/wrong.py:1-2:function:unrelated_fn",),
+            get_by_chunk_id_side_effect=lambda cid, **kw: _FakeResult(chunk_id=cid),
+        )
 
         resolved = analyzer._resolve_by_symbol("len", None, strict_name_match=True)
         self.assertIsNone(resolved)
 
+    def test_strict_name_match_leaves_out_files_and_excluded_folders(self):
+        """A call means no file, and no chunk in an excluded folder."""
+        for cid, exclude_dirs in [
+            ("src/exchange.cuh:0-0:module:exchange", None),
+            ("tests/a.py:1-2:function:exchange", ["tests/"]),
+        ]:
+            with self.subTest(cid):
+                analyzer, _ = _make_analyzer(
+                    chunk_ids=(cid,),
+                    graph_nodes_map={},
+                    get_by_chunk_id_side_effect=lambda c, **kw: _FakeResult(chunk_id=c),
+                )
+                self.assertIsNone(
+                    analyzer._resolve_by_symbol(
+                        "exchange", exclude_dirs, strict_name_match=True
+                    )
+                )
+
     def test_strict_name_match_still_resolves_real_match(self):
         """strict_name_match=True must not block genuine name matches."""
-        cid = "src/util.py:function:frobnicate"
-        fake_result = _FakeResult(chunk_id=cid)
-
-        def _search(query, k=30, filters=None):
-            return [fake_result] if query == "frobnicate" else []
-
-        analyzer, _ = _make_analyzer(search_side_effect=_search)
+        cid = "src/util.py:1-2:function:frobnicate"
+        analyzer, _ = _make_analyzer(
+            chunk_ids=("src/util.py:0-0:module:frobnicate", cid),
+            graph_nodes_map={},
+            get_by_chunk_id_side_effect=lambda cid, **kw: _FakeResult(chunk_id=cid),
+        )
 
         resolved = analyzer._resolve_by_symbol(
             "frobnicate", None, strict_name_match=True
@@ -514,7 +537,7 @@ class TestEnrichCallees(TestCase):
         def _search(query, k=30, filters=None):
             return [_FakeResult(chunk_id="src/other.py:function:unrelated_fn")]
 
-        analyzer, _ = _make_analyzer(search_side_effect=_search)
+        analyzer, mock_searcher = _make_analyzer(search_side_effect=_search)
 
         callees, stale, exact, recovered, ambiguous, _unresolved = (
             analyzer._enrich_callees([entry], None)
@@ -522,6 +545,38 @@ class TestEnrichCallees(TestCase):
         self.assertEqual(len(callees), 0)
         self.assertEqual(stale, 1)
         self.assertEqual(recovered, 0)
+
+        # A full search for each such name made a large function take 37 s.
+        mock_searcher.search.assert_not_called()
+
+    def test_callee_behind_a_placeholder_is_recovered_without_a_search(self):
+        """In a graph loaded from disk, the name index can hold only the
+        placeholder of an unresolved self call."""
+        cid = "dev/tests/test_hub.py:358-361:method:UploadTests.upload"
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        storage = CodeGraphStorage("t", storage_dir=folder)
+        storage.add_call_edge(
+            "dev/tests/test_hub.py:1-9:function:f", "UploadTests.upload"
+        )
+        storage.save()
+        storage = CodeGraphStorage("t", storage_dir=folder)
+        analyzer, mock_searcher = _make_analyzer(
+            chunk_ids=(cid,),
+            get_by_chunk_id_side_effect=lambda c, **kw: (
+                _FakeResult(chunk_id=c) if c == cid else None
+            ),
+        )
+        analyzer.graph_engine = MagicMock(storage=storage)
+        self.assertEqual(
+            storage.get_nodes_by_name("UploadTests.upload"), ["UploadTests.upload"]
+        )
+
+        callees, *_ = analyzer._enrich_callees(
+            [_make_entry("UploadTests.upload")], None
+        )
+
+        self.assertEqual([c["chunk_id"] for c in callees], [cid])
+        mock_searcher.search.assert_not_called()
 
     def test_real_name_match_still_recovered(self):
         """A phantom callee that legitimately name-matches a project symbol must

@@ -45,6 +45,11 @@ class IntelligentSearcher(BaseSearcher):
         return getattr(self.index_manager, "graph_storage", None)
 
     @property
+    def chunk_ids(self) -> list[str]:
+        """The chunk_id of every chunk in the index."""
+        return self.index_manager.chunk_ids
+
+    @property
     def is_ready(self) -> bool:
         """Check if searcher is ready for queries.
 

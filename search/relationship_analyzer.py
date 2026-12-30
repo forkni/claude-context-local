@@ -13,7 +13,7 @@ import builtins
 import dataclasses
 import logging
 import re
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Iterable
 from typing import TYPE_CHECKING, Any
 
 from chunking.language_registry import (
@@ -129,12 +129,17 @@ def name_forms(symbol_name: str) -> list[str]:
 
 def nodes_ending_with(graph_storage: Any, symbol_name: str) -> list[str]:
     """Graph node ids ending in ``:<name>`` (bare) or ``.<name>`` (qualified)."""
+    return ids_ending_with(GraphView(graph_storage).node_ids(), symbol_name)
+
+
+def ids_ending_with(ids: Iterable[str], symbol_name: str) -> list[str]:
+    """Those of *ids* that end in ``:<name>`` (bare) or ``.<name>`` (qualified)."""
     name = symbol_name.replace("::", ".")
     last = name.rsplit(".", 1)[-1]
     matches: list[str] = []
-    for n in GraphView(graph_storage).node_ids():
+    for n in ids:
         if not n.endswith(last):
-            continue  # cheap test first: the graph can hold many nodes
+            continue  # cheap test first: there can be many ids
         qualified = qualified_name(n)
         # A node that is only the name is a placeholder, not a chunk.
         if qualified.endswith(f".{name}") or (qualified == name and n != name):
@@ -1115,7 +1120,8 @@ class RelationshipAnalyzer:
 
         Tiers:
           1. Graph exact-name lookup + suffix scan (":<name>" / ".<name>").
-          2. Semantic search, keeping only hits with that name.
+          2. ``strict_name_match``: every chunk_id of the index with that name.
+             Else semantic search, keeping only hits with that name.
 
         Neither tier ever returns a symbol with another name.
 
@@ -1199,6 +1205,30 @@ class RelationshipAnalyzer:
                     f"[RESOLVE_SYM] '{symbol_name}' → '{found[1]}' (graph_lookup)"
                 )
                 return found
+
+        if strict_name_match:
+            # Most edge ends without a chunk are names from outside the project
+            # (``startswith``). A search costs seconds for each and sees 30 hits;
+            # the chunk_ids show at once whether the index has the name. A file
+            # with the name (module chunk) is not what a call means.
+            matches = only_definition(
+                [
+                    c
+                    for c in ids_ending_with(self.searcher.chunk_ids, symbol_name)
+                    if _wanted(c)
+                    and _is_symbol_chunk(c, None)
+                    and not (
+                        graph_storage is not None
+                        and is_pseudo_language_node(graph_storage, c)
+                    )
+                ],
+                graph_storage,
+                path_hint,
+                self.searcher.get_by_chunk_id,
+            )
+            return self._first_loadable(
+                graph_storage, matches, strict_name_match, path_hint
+            )
 
         # Tier 2: semantic search fallback
         filters = {"exclude_dirs": exclude_dirs} if exclude_dirs else None
