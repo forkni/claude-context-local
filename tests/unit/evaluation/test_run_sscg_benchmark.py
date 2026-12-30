@@ -36,7 +36,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from scripts.benchmark.run_sscg_benchmark import _run_query
+from scripts.benchmark.run_sscg_benchmark import _require_current_index, _run_query
 
 
 @pytest.mark.asyncio
@@ -220,6 +220,21 @@ async def test_run_query_ego_per_request_absent_by_default():
 
 
 @pytest.mark.asyncio
+async def test_run_query_turns_auto_reindex_off():
+    """A reindex during a run would change the index that the run measures."""
+    mock_config = MagicMock()
+    orchestrator = MagicMock()
+    orchestrator.run = AsyncMock(return_value={"results": []})
+    searcher = MagicMock(dense_index=None)
+
+    with patch("search.config.get_search_config", return_value=mock_config):
+        await _run_query(orchestrator, searcher, "some query", k=10)
+
+    called_arguments = orchestrator.run.await_args.args[0]
+    assert called_arguments["auto_reindex"] is False
+
+
+@pytest.mark.asyncio
 async def test_run_query_ego_per_request_true_sets_plan_flag():
     """``ego_per_request=True`` sets ``ego_graph_enabled=True`` in the
     ``SearchOrchestrator.run()`` arguments dict -- the one-line change that
@@ -238,3 +253,27 @@ async def test_run_query_ego_per_request_true_sets_plan_flag():
 
     called_arguments = orchestrator.run.await_args.args[0]
     assert called_arguments["ego_graph_enabled"] is True
+
+
+@pytest.mark.parametrize(
+    ("changed", "message"),
+    [(None, "No index for"), (["a.py", "b.py"], "older than 2 code file")],
+    ids=["never-indexed", "code-changed"],
+)
+def test_a_run_stops_when_the_index_does_not_fit_the_code(changed, message):
+    with (
+        patch("mcp_server.index_freshness.pending_code_changes", return_value=changed),
+        pytest.raises(SystemExit, match=message),
+    ):
+        _require_current_index("project", allow_stale=False)
+
+
+def test_a_stale_index_can_be_allowed(capsys):
+    with patch(
+        "mcp_server.index_freshness.pending_code_changes", return_value=["a.py"]
+    ):
+        _require_current_index("project", allow_stale=True)
+
+    assert (
+        "[WARN] The index is older than 1 code file(s): a.py" in capsys.readouterr().err
+    )

@@ -165,6 +165,19 @@ def build_change_detector(
     return change_detector, snapshot_mgr
 
 
+def pending_code_changes(project_path: str) -> list[str] | None:
+    """Code files that differ from the index of the configured model.
+
+    Files of other types are left out, because they have no chunks. None if the
+    project was never indexed.
+    """
+    change_detector, snapshot_mgr = build_change_detector(project_path)
+    if not snapshot_mgr.has_snapshot(project_path):
+        return None
+    changes, _current_dag = change_detector.detect_changes_from_snapshot(project_path)
+    return sorted(_code_files([*changes.added, *changes.modified, *changes.removed]))
+
+
 def compute_index_freshness(
     project_path: str, *, model_slug: str | None = None, dimension: int | None = None
 ) -> dict | None:

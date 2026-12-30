@@ -558,6 +558,24 @@ def _setup_project(project_path: str) -> None:
         print("[WARN] Proceeding — project may already be loaded.", file=sys.stderr)
 
 
+def _require_current_index(project_path: str, allow_stale: bool) -> None:
+    """Stop when code files differ from the index: the scores would not fit the code."""
+    from mcp_server.index_freshness import pending_code_changes
+
+    changed = pending_code_changes(project_path)
+    if changed is None:
+        raise SystemExit(f"No index for {project_path}: index the project first.")
+    if not changed:
+        return
+    shown = ", ".join(changed[:5]) + (", ..." if len(changed) > 5 else "")
+    message = f"The index is older than {len(changed)} code file(s): {shown}"
+    if not allow_stale:
+        raise SystemExit(
+            f"{message}\nReindex the project, or pass --allow-stale-index."
+        )
+    print(f"[WARN] {message}", file=sys.stderr)
+
+
 def _reset_cached_searcher() -> None:
     """Drop the cached ``HybridSearcher`` in server state.
 
@@ -833,6 +851,8 @@ async def _run_query(
         "search_mode": search_mode or "hybrid",
         "include_context": True,
         "max_context_tokens": 0,
+        # A query must not change the index that the run measures.
+        "auto_reindex": False,
     }
     if ego_per_request:
         arguments["ego_graph_enabled"] = True
@@ -1948,6 +1968,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--allow-stale-index",
+        action="store_true",
+        help=(
+            "Run although code files changed after the last index run. Default: "
+            "stop, because the scores would not fit the code."
+        ),
+    )
+    parser.add_argument(
         "--deterministic-gpu",
         action="store_true",
         help=(
@@ -2394,9 +2422,15 @@ async def main_async(args: argparse.Namespace) -> None:
             f"  GPU determinism: ON (warn_only={args.determinism_warn_only})",
             file=sys.stderr,
         )
+        print(
+            "[WARN] --deterministic-gpu uses the slow attention kernel: do not compare "
+            "these scores with the baseline in docs/BENCHMARKS.md.",
+            file=sys.stderr,
+        )
 
     project_path = str(Path(args.project_path).resolve())
     _setup_project(project_path)
+    _require_current_index(project_path, args.allow_stale_index)
 
     # B1 (ADR-0023): pin intent classification off. Routing through
     # SearchOrchestrator.run() now exercises plan.intent_decision live;
