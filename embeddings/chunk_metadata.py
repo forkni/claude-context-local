@@ -95,9 +95,10 @@ class ChunkMetadata(TypedDict):
     before the key existed."""
 
     split_part: NotRequired[str]
-    """Pieces of a split function only, not in GLSL: ``"function"`` or ``"method"`` on
+    """Pieces of a split function, not in GLSL: ``"function"`` or ``"method"`` on
     the first piece, which stands for the function in the call graph;
-    ``"rest"`` on the others."""
+    ``"rest"`` on the others. A C++ function template that is one chunk has the
+    kind too, because its chunk type says only ``template``."""
 
     merged_from: NotRequired[list[str]]
     """Qualified member symbol names (``Class.method`` / ``function``) absorbed

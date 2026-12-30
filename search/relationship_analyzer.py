@@ -81,7 +81,7 @@ _NAMELESS_KINDS = frozenset({"module", "module_preamble", "merged"})
 _NOT_A_DEFINITION_KINDS = _NAMELESS_KINDS | {"impl", "include"}
 
 _CALLABLE_KINDS = frozenset(
-    {"function", "method", "decorated_definition", "split_block"}
+    {"function", "method", "decorated_definition", "split_block", "template"}
 )
 
 

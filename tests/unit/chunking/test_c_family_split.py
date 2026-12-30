@@ -190,3 +190,27 @@ def test_the_first_piece_says_what_was_split(tmp_path, source, kind):
 
     assert parts == [kind] + ["rest"] * (len(parts) - 1)
     assert len(parts) > 1
+
+
+@pytest.mark.parametrize(
+    ("source", "kind"),
+    [
+        ("template <class T>\nT* run(T v) { return &v; }\n", "function"),
+        ("template <class T>\nconst T& run(const T& v);\n", "function"),
+        (
+            "struct S {\n    template <class T>\n    T run(T v) { return v; }\n};\n",
+            "method",
+        ),
+        ("template <class T>\nusing run = T*;\n", None),
+        ("template <class T>\nconstexpr bool run = sizeof(T) < 8;\n", None),
+        ("template <class T>\nint Foo<T>::run = 0;\n", None),
+    ],
+    ids=["function", "prototype", "method", "alias", "variable", "static-member"],
+)
+def test_a_template_says_if_it_is_a_function(tmp_path, source, kind):
+    (tmp_path / "a.h").write_text(source)
+    chunks = MultiLanguageChunker(root_path=str(tmp_path)).chunk_file(
+        str(tmp_path / "a.h")
+    )
+
+    assert [c.split_part for c in chunks if c.chunk_type == "template"] == [kind]

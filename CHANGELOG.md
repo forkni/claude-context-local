@@ -61,6 +61,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stored in pieces, the call was linked to the first one only. Both are `ambiguous` candidates now. **Reindex
   C and C++ projects in full.**
 
+- **C++ function templates have callers and callees** ([ADR-0060](docs/adr/0060-c-family-call-edge-tier.md)) —
+  a function template of at most 100 lines was not in the call graph, so a call to it had no target, or
+  went to another function of that name. In a C++ project with 277 of them, 282 calls to a template now
+  have an exact target. The file summary names them too. **Reindex C++ projects in full.**
+
 - **Search sees all of a large Rust function**
   ([ADR-0098](docs/adr/0098-split-large-c-family-functions.md)) — a function over 100 lines is stored in
   pieces, as in C++. In a Rust project of 5,429 files, 4.7% of the function text was in no embedding; now

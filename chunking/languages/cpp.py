@@ -265,7 +265,14 @@ class CppChunker(_CFamilyChunker):
                     child_metadata = self.extract_metadata(child, source)
                     if "name" in child_metadata:
                         metadata["name"] = child_metadata["name"]
-                    if "has_body" in child_metadata:
+                    # `template <class T> constexpr bool small = ...;` is a
+                    # `declaration` too, but no function.
+                    if child.type == "function_definition" or (
+                        child.type == "declaration"
+                        and declarator_is_function_shaped(
+                            child.child_by_field_name("declarator")
+                        )
+                    ):
                         metadata["has_body"] = child_metadata["has_body"]
                     if "calls" in child_metadata:
                         # Propagates a templated function's calls up to the

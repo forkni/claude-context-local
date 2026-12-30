@@ -55,7 +55,8 @@ function text was in no embedding. The longest function has 4,320 lines.
   figures for the fixed size (1.5%, 2,127 pieces, 6%).
 - The call links are the same as without the split, per function: none of 133,294 calls changed in
   voro-engine, none of 3,603 in cuda-link. Without `split_part`, 2,535 changed.
-- A `template` chunk is no node of the call graph, but the pieces of a split one are. The 13 large
+- A `template` chunk was no node of the call graph (it is one since the update of 2026-12-30 in
+  ADR-0060), but the pieces of a split one are. The 13 large
   function templates of voro-engine give 1,351 calls that were missing, and 55 calls bind anew: 49 had
   no target, 2 lost their `exact` tag because a second function now has the name.
 - A search with `chunk_type="function"` or `"method"` does not return a split function, as in Python.
