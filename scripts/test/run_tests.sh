@@ -89,10 +89,10 @@ tests_of_changed_files() {
                     pattern="(^|[^[:alnum:]_.])${module//./\\.}([^[:alnum:]_]|$)"
                     pattern+="|from ${parent//./\\.} import (.*[ ,(])?${module##*.}([^[:alnum:]_]|$)"
                     # from a.b import (    <- the names are on lines of their own
-                    git grep --untracked -lE --all-match -e "from ${parent//./\\.} import \\(" \
+                    git -c core.quotePath=false grep --untracked -lE --all-match -e "from ${parent//./\\.} import \\(" \
                         -e "^[[:space:]]+${module##*.}([^[:alnum:]_]|$)" -- "${tests[@]}"
                 fi
-                git grep --untracked -lE "$pattern" -- "${tests[@]}"
+                git -c core.quotePath=false grep --untracked -lE "$pattern" -- "${tests[@]}"
             fi
         done | sort -u
 }
@@ -103,13 +103,18 @@ if [[ "$CHANGED" == "1" ]]; then
         echo "[ERROR] --changed: no common commit with $BASE (set RUN_TESTS_BASE)" >&2
         exit 1
     fi
+    HAS_PATH=0
+    for arg in "${ARGS[@]}"; do
+        if [[ -e "${arg%%::*}" ]]; then HAS_PATH=1; fi
+    done
     SELECTED=0
     while IFS= read -r test_file; do
         [[ -n "$test_file" ]] || continue
         ARGS+=("$test_file")
         SELECTED=$((SELECTED + 1))
     done < <(tests_of_changed_files "$FORK_POINT")
-    if [[ "$SELECTED" == "0" ]]; then
+    # Without a path, pytest would run every test.
+    if [[ "$SELECTED" == "0" && "$HAS_PATH" == "0" ]]; then
         echo "[INFO] --changed: no test names a file that differs from $BASE"
         exit 0
     fi

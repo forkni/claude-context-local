@@ -32,6 +32,9 @@ FILES = {
 }
 
 
+IDENTITY = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+
+
 def _env() -> dict[str, str]:
     """The environment without the GIT_* variables of a hook that runs the tests."""
     return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -47,18 +50,19 @@ def repo(tmp_path: Path) -> Path:
     script = root / "scripts" / "test" / "run_tests.sh"
     script.parent.mkdir(parents=True)
     shutil.copy(SCRIPT, script)
-    identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
     for args in (
         ["init", "-q"],
         ["add", "."],
-        [*identity, "commit", "-q", "--no-verify", "-m", "base"],
+        [*IDENTITY, "commit", "-q", "--no-verify", "-m", "base"],
         ["branch", "base"],
     ):
         subprocess.run(["git", *args], cwd=root, env=_env(), check=True)
     return root
 
 
-def _run(repo: Path, base: str = "base") -> subprocess.CompletedProcess[str]:
+def _run(
+    repo: Path, *args: str, base: str = "base"
+) -> subprocess.CompletedProcess[str]:
     fake = repo.parent / "fake_pytest"
     fake.write_text('#!/usr/bin/env bash\nprintf "ARG: %s\\n" "$@"\n', newline="\n")
     fake.chmod(0o755)
@@ -68,6 +72,7 @@ def _run(repo: Path, base: str = "base") -> subprocess.CompletedProcess[str]:
             (repo / "scripts/test/run_tests.sh").as_posix(),
             "--changed",
             "--no-sync-check",
+            *args,
         ],
         capture_output=True,
         text=True,
@@ -134,11 +139,34 @@ def test_changed_selects_the_tests_that_name_the_file(repo, changed, selected):
     assert _selected(_run(repo)) == selected
 
 
+def test_changed_finds_a_test_with_a_non_ascii_name(repo):
+    test = repo / "tests/unit/test_é.py"
+    test.write_text("import search.ranker\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, env=_env(), check=True)
+    subprocess.run(
+        ["git", *IDENTITY, "commit", "-q", "--no-verify", "-m", "test"],
+        cwd=repo,
+        env=_env(),
+        check=True,
+    )
+    (repo / "search/ranker.py").write_text("# changed\n", encoding="utf-8")
+
+    assert "tests/unit/test_é.py" in _selected(_run(repo, base="HEAD"))
+
+
+def test_changed_runs_a_path_argument_when_no_test_names_the_change(repo):
+    (repo / "notes.txt").write_text("changed\n", encoding="utf-8")
+
+    result = _run(repo, "-q", "tests/unit/test_tool.py::test_a")
+
+    assert _selected(result) == ["-q", "tests/unit/test_tool.py::test_a"]
+
+
 def test_changed_runs_nothing_when_no_test_names_the_change(repo):
     """Without this, pytest would get no path and run every test."""
     (repo / "notes.txt").write_text("changed\n", encoding="utf-8")
 
-    result = _run(repo)
+    result = _run(repo, "-q")
 
     assert result.returncode == 0
     assert _selected(result) == []
