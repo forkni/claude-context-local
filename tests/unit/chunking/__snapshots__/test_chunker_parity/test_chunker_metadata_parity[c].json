@@ -6,6 +6,7 @@
     "metadata": {
       "calls": [],
       "complexity_score": 1,
+      "has_body": true,
       "name": "add",
       "node_type": "function_definition",
       "relationships": []

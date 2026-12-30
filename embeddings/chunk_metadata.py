@@ -89,6 +89,11 @@ class ChunkMetadata(TypedDict):
     """Injected by ``CodeIndexManager.add_embeddings`` / ``IncrementalIndexer``
     at index time.  Absent at build time and in freshly loaded metadata."""
 
+    has_body: NotRequired[bool]
+    """C/C++ functions and methods only: False for a declaration
+    (``int run(int);``).  Absent for other chunks and in an index built
+    before the key existed."""
+
     merged_from: NotRequired[list[str]]
     """Qualified member symbol names (``Class.method`` / ``function``) absorbed
     into a merged chunk.  Present only when ``chunk_type == "merged"``; consumed

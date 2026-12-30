@@ -40,6 +40,7 @@ NODE_ATTR_NAME: str = "name"  # symbol name (e.g. "MyClass", "my_func")
 NODE_ATTR_TYPE: str = "type"  # chunk kind ("function", "class", "symbol_name", …)
 NODE_ATTR_FILE: str = "file"  # file path (may be absolute; prefer chunk_id prefix)
 NODE_ATTR_LANGUAGE: str = "language"  # language tag (e.g. "python")
+NODE_ATTR_HAS_BODY: str = "has_body"  # C/C++ functions; absent when unknown
 NODE_ATTR_IS_TARGET_NAME: str = "is_target_name"  # True on placeholder symbol nodes
 NODE_ATTR_IS_CALL_TARGET: str = "is_call_target"  # True on unresolved call-target nodes
 
