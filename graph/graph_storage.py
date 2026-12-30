@@ -69,26 +69,42 @@ AST_CONFIDENCE_BY_TAG: dict[str, float] = {
 def function_node(storage: "CodeGraphStorage", chunk_id: str) -> str:
     """The node that has the edges of *chunk_id*: for most chunks, itself.
 
-    A split C/C++ function has them all on its first piece. A search can return
-    any piece, so a lookup that starts from a search result goes through here.
+    A split C/C++ or Python function has its calls on its first piece. A search
+    can return any piece, so a lookup that starts from a search result goes
+    through here. A GLSL piece has its own calls.
     """
     nodes = storage.graph.nodes
-    attrs = nodes.get(normalize_path(chunk_id)) or {}
-    if attrs.get(NODE_ATTR_SPLIT_PART) != "rest":
+    piece = normalize_path(chunk_id)
+    attrs = nodes.get(piece) or {}
+    part = attrs.get(NODE_ATTR_SPLIT_PART)
+    if part != "rest" and not (
+        part is None
+        and attrs.get(NODE_ATTR_LANGUAGE) == "python"
+        and ":split_block:" in piece
+    ):
         return chunk_id
 
-    def start_line(node: str) -> int:
-        return int(node.split(":", 2)[1].partition("-")[0])
+    def place(node: str) -> tuple[str, int, str]:
+        path, lines, kind_and_symbol = node.split(":", 2)
+        return path, int(lines.partition("-")[0]), kind_and_symbol
 
-    # Overloads share the name: the piece belongs to the last one that starts before it.
+    # The kind is `split_block`: a small function of the same name is no candidate.
+    path, line, kind_and_symbol = place(piece)
     before = [
         node
         for node in storage.get_nodes_by_name(attrs[NODE_ATTR_NAME])
-        if node.partition(":")[0] == normalize_path(chunk_id).partition(":")[0]
-        and nodes[node].get(NODE_ATTR_SPLIT_PART) not in (None, "rest")
-        and start_line(node) <= start_line(chunk_id)
+        if node.startswith(f"{path}:")
+        and nodes[node].get(NODE_ATTR_SPLIT_PART) != "rest"
+        and place(node)[2] == kind_and_symbol
+        and place(node)[1] <= line
     ]
-    return max(before, key=start_line, default=chunk_id)
+    before.sort(key=lambda node: place(node)[1])
+    # C++ overloads, or a Python getter and setter, share the name: the piece
+    # belongs to the last one that starts before it. Python does not mark a first
+    # piece, but no other piece has calls.
+    if part is None:
+        before = [n for n in before if storage.has_calls(n)] or before[:1]
+    return before[-1] if before else chunk_id
 
 
 def edge_confidence(edge_data: dict, edge_type: "str | None" = None) -> "float | None":
@@ -568,6 +584,13 @@ class CodeGraphStorage:
         # In a directed graph, predecessors are callers
         return list(self.graph.predecessors(normalized_chunk_id))
 
+    def has_calls(self, chunk_id: str) -> bool:
+        """Whether the node *chunk_id* calls anything itself."""
+        return any(
+            edge.get(EDGE_ATTR_TYPE, "calls") == "calls"
+            for _, _, edge in self.graph.out_edges(chunk_id, data=True)
+        )
+
     def get_callees(self, chunk_id: str) -> list[str]:
         """
         Get all functions called by this function.
@@ -764,8 +787,12 @@ class CodeGraphStorage:
             List of related chunk IDs in traversal order, each appearing once;
             ``[]`` when ``chunk_id`` is not in the graph.
         """
+        # A Python piece keeps its own neighbors: those of the first piece lowered
+        # recall@10 of a search by 0.014 (ADR-0098).
+        if self.get_node_language(chunk_id) != "python":
+            chunk_id = function_node(self, chunk_id)
         # Normalize path separators to forward slashes for consistent lookup
-        normalized_chunk_id = normalize_path(function_node(self, chunk_id))
+        normalized_chunk_id = normalize_path(chunk_id)
 
         if normalized_chunk_id not in self.graph:
             return []

@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 
 import networkx as nx
 
+from graph.graph_storage import function_node
+from graph.schema import NODE_ATTR_SPLIT_PART
 from search.chunk_id import extract_line_count as _extract_chunk_lines_impl
 from search.chunk_id import extract_name as _extract_name_impl
 from search.graph_view import GraphView
@@ -173,6 +175,11 @@ class CentralityRanker:
                 scores = dict.fromkeys(raw_scores, 0.0)
         else:
             scores = {}
+
+        # The calls of a split function are on its first piece; a search can find any.
+        for node, attrs in GraphView(storage).nodes_with_attrs():
+            if attrs.get(NODE_ATTR_SPLIT_PART) == "rest":
+                scores[node] = scores.get(function_node(storage, node), 0.0)
 
         storage.set_cached_centrality(cache_key, version_at_start, scores)
 

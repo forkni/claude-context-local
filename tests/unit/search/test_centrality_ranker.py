@@ -7,6 +7,8 @@ from unittest.mock import MagicMock
 import networkx as nx
 import pytest
 
+from graph.graph_queries import GraphQueryEngine
+from graph.graph_storage import CodeGraphStorage
 from search.centrality_ranker import CentralityRanker
 
 
@@ -301,6 +303,24 @@ def test_composite_cache_key_does_not_collide_across_flag_values(
         mock_graph_query_engine.compute_centrality.call_count
         == call_count_after_first_round
     )
+
+
+def test_later_piece_of_a_split_function_has_the_score_of_the_first(tmp_path):
+    """The calls are on the first piece (ADR-0098); a search can find any piece."""
+    storage = CodeGraphStorage(project_id="split", storage_dir=tmp_path)
+    pieces = [f"a.cpp:{line}:split_block:grow" for line in ("1-90", "91-180")]
+    for piece, part in zip(pieces, ("function", "rest"), strict=True):
+        storage.add_node(
+            piece, "grow", "split_block", "a.cpp", language="cpp", split_part=part
+        )
+    for i in range(3):
+        caller = f"b.cpp:{i + 1}-{i + 1}:function:use{i}"
+        storage.add_node(caller, f"use{i}", "function", "b.cpp", language="cpp")
+        storage.add_call_edge(caller, pieces[0], is_resolved=True)
+
+    scores = CentralityRanker(GraphQueryEngine(storage)).get_centrality_scores()
+
+    assert scores[pieces[1]] == scores[pieces[0]] == 1.0
 
 
 def test_convergence_failure_returns_empty_scores():

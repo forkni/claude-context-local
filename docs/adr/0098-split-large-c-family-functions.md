@@ -15,8 +15,8 @@ function text was in no embedding. The longest function has 4,320 lines.
 
 ## Decision
 
-1. `_CFamilyChunker` splits a `function_definition` over the limit. `BraceBodyChunker` holds the body,
-   signature and marker hooks that GLSL already had.
+1. `_CFamilyChunker` splits a `function_definition` over the limit, also one inside a `template <...>`.
+   `BraceBodyChunker` holds the body, signature and marker hooks that GLSL already had.
 2. A statement that is itself too large (a main loop, a `try`, a lambda) is cut inside its block. A cut
    is made only before a statement of a block or a branch (`case`, `else`, `catch`), never inside a
    `for (...)` header.
@@ -29,16 +29,29 @@ function text was in no embedding. The longest function has 4,320 lines.
 4. A graph lookup that starts from a later piece starts from the first piece (`function_node`). A search
    can return any piece, and its callers and callees are those of the function. This covers
    `find_connections`, `find_path`, the caller and callee hints, and the neighbours and subgraph of a
-   search. Two large overloads in one file stay two symbols for a lookup by name.
+   search. Two large overloads in one file stay two symbols for a lookup by name. The centrality score
+   of a later piece is that of the first.
+5. The lookups of rule 4 also start from the first piece in Python, with these differences:
+   - Python pieces have no `split_part`. Only a first piece has calls, so a piece belongs to the last
+     piece of that file and symbol before it that has any. This also tells a large getter from its setter.
+   - The neighbours that a search adds stay those of the piece itself. With those of the first piece,
+     recall@10 on the 193-query golden set fell by 0.014 (95% CI -0.023 to -0.004). Without that part,
+     every query gives the same result as before.
+   - A later piece keeps its own centrality score. In five indexed projects, none lost ranking boost for it.
 
 ## Consequences
 
-- Unseen function text in voro-engine: 22.9% -> 1.5%. 514 functions give 2,127 pieces, 6% more chunks.
+- Unseen function text in voro-engine: 22.9% -> 1.2%. 552 functions give 5,885 pieces, 13% more chunks.
+  The server sizes the pieces by the functions of the project (`sizing_mode: adaptive`), so they are
+  smaller than the fixed 3,000 characters: about 1,150. The first version of this record had the
+  figures for the fixed size (1.5%, 2,127 pieces, 6%).
 - The call links are the same as without the split, per function: none of 133,294 calls changed in
   voro-engine, none of 3,603 in cuda-link. Without `split_part`, 2,535 changed.
+- A `template` chunk is no node of the call graph, but the pieces of a split one are. The 13 large
+  function templates of voro-engine give 1,351 calls that were missing, and 55 calls bind anew: 49 had
+  no target, 2 lost their `exact` tag because a second function now has the name.
 - A search with `chunk_type="function"` or `"method"` does not return a split function, as in Python.
 - C and C++ projects need a full reindex.
 - The effect on ranking is not measured: there is no golden set for a C++ project.
-- Python pieces do not have rule 4: a lookup from a later piece finds no callers or callees, as before.
-- Still cut: a function that is one huge value (a table in an initializer), and function templates (13 in
-  voro-engine), which are `template` chunks. Rust functions are not split either (ADR-0070).
+- Still cut: a function that is one huge value (a table in an initializer). Rust functions are not split
+  (ADR-0070): 734 of 60,606 in hyprzero are longer than the embedding, 4.7% of the function text.

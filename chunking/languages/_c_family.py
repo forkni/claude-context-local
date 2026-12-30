@@ -1509,6 +1509,16 @@ class _CFamilyChunker(BraceBodyChunker):
     the repairs below unchanged.
     """
 
+    _BLOCK_SPLIT_NODE_TYPES = frozenset({"function_definition", "template_declaration"})
+
+    def _find_body_node(self, node: Any) -> Any | None:
+        """The body of a function, also of the one inside a `template <...>`."""
+        if node.type == "template_declaration":
+            for child in node.children:
+                if child.type in self._BLOCK_SPLIT_NODE_TYPES:
+                    return self._find_body_node(child)
+        return super()._find_body_node(node)
+
     def _get_block_boundary_types(self) -> set[str]:
         """Statements that a large function may be cut before."""
         return set(_SPLIT_BOUNDARY_TYPES)
