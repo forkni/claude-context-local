@@ -205,13 +205,13 @@ class SubgraphExtractor:
         ego_neighbor_id_set = set(ego_neighbor_ids) if ego_neighbor_ids else set()
 
         # The first piece of a split function has its edges. They are shown on
-        # the piece that is a result: the first piece itself, if it is one.
+        # the piece that is a result, not on an ego neighbor: results come first.
         pieces_of: dict[str, list[str]] = {}
         for chunk_id in dict.fromkeys([*chunk_ids, *(ego_neighbor_ids or [])]):
             owner = function_node(self.graph_storage, chunk_id)
             pieces_of.setdefault(owner, []).append(chunk_id)
         shown_as = {
-            owner: owner if owner in pieces else pieces[0]
+            owner: owner if owner in chunk_id_set else pieces[0]
             for owner, pieces in pieces_of.items()
         }
 

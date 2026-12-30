@@ -821,7 +821,12 @@ class TestCppCallBinding:
         finally:
             h.teardown()
 
-    def test_subgraph_shows_the_edges_on_the_piece_that_was_found(self, tmp_path):
+    @pytest.mark.parametrize(
+        "first_is_neighbor", [False, True], ids=["alone", "first-piece-is-ego-neighbor"]
+    )
+    def test_subgraph_shows_the_edges_on_the_piece_that_was_found(
+        self, tmp_path, first_is_neighbor
+    ):
         h = _make_harness(tmp_path)
         try:
             for name, text in (("tool.cpp", _LARGE_GROW), ("app.cpp", _USE_GROW)):
@@ -831,13 +836,17 @@ class TestCppCallBinding:
             use = h.resolved_chunk_id(":function:use")
             nodes = h.graph_storage.graph.nodes
             later = next(n for n in nodes if nodes[n].get("split_part") == "rest")
+            first = function_node(h.graph_storage, later)
+            neighbors = [first] if first_is_neighbor else []
 
-            graph = SubgraphExtractor(h.graph_storage).extract_subgraph([later, use])
+            graph = SubgraphExtractor(h.graph_storage).extract_subgraph(
+                [later, use], include_boundary_edges=True, ego_neighbor_ids=neighbors
+            )
 
-            assert [(e.source, e.target, e.is_boundary) for e in graph.edges] == [
-                (use, later, False)
-            ]
-            assert sorted(graph.topology_order) == sorted([later, use])
+            edges = {(e.source, e.target, e.is_boundary) for e in graph.edges}
+            assert {(use, later, False), (later, "leaf", True)} <= edges
+            assert not any(first in (e.source, e.target) for e in graph.edges)
+            assert sorted(graph.topology_order) == sorted([later, use, *neighbors])
         finally:
             h.teardown()
 
