@@ -1060,12 +1060,17 @@ class MultiLanguageChunker:
             # functions unparented. Unlike the "function" arm, this arm
             # bypasses parent_type entirely -- safe today only because Python
             # has no namespace container and C++ has no decorated definitions.
-            # The pieces of a split function have its parent too.
+            # The pieces of a split function have its parent too, and so has a C++
+            # function template. A `template <...> using` has no `has_body`.
             split_first = tchunk.metadata.get("split_first")
+            is_function_template = (
+                chunk_type == "template" and tchunk.metadata.get("has_body") is not None
+            )
             parent_chunk_id = None
             if parent_name and (
                 chunk_type in ("method", "function", "decorated_definition")
                 or split_first is not None
+                or is_function_template
             ):
                 # Look up the enclosing class's chunk_id (innermost span
                 # containing this chunk, among same-named containers)
@@ -1075,20 +1080,18 @@ class MultiLanguageChunker:
                 )
 
             split_part = None
-            if split_first is not None:
+            if split_first is False:
+                split_part = "rest"
+            elif split_first or is_function_template:
                 # Only functions are split, also under a `template <...>` or a decorator.
                 node_type = tchunk.metadata["node_type"]
                 if node_type in ("template_declaration", "decorated_definition"):
                     node_type = "function_definition"
-                split_part = (
-                    self._map_node_type(
-                        node_type,
-                        parent_name,
-                        parent_type,
-                        tchunk.language,
-                    )
-                    if split_first
-                    else "rest"
+                split_part = self._map_node_type(
+                    node_type,
+                    parent_name,
+                    parent_type,
+                    tchunk.language,
                 )
 
             # Create CodeChunk with parent_chunk_id

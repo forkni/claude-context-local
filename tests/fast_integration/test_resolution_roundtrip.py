@@ -463,8 +463,7 @@ CPP_BINDING_CASES: dict[str, tuple[dict[str, str], list[tuple[str, str]]]] = {
             ("own.h:3-3:method:grow.grow", "ambiguous"),
         ],
     ),
-    # The out-of-class definition of a class template's member is a `template`
-    # chunk and no graph node, so the member's declaration is the target.
+    # The out-of-class definition of a class template's member is a `template` chunk.
     "template-class-member": (
         {
             "own.h": "template <typename T>\nstruct Foo {\n    int grow(int s);\n"
@@ -472,7 +471,50 @@ CPP_BINDING_CASES: dict[str, tuple[dict[str, str], list[tuple[str, str]]]] = {
             "foo.cpp": "template <typename T>\nint Foo<T>::grow(int s) { return s; }\n",
             "other.cpp": "int grow(int s) { return s; }\n",
         },
-        [("own.h:3-3:method:Foo.grow", "exact")],
+        [("foo.cpp:1-2:template:Foo<T>::grow", "exact")],
+    ),
+    "function-template": (
+        {
+            "tool.h": "template <class T>\nT grow(T s) { return s; }\n",
+            "app.cpp": '#include "tool.h"\n' + _USE_GROW,
+        },
+        [("tool.h:1-2:template:grow", "exact")],
+    ),
+    "function-template-in-the-callers-file": (
+        {
+            "own.cpp": "template <class T>\nT grow(T s) { return s; }\n" + _USE_GROW,
+            "other.cpp": "int grow(int s) { return s; }\n",
+        },
+        [("own.cpp:1-2:template:grow", "exact")],
+    ),
+    # A member template is a method: a bare call in a free function never means it.
+    "member-template-elsewhere": (
+        {
+            "other.h": "struct F {\n    template <class T>\n    T grow(T s) { return s; }\n};\n",
+            "app.cpp": _USE_GROW,
+        },
+        [],
+    ),
+    "call-in-a-function-template": (
+        {
+            "own.h": "inline int grow(int s) { return s; }\n"
+            "template <class T>\nT use(T s) { return grow(s); }\n",
+        },
+        [("own.h:1-1:function:grow", "exact")],
+    ),
+    "call-in-a-member-template": (
+        {
+            "own.h": "struct F {\n    int grow(int s) { return s; }\n"
+            "    template <class T>\n    T use(T s) { return grow(s); }\n};\n"
+            "inline int grow(int s) { return s; }\n",
+        },
+        [("own.h:2-2:method:F.grow", "exact")],
+    ),
+    "template-alias-is-no-function": (
+        {
+            "own.cpp": "template <class T>\nusing grow = Box<T>;\n" + _USE_GROW,
+        },
+        [],
     ),
     # Fault 4: two symbols in the caller's file; its own parent chooses.
     "own-namespace-not-the-class-beside-it": (
@@ -851,6 +893,37 @@ class TestCppCallBinding:
                 only_definition(pieces, h.graph_storage, None)
 
             assert sorted(shared.value.chunk_ids) == sorted(firsts)
+        finally:
+            h.teardown()
+
+    def test_two_template_overloads_are_two_symbols(self, tmp_path):
+        small = "template <class T>\nT grow(T s) { return s; }\n"
+        h = _make_harness(tmp_path)
+        try:
+            (tmp_path / "tool.h").write_text(small + small.replace("T s", "T* s"))
+            h.index_file("tool.h")
+            h.build_graph_from_persisted()
+            overloads = sorted(n for n in h.graph_storage.graph if ":template:" in n)
+            assert len(overloads) == 2
+
+            with pytest.raises(SharedNameError) as shared:
+                only_definition(overloads, h.graph_storage, None)
+
+            assert sorted(shared.value.chunk_ids) == overloads
+        finally:
+            h.teardown()
+
+    def test_a_member_template_belongs_to_its_class(self, tmp_path):
+        h = _make_harness(tmp_path)
+        try:
+            (tmp_path / "own.h").write_text(
+                "struct F {\n    template <class T>\n    T grow(T s) { return s; }\n};\n"
+            )
+            h.index_file("own.h")
+            h.build_graph_from_persisted()
+
+            members = h.graph_storage.get_neighbors("own.h:1-4:struct:F", ["contains"])
+            assert set(members) == {"own.h:2-3:template:F.grow"}
         finally:
             h.teardown()
 

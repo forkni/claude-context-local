@@ -273,3 +273,14 @@ tree-sitter tier).
   one symbol, of which one has its body in the header, are a tie, because the call's arguments are not
   read. A declaration and its own body in one header look the same, so they are a tie too when a source
   file has another body with that symbol; voro-engine has no such call.)*
+- *(Update 2026-12-30: a C++ function template is a node of the call graph. Its chunk type is `template`,
+  which is not in `SEMANTIC_TYPES`, so its calls were dropped and a call to it had no target or went to
+  a namesake. The chunker now sets `split_part` to `function` or `method` on such a chunk, as on the
+  first piece of a split function (ADR-0098), and rule 1 above reads it. It also sets `parent_chunk_id`,
+  so the class or namespace `contains` the template. `template` stays out of `SEMANTIC_TYPES`, because a
+  `template <...> using` has the same chunk type and nothing calls it. Measured on voro-engine, 288
+  function templates: 211 of them now have a caller. Of the calls of other functions, 447 changed: 282
+  went from no target to `exact`, 69 from no target to `ambiguous`, 23 from `ambiguous` to `exact`, 50
+  have other candidates, and 5 `exact` links moved from an unrelated file to the template beside the
+  caller. 18 went from `exact` to `ambiguous`: overloads of which one is a template, mostly in the OptiX
+  headers. The templates themselves have 486 `exact` and 256 `ambiguous` calls that were missing.)*

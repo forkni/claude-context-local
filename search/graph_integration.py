@@ -590,6 +590,18 @@ SEMANTIC_TYPES = (
     "network",  # TouchDesigner network/COMP summary chunk (ADR-0062, Part C)
 )
 
+
+def _is_semantic(metadata: "Mapping[str, Any]") -> bool:
+    """Whether the chunk is a symbol that has a graph node.
+
+    A ``template`` chunk can also be an alias (``template <...> using``), which
+    nothing calls. Only a function template has ``split_part`` (ADR-0060).
+    """
+    return metadata.get("chunk_type") in SEMANTIC_TYPES or bool(
+        metadata.get("split_part")
+    )
+
+
 # Common Python method/attribute names that are almost certainly stdlib
 # or built-in targets when the project itself does not define them.
 # We drop these ONLY when `name_to_chunk_ids` has no matching project chunk.
@@ -1316,7 +1328,7 @@ class GraphIntegration:
         takes part in call resolution exactly when it has a graph node).
         """
         chunk_type = meta.get("chunk_type", "")
-        if chunk_type not in SEMANTIC_TYPES and not meta.get("relationships"):
+        if not _is_semantic(meta) and not meta.get("relationships"):
             return None
 
         file_path = meta.get("file_path", "")
@@ -1740,7 +1752,7 @@ class GraphIntegration:
             chunk_type = metadata.get("chunk_type")
             relationships = metadata.get("relationships", [])
 
-            if chunk_type not in SEMANTIC_TYPES:
+            if not _is_semantic(metadata):
                 # Allow through if it has relationships (edge case)
                 if not relationships:
                     self._chunk_stats["skipped_non_semantic"] += 1

@@ -57,8 +57,8 @@ class CodeChunk:
 
     # C/C++ functions only: False for a declaration (`int run(int);`)
     has_body: bool | None = None
-    # Split functions only, not in GLSL: "function" or "method" on the first piece,
-    # "rest" on the others
+    # Split functions, not in GLSL: "function" or "method" on the first piece, "rest"
+    # on the others. A C++ function template that is one chunk has the kind too.
     split_part: str | None = None
 
     # Internal metadata (for merge statistics tracking)
