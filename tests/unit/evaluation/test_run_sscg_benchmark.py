@@ -272,7 +272,7 @@ def test_a_stale_index_can_be_allowed(capsys):
     with patch(
         "mcp_server.index_freshness.pending_code_changes", return_value=["a.py"]
     ):
-        _require_current_index("project", allow_stale=True)
+        assert _require_current_index("project", allow_stale=True) == 1
 
     assert (
         "[WARN] The index is older than 1 code file(s): a.py" in capsys.readouterr().err

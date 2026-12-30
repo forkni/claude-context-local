@@ -39,6 +39,9 @@ pytest tests/unit/merkle/ -v
 pytest tests/unit/search/ -v
 pytest tests/unit/mcp_server/ -v
 
+# Only the tests that name a file that differs from origin/development
+./scripts/test/run_tests.sh --changed -q
+
 # Or use the automated test runner
 cd tests && run_all_tests.bat
 ```
@@ -129,6 +132,7 @@ All linting must pass before submitting a PR.
 - Target the `development` branch
 - Include tests for new functionality
 - Follow existing code style (enforced by ruff)
+- Read [CODING_STANDARDS.md](CODING_STANDARDS.md): a review applies its rules to the diff
 - Write clear commit messages using [Conventional Commits](https://www.conventionalcommits.org/):
   - `feat:` - New feature
   - `fix:` - Bug fix

@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The search benchmark stops when code changed after the last index run** — the scores would not fit the
   code. `--allow-stale-index` runs it anyway. `--deterministic-gpu` now warns that its scores do not compare
   with the baseline.
+- **A benchmark result records `--allow-stale-index` and `--deterministic-gpu`** — `--compare` warns when
+  the two runs differ in one of them.
+- **`run_tests.sh --changed`** runs only the tests that name a file that differs from `origin/development`.
+- **`tools/graph_diff.py`** shows which chunks and links a code change adds or removes in a project, without
+  an index. `CODING_STANDARDS.md` has the rules that a review applies.
 - **`audit_golden_dataset.py` compares the "what calls X" questions with the call graph** — it names direct
   answers without a label and labels without a link, for a person to check.
 

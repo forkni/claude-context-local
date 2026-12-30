@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from scripts.benchmark.run_sscg_benchmark import (
     _build_substrate_fingerprint,
     _check_substrate_confound,
@@ -177,6 +179,32 @@ def test_confound_guard_fires_on_git_sha_mismatch(capsys):
     _check_substrate_confound(r1, r2)
 
     assert "[CONFOUND]" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("condition", "normal", "allowed"),
+    [("stale_index_files", 0, 3), ("deterministic_gpu", False, True)],
+    ids=["stale-index", "deterministic-gpu"],
+)
+def test_confound_guard_fires_when_one_run_was_allowed_more(
+    capsys, condition, normal, allowed
+):
+    """``--allow-stale-index`` and ``--deterministic-gpu`` change the scores."""
+    _check_substrate_confound(
+        _run("control", **{condition: normal}),
+        _run("treatment", **{condition: allowed}),
+    )
+
+    assert f"{condition}: {normal} != {allowed}" in capsys.readouterr().out
+
+
+def test_confound_guard_accepts_a_result_without_the_run_conditions(capsys):
+    """Results from before 2026-12-30 have a ``substrate`` without these two keys."""
+    _check_substrate_confound(
+        _run("old"), _run("new", stale_index_files=0, deterministic_gpu=False)
+    )
+
+    assert "[CONFOUND]" not in capsys.readouterr().out
 
 
 def test_confound_guard_skips_result_files_predating_fingerprint(capsys):

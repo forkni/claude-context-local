@@ -558,15 +558,18 @@ def _setup_project(project_path: str) -> None:
         print("[WARN] Proceeding — project may already be loaded.", file=sys.stderr)
 
 
-def _require_current_index(project_path: str, allow_stale: bool) -> None:
-    """Stop when code files differ from the index: the scores would not fit the code."""
+def _require_current_index(project_path: str, allow_stale: bool) -> int:
+    """Stop when code files differ from the index: the scores would not fit the code.
+
+    Returns the number of such files, which is 0 unless *allow_stale* let them pass.
+    """
     from mcp_server.index_freshness import pending_code_changes
 
     changed = pending_code_changes(project_path)
     if changed is None:
         raise SystemExit(f"No index for {project_path}: index the project first.")
     if not changed:
-        return
+        return 0
     shown = ", ".join(changed[:5]) + (", ..." if len(changed) > 5 else "")
     message = f"The index is older than {len(changed)} code file(s): {shown}"
     if not allow_stale:
@@ -574,6 +577,7 @@ def _require_current_index(project_path: str, allow_stale: bool) -> None:
             f"{message}\nReindex the project, or pass --allow-stale-index."
         )
     print(f"[WARN] {message}", file=sys.stderr)
+    return len(changed)
 
 
 def _reset_cached_searcher() -> None:
@@ -1709,6 +1713,8 @@ _SUBSTRATE_CONFOUND_FIELDS: tuple[str, ...] = (
     "files_indexed",
     "embedding_model",
     "git_sha",
+    "stale_index_files",
+    "deterministic_gpu",
 )
 
 
@@ -2156,6 +2162,7 @@ async def run_single(
     split_filter: str | None = None,
     f_via_similar: bool = False,
     ego_per_request: bool = False,
+    run_conditions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute one benchmark run and return the result dict.
 
@@ -2170,6 +2177,9 @@ async def run_single(
     ``ego_per_request`` is threaded straight to ``run_benchmark`` /
     ``_run_query`` — it sets a per-query plan argument, not a config
     override, so it never reaches ``apply_overrides``.
+
+    ``run_conditions`` goes into the ``substrate`` of the result: what the
+    command line allowed that makes the scores differ from a normal run.
     """
     overrides = dict(overrides)
     legacy_ego = overrides.pop(_LEGACY_EGO_KEY, {})
@@ -2360,7 +2370,10 @@ async def run_single(
         config_metadata["peak_vram_reserved_gb"] = round(
             torch_module.cuda.max_memory_reserved() / 1e9, 2
         )
-    config_metadata["substrate"] = _build_substrate_fingerprint(searcher, cfg)
+    config_metadata["substrate"] = {
+        **_build_substrate_fingerprint(searcher, cfg),
+        **(run_conditions or {}),
+    }
 
     return {
         "config_name": config_name,
@@ -2430,7 +2443,12 @@ async def main_async(args: argparse.Namespace) -> None:
 
     project_path = str(Path(args.project_path).resolve())
     _setup_project(project_path)
-    _require_current_index(project_path, args.allow_stale_index)
+    run_conditions = {
+        "stale_index_files": _require_current_index(
+            project_path, args.allow_stale_index
+        ),
+        "deterministic_gpu": args.deterministic_gpu,
+    }
 
     # B1 (ADR-0023): pin intent classification off. Routing through
     # SearchOrchestrator.run() now exercises plan.intent_decision live;
@@ -2473,6 +2491,7 @@ async def main_async(args: argparse.Namespace) -> None:
                 split_filter=args.split,
                 f_via_similar=args.f_via_similar,
                 ego_per_request=args.ego_per_request,
+                run_conditions=run_conditions,
             )
             reranker_results.append(result)
 
@@ -2517,6 +2536,7 @@ async def main_async(args: argparse.Namespace) -> None:
                 split_filter=args.split,
                 f_via_similar=args.f_via_similar,
                 ego_per_request=args.ego_per_request,
+                run_conditions=run_conditions,
             )
             sweep_results.append(result)
 
@@ -2549,6 +2569,7 @@ async def main_async(args: argparse.Namespace) -> None:
         split_filter=args.split,
         f_via_similar=args.f_via_similar,
         ego_per_request=args.ego_per_request,
+        run_conditions=run_conditions,
     )
 
     # Print leaderboard (single row)
