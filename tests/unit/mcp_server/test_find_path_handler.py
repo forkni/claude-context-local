@@ -650,7 +650,9 @@ async def _ask(dec_state, tmp_path, arguments, chunks, *, hits=(), previews=None
         text = (previews or {}).get(chunk_id, "def f():\n    pass")
         return Mock(chunk_id=chunk_id, metadata={"content_preview": text})
 
-    known = {chunk_id: _result(chunk_id) for chunk_id, _ in chunks}
+    # The caller and the search hits have chunks too: without one, no answer.
+    with_chunk = [_CALLER, *[chunk_id for chunk_id, _ in chunks], *hits]
+    known = {chunk_id: _result(chunk_id) for chunk_id in with_chunk}
     searcher = Mock()
     searcher.graph_storage = storage
     searcher.get_by_chunk_id.side_effect = lambda cid, **kwargs: known.get(cid)
@@ -878,6 +880,62 @@ async def test_call_by_name_reaches_a_symbol_in_several_chunks(
         result = await handle_find_path({"source": "run", "target_chunk_id": chunks[0]})
 
     assert result["path_found"] is True
+
+
+@pytest.mark.asyncio
+async def test_node_without_a_chunk_is_no_answer(dec_state, tmp_path):
+    gone = "p.py:30-35:decorated_definition:T.x"
+    getter = "p.py:10-12:decorated_definition:T.x"
+    from graph.graph_storage import CodeGraphStorage
+
+    storage = CodeGraphStorage("t", storage_dir=tmp_path)
+    storage.add_node(_CALLER, "run", "function", "a.py", "python")
+    for chunk_id in (getter, gone):
+        storage.add_node(chunk_id, "x", "decorated_definition", "p.py", "python")
+    searcher = Mock()
+    searcher.graph_storage = storage
+    searcher.get_by_chunk_id.side_effect = lambda cid, **kwargs: (
+        Mock(chunk_id=cid, metadata={}) if cid in (_CALLER, getter) else None
+    )
+    with (
+        patch("mcp_server.tools.decorators.get_state", return_value=dec_state),
+        patch("mcp_server.tools.search_handlers.get_searcher", return_value=searcher),
+    ):
+        result = await handle_find_path(
+            {
+                "source": "run",
+                "target_chunk_id": "p.py:40-45:decorated_definition:T.x",
+            }
+        )
+
+    assert result["target_resolved"]["chunk_id"] == getter
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "arguments",
+    [{"target": "x"}, {"target_chunk_id": "p.py:30-35:function:x"}],
+    ids=["by-name", "by-chunk-id"],
+)
+async def test_only_node_without_a_chunk_is_unresolved(dec_state, tmp_path, arguments):
+    from graph.graph_storage import CodeGraphStorage
+
+    storage = CodeGraphStorage("t", storage_dir=tmp_path)
+    storage.add_node(_CALLER, "run", "function", "a.py", "python")
+    storage.add_node("p.py:30-35:function:x", "x", "function", "p.py", "python")
+    searcher = Mock()
+    searcher.graph_storage = storage
+    searcher.get_by_chunk_id.side_effect = lambda cid, **kwargs: (
+        Mock(chunk_id=cid, metadata={}) if cid == _CALLER else None
+    )
+    searcher.search.return_value = []
+    with (
+        patch("mcp_server.tools.decorators.get_state", return_value=dec_state),
+        patch("mcp_server.tools.search_handlers.get_searcher", return_value=searcher),
+    ):
+        result = await handle_find_path({"source": "run", **arguments})
+
+    assert "error" in result
 
 
 @pytest.mark.asyncio

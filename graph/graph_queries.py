@@ -219,22 +219,24 @@ class GraphQueryEngine:
         for symbol in (target_symbol, bare_target):
             if path_nodes is not None or not symbol or symbol not in graph:
                 continue
+            bare = "." not in symbol
             view = graph
-            if "." not in symbol:
-                # A call that holds only a name proves nothing about a target
-                # that shares it, or that its caller's language cannot call.
-                if not self._name_means_target(symbol, target_id, one_symbol):
-                    continue
+            if bare:
                 view = self._without_other_language_callers(graph, symbol, target_id)
             try:
                 # pyrefly: ignore [missing-attribute]
-                path_nodes = nx.bidirectional_shortest_path(view, source_id, symbol)
-                via_symbol_name = True
-                actual_target_symbol = symbol
-                self.logger.debug(f"Found path via name: {source_id} → {symbol}")
+                found = nx.bidirectional_shortest_path(view, source_id, symbol)
             # pyrefly: ignore [missing-attribute]
             except (nx.NetworkXNoPath, nx.NodeNotFound):
-                pass
+                continue
+            # A call that holds only a name proves nothing about a target that
+            # shares it. Asked after the search: it loads every same-named chunk.
+            if bare and not self._name_means_target(symbol, target_id, one_symbol):
+                continue
+            path_nodes = found
+            via_symbol_name = True
+            actual_target_symbol = symbol
+            self.logger.debug(f"Found path via name: {source_id} → {symbol}")
 
         if path_nodes is None:
             self.logger.debug(f"No path from {source_id} to {target_id}")
@@ -276,19 +278,26 @@ class GraphQueryEngine:
         one_symbol: Callable[[list[str]], bool] | None,
     ) -> bool:
         """True when a call that holds only *name* can mean no symbol but
-        *target_id*."""
-        if self._bare_name_is_unambiguous(name, target_id):
+        *target_id*.
+
+        A definition in a language group that cannot call the target's does not
+        count: the callers of that group are not on the path.
+        """
+        wanted = language_group(self.storage.get_node_language(target_id))
+        nodes = self.storage.graph.nodes
+        definitions = []
+        for cid in self.storage.get_nodes_by_name(
+            name, exclude_languages=self._FULL_ID_EDGE_LANGUAGES
+        ):
+            if cid not in nodes or _is_phantom_node(nodes[cid]):
+                continue
+            group = language_group(self.storage.get_node_language(cid))
+            if not wanted or not group or group == wanted:
+                definitions.append(cid)
+        if not definitions or definitions == [target_id]:
             return True
         if one_symbol is None:
             return False
-        nodes = self.storage.graph.nodes
-        definitions = [
-            cid
-            for cid in self.storage.get_nodes_by_name(
-                name, exclude_languages=self._FULL_ID_EDGE_LANGUAGES
-            )
-            if cid in nodes and not _is_phantom_node(nodes[cid])
-        ]
         return target_id in definitions and one_symbol(definitions)
 
     def _without_other_language_callers(

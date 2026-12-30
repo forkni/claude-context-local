@@ -22,7 +22,7 @@ from mcp_server.tools.decorators import error_handler, require_indexed_project
 from mcp_server.tools.job_registry import JobSpec, env_seconds, get_job_registry
 from mcp_server.tools.result_view import _format_search_results
 from mcp_server.tools.search_orchestrator import SearchOrchestrator
-from search.chunk_id import derive_symbol_hint
+from search.chunk_id import ChunkId, derive_symbol_hint
 from search.config import get_search_config
 from search.exceptions import AmbiguousSymbolError, SymbolNotFoundError
 from search.graph_integration import (
@@ -62,16 +62,26 @@ def _definition_of(
     graph_storage: Any,
     path_hint: str | None,
     chunk_id: str | None,
-) -> str:
+) -> str | None:
     """The chunk_id of the one symbol that *chunk_ids* define.
+
+    None when no chunk of *chunk_ids* is in the index any more.
 
     Raises:
         SharedNameError: Several symbols have the name.
     """
-    if chunk_id:
-        chunk_ids = narrow_to_asked(chunk_ids, chunk_id, name) or chunk_ids
-        if (match := match_decorated(chunk_ids, chunk_id)) is not None:
-            return match
+
+    def _live(ids: list[str]) -> list[str]:
+        # A graph node whose chunk is gone is no answer.
+        return [c for c in ids if searcher.get_by_chunk_id(c, warn_on_miss=False)]
+
+    asked = narrow_to_asked(chunk_ids, chunk_id, name) if chunk_id else None
+    # The asked file first, so that only its chunks are loaded.
+    chunk_ids = (_live(asked) if asked else []) or _live(chunk_ids)
+    if not chunk_ids:
+        return None
+    if chunk_id and (match := match_decorated(chunk_ids, chunk_id)) is not None:
+        return match
     load = searcher.get_by_chunk_id
     return only_definition(chunk_ids, graph_storage, path_hint, load)[0]
 
@@ -93,10 +103,11 @@ def _match_name(
             # A TD operator stays reachable, but real code with the name wins.
             real = [n for n in defined if not is_pseudo_language_node(gs, n)]
             found = _definition_of(
-                real or defined, name, searcher, gs, path_hint, chunk_id
-            )
-            return found, "graph_lookup", False
-        if nodes:
+                real, name, searcher, gs, path_hint, chunk_id
+            ) or _definition_of(defined, name, searcher, gs, path_hint, chunk_id)
+            if found:
+                return found, "graph_lookup", False
+        elif nodes:
             # A name with no definition in the project: only placeholders.
             return prefer_real_language_nodes(gs, nodes)[0], "graph_lookup", True
 
@@ -106,7 +117,7 @@ def _match_name(
     if not hits:
         return None
     found = _definition_of(hits, name, searcher, None, path_hint, chunk_id)
-    return found, "semantic_search", False
+    return (found, "semantic_search", False) if found else None
 
 
 async def _resolve_symbol_to_chunk_id(
@@ -492,6 +503,15 @@ async def handle_find_path(arguments: dict[str, Any]) -> dict:
     source_info = None
     target_info = None
 
+    def _is_node(chunk_id: str) -> bool:
+        """Whether *chunk_id* is a graph node whose chunk is still there."""
+        if not GraphView(graph_storage).contains(chunk_id):
+            return False
+        return (
+            ChunkId.parse(chunk_id) is None
+            or searcher.get_by_chunk_id(chunk_id, warn_on_miss=False) is not None
+        )
+
     endpoint = "source"
     try:
         if not resolved_source and source:
@@ -506,7 +526,7 @@ async def handle_find_path(arguments: dict[str, Any]) -> dict:
                     graph_storage,
                     path_found=False,
                 )
-        elif resolved_source and not GraphView(graph_storage).contains(resolved_source):
+        elif resolved_source and not _is_node(resolved_source):
             # A supplied source_chunk_id that isn't a graph node used to be handed
             # straight to find_path, which silently reported "no path" instead of
             # "this ID doesn't exist" (H5 — worse than a loud error, since the
@@ -541,7 +561,7 @@ async def handle_find_path(arguments: dict[str, Any]) -> dict:
                     graph_storage,
                     path_found=False,
                 )
-        elif resolved_target and not GraphView(graph_storage).contains(resolved_target):
+        elif resolved_target and not _is_node(resolved_target):
             recovered, recovered_info = await _recover_unindexed_chunk_id(
                 resolved_target, searcher
             )

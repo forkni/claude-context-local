@@ -1599,6 +1599,22 @@ class TestSharedCalleeNames:
 
         assert ids == expected
 
+    @pytest.mark.parametrize(
+        ("target", "name"),
+        [
+            ("Box<int>::operator_count<int>", "operator_count"),
+            ("Box<int>::operator[]", "operator[]"),
+            ("Box::operator<<", "operator<<"),
+        ],
+        ids=["not-an-operator", "templated-class-operator", "shift-operator"],
+    )
+    def test_templates_are_stripped_up_to_an_operator(self, tmp_path, target, name):
+        defined = f"src/a.cpp:1-9:method:Box.{name}"
+
+        ids, _ = self._callees(tmp_path, [(defined, name)], target)
+
+        assert ids == [defined]
+
     @pytest.mark.parametrize("name", ["open", "get"], ids=["builtin", "common"])
     def test_qualified_name_can_end_in_a_builtin_or_common_name(self, tmp_path, name):
         defined = f"src/a.cpp:1-9:function:fs.{name}"
@@ -1710,6 +1726,14 @@ class TestOldDecoratedChunkId:
 
         assert report.chunk_id == answer
         assert report.to_dict()["other_matches"] == [other]
+
+    def test_an_asked_candidate_is_answered(self):
+        """Equal lengths do not matter when the chunk_id itself is offered."""
+        from search.relationship_analyzer import match_decorated
+
+        twin = "src/a.py:20-22:decorated_definition:A.size"
+
+        assert match_decorated([self.GETTER, twin], twin) == twin
 
     def test_no_single_line_count_match_returns_candidates(self, tmp_path):
         from search.exceptions import AmbiguousSymbolError

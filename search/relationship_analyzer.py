@@ -301,8 +301,9 @@ def match_decorated(chunk_ids: list[str], chunk_id: str) -> str | None:
 
     A property getter and its setter share a file, a kind and a name, and their
     lines move together: the line count tells them apart, the start line does
-    not. None when this does not apply (fewer than two such chunks, or a
-    *chunk_id* without a line range).
+    not. A *chunk_id* that is one of *chunk_ids* is the answer. None when this
+    does not apply (fewer than two such chunks, or a *chunk_id* without a line
+    range).
 
     Raises:
         SharedNameError: No single chunk has the line count of *chunk_id*.
@@ -311,6 +312,8 @@ def match_decorated(chunk_ids: list[str], chunk_id: str) -> str | None:
     if asked is None or asked.kind != "decorated_definition":
         return None
     same = [c for c in chunk_ids if dedup_key(c) == dedup_key(chunk_id)]
+    if chunk_id in same:
+        return chunk_id
     if len(same) < 2:
         return None
     fits = [
@@ -1031,9 +1034,14 @@ class RelationshipAnalyzer:
         # Single colons only: C++ writes a call to another namespace "ns::name".
         symbol = re.split(r"(?<!:):(?!:)", node_id)[-1]
         # Template arguments are no part of a chunk's name (Foo<int>::bar).
-        stripped = 0 if "operator" in symbol else 1
+        # The "<" of operator<< is part of the name, so stripping stops at that
+        # word; "operator_count" is no operator.
+        operator = re.search(r"(?<!\w)operator(?!\w)", symbol)
+        cut = operator.start() if operator else len(symbol)
+        head, stripped = symbol[:cut], 1
         while stripped:
-            symbol, stripped = re.subn(r"<[^<>]*>", "", symbol)
+            head, stripped = re.subn(r"<[^<>]*>", "", head)
+        symbol = head + symbol[cut:]
         # Builtins and common method names stay unresolved, as at index time
         # (graph_integration._resolve_call_target): len() or append() is not a
         # project function that happens to have that name. "fs::open" is not
