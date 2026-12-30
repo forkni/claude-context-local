@@ -851,6 +851,8 @@ async def _run_query(
         "search_mode": search_mode or "hybrid",
         "include_context": True,
         "max_context_tokens": 0,
+        # A query must not change the index that the run measures.
+        "auto_reindex": False,
     }
     if ego_per_request:
         arguments["ego_graph_enabled"] = True

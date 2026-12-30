@@ -220,6 +220,21 @@ async def test_run_query_ego_per_request_absent_by_default():
 
 
 @pytest.mark.asyncio
+async def test_run_query_turns_auto_reindex_off():
+    """A reindex during a run would change the index that the run measures."""
+    mock_config = MagicMock()
+    orchestrator = MagicMock()
+    orchestrator.run = AsyncMock(return_value={"results": []})
+    searcher = MagicMock(dense_index=None)
+
+    with patch("search.config.get_search_config", return_value=mock_config):
+        await _run_query(orchestrator, searcher, "some query", k=10)
+
+    called_arguments = orchestrator.run.await_args.args[0]
+    assert called_arguments["auto_reindex"] is False
+
+
+@pytest.mark.asyncio
 async def test_run_query_ego_per_request_true_sets_plan_flag():
     """``ego_per_request=True`` sets ``ego_graph_enabled=True`` in the
     ``SearchOrchestrator.run()`` arguments dict -- the one-line change that
