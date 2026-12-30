@@ -30,6 +30,8 @@ from graph.graph_queries import GraphQueryEngine
 from graph.graph_storage import CodeGraphStorage, function_node
 from search.graph_integration import GraphIntegration, _innermost_name
 from search.metadata import MetadataStore
+from search.relationship_analyzer import SharedNameError, only_definition
+from search.subgraph_extractor import SubgraphExtractor
 
 
 class _RoundtripHarness:
@@ -795,6 +797,47 @@ class TestCppCallBinding:
             } == {parent}
             members = h.graph_storage.get_neighbors(parent, ["contains"])
             assert members == {function_node(h.graph_storage, pieces[-1])}
+        finally:
+            h.teardown()
+
+    def test_two_large_overloads_are_two_symbols(self, tmp_path):
+        """Their pieces share the file and name; one must not hide the other."""
+        h = _make_harness(tmp_path)
+        try:
+            (tmp_path / "tool.cpp").write_text(
+                _LARGE_GROW + _LARGE_GROW.replace("int s", "float s", 1)
+            )
+            h.index_file("tool.cpp")
+            h.build_graph_from_persisted()
+            nodes = h.graph_storage.graph.nodes
+            pieces = [n for n in nodes if ":split_block:" in n]
+            firsts = [n for n in pieces if nodes[n]["split_part"] == "function"]
+            assert len(firsts) == 2
+
+            with pytest.raises(SharedNameError) as shared:
+                only_definition(pieces, h.graph_storage, None)
+
+            assert sorted(shared.value.chunk_ids) == sorted(firsts)
+        finally:
+            h.teardown()
+
+    def test_subgraph_shows_the_edges_on_the_piece_that_was_found(self, tmp_path):
+        h = _make_harness(tmp_path)
+        try:
+            for name, text in (("tool.cpp", _LARGE_GROW), ("app.cpp", _USE_GROW)):
+                (tmp_path / name).write_text(text)
+                h.index_file(name)
+            h.build_graph_from_persisted()
+            use = h.resolved_chunk_id(":function:use")
+            nodes = h.graph_storage.graph.nodes
+            later = next(n for n in nodes if nodes[n].get("split_part") == "rest")
+
+            graph = SubgraphExtractor(h.graph_storage).extract_subgraph([later, use])
+
+            assert [(e.source, e.target, e.is_boundary) for e in graph.edges] == [
+                (use, later, False)
+            ]
+            assert sorted(graph.topology_order) == sorted([later, use])
         finally:
             h.teardown()
 

@@ -47,7 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([ADR-0098](docs/adr/0098-split-large-c-family-functions.md)) — a function over 100 lines was kept as one
   chunk, and the embedding holds about 6,000 characters of a chunk. In a C++ project of 831 files, 23% of
   the function text was in no embedding; now it is 1.5%. Such a function is stored in pieces, as in Python
-  and GLSL, and stays one function in the call graph. **Reindex C and C++ projects in full.**
+  and GLSL, and stays one function in the call graph. The pieces have the type `split_block`, so a
+  search with `chunk_type="function"` or `"method"` does not return them. **Reindex C and C++ projects
+  in full.**
 
 - **A call by name no longer links two languages that cannot call each other** — `find_connections`
   listed a Rust call of `run` as a caller of the Python function `run` when no other function had the name,

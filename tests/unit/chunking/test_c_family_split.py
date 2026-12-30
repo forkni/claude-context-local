@@ -94,6 +94,18 @@ def test_a_loop_header_is_not_cut():
     assert {s.split(" ")[0] for s in starts[1:]} == {"if"}
 
 
+def test_directives_between_two_pieces_are_kept():
+    source = "int big(int value) {\n" + "".join(
+        f"#ifdef USE_{i}\n    value -= {i} * value;\n#endif\n" for i in range(200)
+    )
+    pieces = _pieces(source + "    return value;\n}\n")
+
+    text = "\n".join(p.content for p in pieces)
+    assert len(pieces) > 1
+    assert text.count("#endif") == 200
+    assert [i for i in range(200) if text.count(f"#ifdef USE_{i}\n") != 1] == []
+
+
 def test_a_short_function_stays_whole():
     assert _pieces("int small(int value) {\n    return value;\n}\n") == []
 

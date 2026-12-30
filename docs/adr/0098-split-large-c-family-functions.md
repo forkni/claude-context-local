@@ -28,13 +28,15 @@ function text was in no embedding. The longest function has 4,320 lines.
    first piece only.
 4. A graph lookup that starts from a later piece starts from the first piece (`function_node`). A search
    can return any piece, and its callers and callees are those of the function. This covers
-   `find_connections`, `find_path`, the caller and callee hints and the graph neighbours of a search.
+   `find_connections`, `find_path`, the caller and callee hints, and the neighbours and subgraph of a
+   search. Two large overloads in one file stay two symbols for a lookup by name.
 
 ## Consequences
 
 - Unseen function text in voro-engine: 22.9% -> 1.5%. 514 functions give 2,127 pieces, 6% more chunks.
 - The call links are the same as without the split, per function: none of 133,294 calls changed in
   voro-engine, none of 3,603 in cuda-link. Without `split_part`, 2,535 changed.
+- A search with `chunk_type="function"` or `"method"` does not return a split function, as in Python.
 - C and C++ projects need a full reindex.
 - The effect on ranking is not measured: there is no golden set for a C++ project.
 - Python pieces do not have rule 4: a lookup from a later piece finds no callers or callees, as before.

@@ -1526,6 +1526,32 @@ class _CFamilyChunker(BraceBodyChunker):
             piece.metadata["split_first"] = index == 0
         return pieces
 
+    def _create_split_chunk(
+        self,
+        signature: str,
+        nodes: list[Any],
+        source_bytes: bytes,
+        original_node: Any,
+        parent_info: dict[str, Any] | None,
+    ) -> TreeSitterChunk:
+        """Keep the `#if` and `#endif` lines between two pieces.
+
+        They are blank for the parser, so no node of either piece holds them.
+        """
+        piece = super()._create_split_chunk(
+            signature, nodes, source_bytes, original_node, parent_info
+        )
+        last = nodes[-1]
+        while last.next_sibling is None and last.parent != original_node:
+            last = last.parent
+        if last.next_sibling is not None:
+            gap = source_bytes[nodes[-1].end_byte : last.next_sibling.start_byte]
+            if gap.strip():
+                text = gap.decode("utf-8", errors="ignore").rstrip()
+                piece.content += text
+                piece.end_line += text.count("\n")
+        return piece
+
     def _split_units(
         self, body: Any, source_bytes: bytes, policy: SizePolicy
     ) -> list[Any]:
