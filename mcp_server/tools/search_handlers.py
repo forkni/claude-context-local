@@ -662,7 +662,7 @@ async def handle_find_path(arguments: dict[str, Any]) -> dict:
         )
         if response.get("ambiguous_calls"):
             response["system_message"] += (
-                " No path without ambiguous calls exists: each edge with "
+                " No path without ambiguous calls within max_hops: each edge with "
                 'confidence="ambiguous" can mean another function of that name, '
                 "so check it in the source."
             )

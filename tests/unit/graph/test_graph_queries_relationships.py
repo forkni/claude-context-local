@@ -851,3 +851,30 @@ def test_ambiguous_calls_in_a_cycle_end(graph_storage, query_engine):
     )
 
     assert {name for name, *_ in _inbound(query_engine, ids["a"], 5)} == {"a", "b"}
+
+
+def test_callers_above_an_unbound_name_are_uncertain(graph_storage, query_engine):
+    """The nearest thing to an ambiguous tag: a call that no resolver bound."""
+    ids = _rust_calls(graph_storage, ("above", "guess", "exact"))
+    target = "lib.rs:1-9:function:target"
+    graph_storage.add_node(target, "target", "function", "lib.rs", language="rust")
+    graph_storage.add_call_edge(ids["guess"], "target", is_resolved=False)
+
+    assert sorted(_inbound(query_engine, target)) == [
+        ("above", 2, True),
+        ("guess", 1, True),
+    ]
+
+
+def test_callers_above_a_confirmed_guess_are_certain(graph_storage, query_engine):
+    ids = _rust_calls(
+        graph_storage, ("guess", "target", "ambiguous"), ("above", "guess", "exact")
+    )
+    graph_storage.upgrade_call_edge(
+        ids["guess"], ids["target"], resolver_confidence=0.9
+    )
+
+    assert sorted(_inbound(query_engine, ids["target"])) == [
+        ("above", 2, False),
+        ("guess", 1, False),
+    ]

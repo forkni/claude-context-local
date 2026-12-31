@@ -1332,6 +1332,15 @@ class TestAnalyzeImpactCallsOnly(TestCase):
             {"src/target.py", "src/caller.py", "src/far.py"},
         )
 
+    def test_caller_in_both_lists_counts_once(self):
+        analyzer, _ = self._analyzer(
+            [_entry(self.CALLER, "calls", depth=d) for d in (1, 2)]
+        )
+        report = analyzer.analyze_impact(chunk_id=self.TARGET, max_depth=3)
+
+        self.assertEqual(len(report.direct_callers + report.indirect_callers), 2)
+        self.assertEqual(report.total_impacted, 1)
+
     def test_symmetric_relationship_lists_each_peer_once(self):
         """shares_tag is stored as one edge per direction (TD chunker emits both),
         so the same peer arrives once outbound and once inbound. It must appear
@@ -1721,3 +1730,18 @@ def test_caller_above_an_ambiguous_call_is_reported_ambiguous(tmp_path):
         "sure": "exact",
         "above_sure": "exact",
     }
+
+
+def test_recovered_caller_by_an_ambiguous_call_counts_as_ambiguous():
+    analyzer = _bare_analyzer()
+    analyzer.searcher = MagicMock()
+    analyzer.searcher.get_by_chunk_id.return_value = None
+    found = "a.rs:2-3:function:f"
+    analyzer._recover_edge_end = lambda *_: ((_FakeResult(found), found), False)
+    entry = _entry("a.rs:1-2:function:f", "calls")
+    entry.uncertain = True
+
+    callers, _, exact, recovered, ambiguous, _ = analyzer._enrich_callers([entry], None)
+
+    assert [c["confidence"] for c in callers] == ["ambiguous"]
+    assert (exact, recovered, ambiguous) == (0, 0, 1)

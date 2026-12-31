@@ -508,3 +508,26 @@ def test_other_relation_of_an_ambiguously_called_pair_is_shown(
         "line": 3,
     }
     assert "ambiguous_calls" not in result
+
+
+def test_path_that_ends_on_an_unbound_name_is_ambiguous(query_engine, graph_storage):
+    """The call has no confidence tag, only ``is_resolved=False``.
+    ``find_connections`` calls it ambiguous, so the path does too."""
+    start, end = (_function(graph_storage, n) for n in ("start", "end"))
+    graph_storage.add_call_edge(start, "end", is_resolved=False)
+
+    result = query_engine.find_path(start, end)
+
+    assert result["via_symbol_name"] == "end"
+    assert result["ambiguous_calls"] == 1
+    assert result["path"][0]["edge_to_next"]["confidence"] == "ambiguous"
+
+
+def test_guess_that_a_resolver_confirmed_is_certain(query_engine, graph_storage):
+    start, end = (_function(graph_storage, n) for n in ("start", "end"))
+    _call(graph_storage, start, end, "ambiguous")
+    graph_storage.upgrade_call_edge(start, end, resolver_confidence=0.9)
+
+    result = query_engine.find_path(start, end)
+
+    assert "ambiguous_calls" not in result

@@ -884,8 +884,8 @@ RETURNS:
 - Path length (number of hops)
 - via_symbol_name / target_resolved.unresolved: the path ends on a call the index
   could not bind. A bare name ends a path only when no other symbol has it
-- ambiguous_calls: only when every path needs a call that can mean several functions;
-  such an edge has confidence="ambiguous". A path without one wins, also when longer""",
+- ambiguous_calls: only when every path within max_hops needs a call that can mean several
+  functions; such an edge has confidence="ambiguous". A path without one wins, also when longer""",
         input_schema={
             "type": "object",
             "properties": {

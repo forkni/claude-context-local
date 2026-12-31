@@ -172,9 +172,10 @@ class GraphQueryEngine:
         3. Try chunk_id → bare_method_name path (for qualified names)
 
         A path without ambiguous calls always wins, even when it is longer. Only
-        when there is none does the search follow ambiguous calls; the result
-        then has ``ambiguous_calls`` (their number) and each such edge says
-        ``confidence: "ambiguous"``.
+        when there is none within *max_hops* does the search follow ambiguous
+        calls; the result then has ``ambiguous_calls`` (their number) and each such
+        edge says ``confidence: "ambiguous"``. A call that holds only the name of
+        the target counts as ambiguous too, as in ``get_edge_data``.
 
         Args:
             source_id: Source chunk ID
@@ -439,11 +440,14 @@ class GraphQueryEngine:
     def _path_edge(self, source: str, target: str, graph: Any) -> dict[str, Any] | None:
         """The edge of the pair to show: the primary one, if *graph* has it."""
         primary = edge_relation_type(self.storage.get_edge_data(source, target) or {})
-        in_view = list(graph[source][target].values())
-        return next(
-            (edge for edge in in_view if edge_relation_type(edge) == primary),
-            in_view[0] if in_view else None,
+        in_view = dict(graph[source][target])
+        key = next(
+            (k for k, edge in in_view.items() if edge_relation_type(edge) == primary),
+            next(iter(in_view), None),
         )
+        if key is None:
+            return None
+        return self.storage.get_edge_data(source, target, relationship_type=key)
 
     def get_function_call_count(self, chunk_id: str) -> dict[str, int]:
         """

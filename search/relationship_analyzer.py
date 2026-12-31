@@ -572,7 +572,9 @@ class RelationshipAnalyzer:
             if path:
                 unique_files.add(path)
 
-        total_impacted = len(direct_callers) + len(indirect_callers) + len(similar_code)
+        # A direct caller by an ambiguous call can be an indirect one too.
+        caller_ids = {c["chunk_id"] for c in direct_callers + indirect_callers}
+        total_impacted = len(caller_ids) + len(similar_code)
 
         return ImpactReport(
             symbol=symbol_info,
@@ -1033,7 +1035,10 @@ class RelationshipAnalyzer:
                     file_path = cid2.split(":")[0] if ":" in cid2 else d.get("file", "")
                     if matches_directory_filter(file_path, None, exclude_dirs):
                         callers.append(d)
-                        recovered_count += 1
+                        if entry.uncertain:
+                            ambiguous_count += 1
+                        else:
+                            recovered_count += 1
                         logger.debug(
                             f"[ENRICH_CALLERS] Recovered stale '{caller_id}' → '{cid2}'"
                         )
