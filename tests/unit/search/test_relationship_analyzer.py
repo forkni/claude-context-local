@@ -490,6 +490,34 @@ class TestEnrichCallees(TestCase):
 
         mock_searcher.get_by_chunk_id.assert_called_once_with(cid, warn_on_miss=False)
 
+    def _recovered_callee(self, kind: str, is_method: bool) -> list[str]:
+        """What a call of the bare name "shutdown" is recovered to."""
+        cid = f"src/a.py:1-5:{kind}:Session.shutdown"
+        analyzer, _ = _make_analyzer(
+            get_by_chunk_id_side_effect=lambda c, **kw: (
+                _FakeResult(chunk_id=cid) if c == cid else None
+            ),
+            graph_nodes_map={"shutdown": [cid]},
+        )
+        analyzer.graph_engine.storage.graph.nodes.get.return_value = {
+            "type": kind,
+            "language": "python",
+        }
+        entry = _make_entry("shutdown")
+        entry.edge_data["is_method"] = is_method
+        callees, *_ = analyzer._enrich_callees([entry], None)
+        return [c["confidence"] for c in callees]
+
+    def test_bare_call_is_not_recovered_to_a_method(self):
+        self.assertEqual(self._recovered_callee("method", False), [])
+
+    def test_method_call_is_recovered_to_a_method(self):
+        """Guards the rule, as does the next test."""
+        self.assertEqual(self._recovered_callee("method", True), ["recovered"])
+
+    def test_bare_call_is_recovered_to_a_function(self):
+        self.assertEqual(self._recovered_callee("function", False), ["recovered"])
+
     def test_builtin_callee_name_not_recovered(self):
         """A phantom callee node named 'len' (a Python builtin) must never be
         Tier-3 guessed — it should stay unresolved (stale), and Tier 3 search

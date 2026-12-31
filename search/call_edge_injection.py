@@ -252,6 +252,10 @@ def inject_call_edges(
                         "resolver_confidence": edge.confidence,
                         "is_resolved": True,
                     }
+                    # The basic tier marks each of several candidates as
+                    # ambiguous. This one is confirmed.
+                    if edge.called:
+                        upgrade_attrs["confidence"] = "exact"
                     # Only overwrite the existing line if this edge actually
                     # has one — a resolver that doesn't know the call site
                     # (pyan: its uses edges carry no location) reports line=0,

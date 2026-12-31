@@ -187,12 +187,15 @@ try:
             self._import_aliases: dict[tuple[object, str], set[str]] = {}
             super().__init__(filenames, root=root, logger=logger)
 
-        def _note_word(self, words: dict[object, set[str]], word: str) -> None:
+        def _note_word(
+            self, words: dict[object, set[str]], word: str, is_name: bool = False
+        ) -> None:
             if not self.name_stack:
                 return
             noted = words.setdefault(self.get_node_of_current_namespace(), set())
             noted.add(word)
-            noted |= self._import_aliases.get((self.filename, word), set())
+            if is_name:  # an import binds a name, never an attribute
+                noted |= self._import_aliases.get((self.filename, word), set())
 
         def visit_ImportFrom(self, node):  # type: ignore[override]  # noqa: N802
             for item in node.names:
@@ -202,7 +205,7 @@ try:
             return super().visit_ImportFrom(node)
 
         def visit_Name(self, node):  # type: ignore[override]  # noqa: N802
-            self._note_word(self.read_words, node.id)
+            self._note_word(self.read_words, node.id, is_name=True)
             return super().visit_Name(node)
 
         def visit_Attribute(self, node):  # type: ignore[override]  # noqa: N802
@@ -215,7 +218,7 @@ try:
 
         def visit_Call(self, node):  # type: ignore[override]  # noqa: N802
             if isinstance(node.func, ast.Name):
-                self._note_word(self.called_words, node.func.id)
+                self._note_word(self.called_words, node.func.id, is_name=True)
             elif isinstance(node.func, ast.Attribute):
                 self._note_word(self.called_words, node.func.attr)
             # pyan resolves ``node.func`` through visit_Name/visit_Attribute,
@@ -278,6 +281,12 @@ try:
                 )
                 for n in anon:
                     parent = self.get_parent_node(n)
+                    # An outer anonymous scope can have no entry of its own.
+                    while parent is not None and is_anon(parent):
+                        outer = self.get_parent_node(parent)
+                        if outer is parent:
+                            break
+                        parent = outer
                     if parent is None or parent is n:
                         continue
                     names.setdefault(parent, set()).update(names[n])
@@ -792,8 +801,10 @@ class PyanResolver:
         called_words = getattr(visitor, "called_words", None)
         read_words = getattr(visitor, "read_words", None)
 
-        # (caller_id, callee_id, line_num, is_method_call, confidence) -> called
-        raw_edges: dict[tuple[str, str, int, bool, float], bool] = {}
+        # (caller_id, callee_id, line_num, is_method_call, confidence)
+        raw_edges: set[tuple[str, str, int, bool, float]] = set()
+        # A chunk can call a function and also pass it on in a nested function.
+        called_pairs: set[tuple[str, str]] = set()
         skipped = 0
 
         for caller_node, callees in visitor.uses_edges.items():
@@ -913,8 +924,11 @@ class PyanResolver:
                     if (caller_node, callee_node) in expanded
                     else self.base_confidence
                 )
-                key = (caller_id, callee_id, line_num, is_method_call, confidence)
-                raw_edges[key] = called or raw_edges.get(key, False)
+                raw_edges.add(
+                    (caller_id, callee_id, line_num, is_method_call, confidence)
+                )
+                if called:
+                    called_pairs.add((caller_id, callee_id))
 
         result = [
             ResolvedEdge(
@@ -924,9 +938,9 @@ class PyanResolver:
                 is_method=im,
                 source="pyan",
                 confidence=conf,
-                called=called,
+                called=(c, t) in called_pairs,
             )
-            for (c, t, ln, im, conf), called in sorted(raw_edges.items())
+            for c, t, ln, im, conf in sorted(raw_edges)
         ]
         logger.info(
             "[PYAN] Resolved %d cross-module call edges (%d skipped / unmappable)",

@@ -888,7 +888,8 @@ class GraphQueryEngine:
                     # Nor does "close()" call a method "close".
                     if (
                         chosen_type == "calls"
-                        and query_node in method_names - other_names
+                        and query_node in method_names
+                        and query_node not in other_names
                         and edge_data.get(EDGE_ATTR_IS_METHOD) is False
                     ):
                         continue

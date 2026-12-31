@@ -110,7 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   function that is only passed on (`target=self._run`) is `ambiguous`, not `exact`. A bare `close()` no
   longer means a method `close`; in a TouchDesigner project each `op(...)` was linked to every method of
   that name. `Path(...).resolve()` and other calls on standard-library objects no longer mean a project
-  method. **Reindex Python projects in full:** until then, a caller with both `close()` and `x.close()`
+  method. A link that the language server confirms is `exact`, also when the name alone was ambiguous;
+  such links were hidden by default. **Reindex Python projects in full:** until then, a caller with both `close()` and `x.close()`
   can be missing from the callers of the method.
 
 - **`find_connections` finds a base class that is in the index** — `parent_classes` called every base class

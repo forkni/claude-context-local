@@ -1061,6 +1061,51 @@ class TestInjectCallEdgesMultiGraph:
         storage.add_call_edge.assert_called_once()
         assert storage.add_call_edge.call_args.kwargs.get("confidence") == label
 
+    @pytest.mark.parametrize(
+        ("called", "label"),
+        [(True, "exact"), (False, None)],
+        ids=["called", "only-named"],
+    )
+    def test_a_confirmed_candidate_is_no_longer_ambiguous(
+        self, called: bool, label: str | None
+    ) -> None:
+        """The basic tier marks a call with several candidates as ambiguous."""
+        import dataclasses
+
+        from search.config import CallGraphConfig
+
+        caller = "src/a.py:1:function:foo"
+        callee = "src/b.py:1:function:bar"
+        stage, storage, g = self._make_stage_with_real_graph()
+        g.add_edge(
+            caller,
+            callee,
+            key="calls",
+            resolver_confidence=0.5,
+            confidence="ambiguous",
+        )
+        edge = dataclasses.replace(
+            self._make_resolved_edge(caller, callee, confidence=0.98), called=called
+        )
+        mock_cfg = Mock()
+        mock_cfg.call_graph = CallGraphConfig(min_confidence=0.0)
+
+        with (
+            patch(
+                "search.call_edge_injection.build_line_to_chunk_map", return_value={}
+            ),
+            patch("search.index_write_stage.get_search_config", return_value=mock_cfg),
+            patch(
+                "search.call_edge_injection.run_resolvers",
+                return_value={(caller, callee): edge},
+            ),
+            patch("search.call_edge_injection.PyanResolver", return_value=Mock()),
+        ):
+            stage.inject_call_edges("/fake/project")
+
+        storage.upgrade_call_edge.assert_called_once()
+        assert storage.upgrade_call_edge.call_args.kwargs.get("confidence") == label
+
 
 class TestIndexWriteStageEmbeddingFailure:
     """Embedding failure is reported loudly: success=False, no snapshot written."""

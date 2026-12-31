@@ -1897,6 +1897,22 @@ class Store:
 
     def uses_alias(self):
         return aliased()
+
+    def list_in_list(self, groups):
+        return [[self._run() for _ in g] for g in groups]
+
+    def lambda_in_lambda(self):
+        return lambda: lambda: self._run()
+
+    def list_in_lambda(self):
+        return lambda: [self._run() for _ in "abc"]
+
+    def calls_and_passes(self):
+        def later():
+            return threading.Thread(target=self._run)
+
+        self._run()
+        return later
 """
 
     def _edges(self, tmp_path: Path) -> dict[tuple[str, str], bool]:
@@ -1911,8 +1927,10 @@ class Store:
             "pkg/a.py": "def helper():\n    return 1\n",
             "pkg/b.py": self.SOURCE,
             # "append" is another name for make_index in this file only.
-            "pkg/c.py": "from pkg.b import make_index as append\n\n\n"
-            "def other_file():\n    return append()\n",
+            "pkg/c.py": "from pkg import b\nfrom pkg.b import make_index as append\n\n\n"
+            "def other_file():\n    return append()\n\n\n"
+            "class Box:\n    def __init__(self):\n        self._items = b.make_index()\n\n"
+            "    def put(self):\n        self._items.append(1)\n",
         }
         lines: dict[str, list[tuple[int, int, str]]] = {}
         for name, text in files.items():
@@ -1965,6 +1983,48 @@ class Store:
 
         assert edges["other_file", "make_index"] is True
         assert ("Store.add", "make_index") not in edges
+
+    def test_an_alias_is_no_attribute(self, tmp_path: Path) -> None:
+        """``self._items.append`` is not the name that the import binds."""
+        edges = self._edges(tmp_path)
+
+        assert edges["Box.__init__", "make_index"] is True
+        assert ("Box.put", "make_index") not in edges
+
+    @pytest.mark.parametrize(
+        "caller",
+        ["list_in_list", "lambda_in_lambda", "list_in_lambda"],
+        ids=["list-in-list", "lambda-in-lambda", "list-in-lambda"],
+    )
+    def test_a_call_in_nested_anonymous_scopes(
+        self, tmp_path: Path, caller: str
+    ) -> None:
+        assert self._edges(tmp_path)[f"Store.{caller}", "Store._run"] is True
+
+    def test_a_call_counts_before_a_mention(self, tmp_path: Path) -> None:
+        """The nested function, in the same chunk, only passes ``_run`` on."""
+        import logging
+
+        self._edges(tmp_path)
+        lines = {
+            "pkg/b.py": [
+                (start, end, f"pkg/b.py:{start}-{end}:method:Store.{name}")
+                for name, start, end in self._spans("_run", "calls_and_passes")
+            ]
+        }
+        edges = PyanResolver().resolve(tmp_path, lines, logging.getLogger("t"))
+
+        assert {e.is_method for e in edges} == {True, False}
+        assert all(e.called for e in edges)
+
+    def _spans(self, *names: str) -> list[tuple[str, int, int]]:
+        import ast
+
+        return [
+            (n.name, n.lineno, n.end_lineno or n.lineno)
+            for n in ast.walk(ast.parse(self.SOURCE))
+            if isinstance(n, ast.FunctionDef) and n.name in names
+        ]
 
     def test_an_import_alias_is_a_call(self, tmp_path: Path) -> None:
         assert self._edges(tmp_path)["Store.uses_alias", "helper"] is True
