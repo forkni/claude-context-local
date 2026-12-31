@@ -149,6 +149,7 @@ class TestFilterEngine:
         assert engine.matches({"relative_path": "src\\utils.py"}) is False
 
     def test_file_pattern_of_criteria_built_directly(self):
+        """Guards: right before too, when the pattern was not normalized."""
         engine = FilterEngine(FilterCriteria(file_pattern=["search\\filters.py"]))
 
         assert engine.matches({"relative_path": "search\\filters.py"}) is True
