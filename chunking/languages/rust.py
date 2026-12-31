@@ -274,6 +274,15 @@ class RustChunker(SplitFunctionChunker):
                                 metadata, "inherits", name, child.start_point[0] + 1
                             )
 
+        # Calls in `const LIMITS: Limits = Limits::new(..);` of an impl, a trait
+        # or a mod belong to that block's chunk: the item has none of its own.
+        if node.type in self._CONTAINER_NODE_TYPES:
+            body = node.child_by_field_name("body")
+            if body is not None:
+                self._extract_item_calls(
+                    body.children, source, metadata.get("impl_type"), metadata
+                )
+
         # A `mod`'s own top-level `use` statements -- direct children of
         # its body only (see `_extract_direct_use_declarations`), never a
         # full subtree walk.
@@ -411,9 +420,9 @@ class RustChunker(SplitFunctionChunker):
         -- Rust has no preprocessor pass splitting those concerns, so one
         pass over the same subtree is simpler and strictly equivalent.
 
-        Only ever called with `node.type == "function_item"` (see
-        `_extra_metadata`): container chunks (`impl_item`/`trait_item`/
-        `mod_item`) never get this walk, so a `struct_expression` or nested
+        Only ever called with a `function_item` (see `_extra_metadata`) or an item
+        without a chunk of its own (`_extract_item_calls`): container chunks
+        (`impl_item`/`trait_item`/`mod_item`) never get this walk, so a `struct_expression` or nested
         `use_declaration` inside a method body is never double-counted once
         against the enclosing `impl`'s own chunk (whose text includes the
         method's body verbatim, since containers emit their own full body
@@ -426,7 +435,7 @@ class RustChunker(SplitFunctionChunker):
         "function_definition node being processed" contract.
 
         Args:
-            node: A `function_item` node (the chunk being processed).
+            node: The `function_item` or other item to walk.
             source: Source code bytes.
             impl_type: The enclosing `impl` block's Self type, or None.
             metadata: Metadata dict being populated; must already have a
@@ -514,6 +523,47 @@ class RustChunker(SplitFunctionChunker):
                     )
                 )
         return found
+
+    #: Items outside a function that can call one: a `LazyLock` static, a
+    #: `thread_local!`. The grammar gives a macro at the end of a file, without
+    #: a semicolon, as an expression.
+    _INITIALIZER_TYPES: frozenset[str] = frozenset(
+        {"static_item", "const_item", "macro_invocation", "expression_statement"}
+    )
+
+    def _extract_item_calls(
+        self,
+        items: list[Any],
+        source: bytes,
+        impl_type: str | None,
+        metadata: dict[str, Any],
+    ) -> None:
+        """Collect the calls and relationships of the *items* that are no function.
+
+        Sets `metadata["calls"]` only when there is a call, so that a chunk
+        without one stays as it was.
+        """
+        calls: list[tuple] = []
+        for item in items:
+            if item.type in self._INITIALIZER_TYPES:
+                found = {"relationships": metadata["relationships"]}
+                self._extract_call_and_related_metadata(item, source, impl_type, found)
+                calls += found["calls"]
+        if calls:
+            metadata["calls"] = calls
+
+    def _append_preamble_chunk(
+        self, nodes: list[Any], source_bytes: bytes, out: list[TreeSitterChunk]
+    ) -> None:
+        """Give the chunk the calls of the file's own statics and constants."""
+        emitted = len(out)
+        super()._append_preamble_chunk(nodes, source_bytes, out)
+        if len(out) > emitted:
+            found: dict[str, Any] = {"relationships": []}
+            self._extract_item_calls(nodes, source_bytes, None, found)
+            out[-1].metadata.update(
+                (key, value) for key, value in found.items() if value
+            )
 
     def _extract_use_declaration(
         self, use_node: Any, source: bytes, metadata: dict[str, Any]

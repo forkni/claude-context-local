@@ -134,6 +134,63 @@ fn mod_call() -> f64 {
 """
 
 
+_ITEMS_SOURCE = """\
+static RUNNING: LazyLock<bool> =
+    LazyLock::new(|| spawn(|may| monitor(may)).is_ok());
+
+fn plain() { in_function(); }
+
+thread_local! { static BUFFER: RefCell<u8> = RefCell::new(first()); }
+
+mod inner {
+    static NEXT: LazyLock<u8> = LazyLock::new(|| second());
+    fn nested() { in_nested(); }
+}
+
+impl Limits {
+    const TOP: Limits = Limits::limit(Self::cap(), Point { x: 1 });
+    const PLAIN: usize = 4;
+    fn method(&self) { in_method(); }
+}
+
+trait Sized {
+    const SIZE: usize = third();
+    fn size(&self) -> usize { in_default() }
+}
+"""
+
+
+def test_calls_of_statics_and_constants_belong_to_the_enclosing_chunk(tmp_path):
+    (tmp_path / "a.rs").write_text(_ITEMS_SOURCE, encoding="utf-8")
+    chunks = MultiLanguageChunker(str(tmp_path)).chunk_file(str(tmp_path / "a.rs"))
+    calls = {
+        (chunk.chunk_type, chunk.start_line): sorted(
+            call.callee_qualified or call.callee_name for call in chunk.calls
+        )
+        for chunk in chunks
+        if chunk.calls
+    }
+    assert calls == {
+        ("module_preamble", 1): ["LazyLock::new", "is_ok", "monitor", "spawn"],
+        ("function", 4): ["in_function"],
+        ("module_preamble", 6): ["first", "new"],
+        ("module", 8): ["LazyLock::new", "second"],
+        ("function", 10): ["in_nested"],
+        ("impl", 13): ["Limits::cap", "Limits::limit"],
+        ("method", 16): ["in_method"],
+        ("trait", 19): ["third"],
+        ("method", 21): ["in_default"],
+    }
+    macro = next(c for c in chunks if c.start_line == 6)
+    assert all(call.in_macro for call in macro.calls)
+
+
+def test_file_without_calls_in_its_statics_keeps_a_plain_chunk(tmp_path):
+    (tmp_path / "a.rs").write_text("const N: usize = 4;\n", encoding="utf-8")
+    (chunk,) = MultiLanguageChunker(str(tmp_path)).chunk_file(str(tmp_path / "a.rs"))
+    assert not chunk.calls and not chunk.relationships
+
+
 @pytest.fixture
 def rust_chunks(tmp_path: Path):
     """Chunk `_RUST_FIXTURE_SOURCE` through the real MultiLanguageChunker -> RustChunker path."""

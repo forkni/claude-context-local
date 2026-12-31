@@ -106,7 +106,18 @@ EDGE_EMISSION_SPECS: dict[str, EdgeEmissionSpec] = {
     ),
     "rust": EdgeEmissionSpec(
         call_confidence=0.6,
-        call_chunk_types=frozenset({"function", "method", "split_block"}),
+        # The last four hold calls in statics and constants outside a function.
+        call_chunk_types=frozenset(
+            {
+                "function",
+                "method",
+                "split_block",
+                "impl",
+                "trait",
+                "module",
+                "module_preamble",
+            }
+        ),
         imports_from_relationships=True,
     ),
 }

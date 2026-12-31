@@ -591,6 +591,14 @@ SEMANTIC_TYPES = (
 )
 
 
+def _has_edges(metadata: "Mapping[str, Any]") -> bool:
+    """Whether the chunk needs a graph node for its links, whatever its type.
+
+    The unnamed chunk with a Rust file's statics calls what they initialize.
+    """
+    return bool(metadata.get("relationships") or metadata.get("calls"))
+
+
 def _is_semantic(metadata: "Mapping[str, Any]") -> bool:
     """Whether the chunk is a symbol that has a graph node.
 
@@ -1354,11 +1362,11 @@ class GraphIntegration:
         """Normalise one chunk's metadata into a _BuildSpec.
 
         Returns None if the chunk should be skipped (non-semantic chunk_type
-        carrying no relationship edges — the same rule as add_chunk, so a chunk
+        carrying no edges — the same rule as add_chunk, so a chunk
         takes part in call resolution exactly when it has a graph node).
         """
         chunk_type = meta.get("chunk_type", "")
-        if not _is_semantic(meta) and not meta.get("relationships"):
+        if not _is_semantic(meta) and not _has_edges(meta):
             return None
 
         file_path = meta.get("file_path", "")
@@ -1785,8 +1793,8 @@ class GraphIntegration:
             relationships = metadata.get("relationships", [])
 
             if not _is_semantic(metadata):
-                # Allow through if it has relationships (edge case)
-                if not relationships:
+                # Allow through if it has relationships or calls (edge case)
+                if not _has_edges(metadata):
                     self._chunk_stats["skipped_non_semantic"] += 1
                     return
                 self._chunk_stats["non_semantic_with_relationships"] += 1

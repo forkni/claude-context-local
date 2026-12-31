@@ -701,6 +701,25 @@ class TestRustScipResolution:
             h.teardown()
 
 
+def test_function_called_in_a_static_has_a_caller(tmp_path):
+    """The file's statics have no name of their own, but their chunk is a node."""
+    (tmp_path / "watch.rs").write_text(
+        "static RUNNING: LazyLock<bool> = LazyLock::new(|| monitor());\n\n"
+        "fn monitor() -> bool { true }\n",
+        encoding="utf-8",
+    )
+    h = _RustGraphHarness(tmp_path)
+    try:
+        h.index_file("watch.rs")
+        h.build_graph_from_persisted()
+        monitor = h.resolved_chunk_id("watch.rs", "function", "monitor")
+        (caller,) = h.graph_storage.get_callers(monitor)
+        assert caller == "watch.rs:1-1:module_preamble"
+        assert h.call_edge_confidence(caller, monitor) == "exact"
+    finally:
+        h.teardown()
+
+
 class TestSelfCallStaysExactAcrossFullPipeline:
     """Case 4: `self.magnitude_sq()` inside `Point::magnitude` resolves
     through the qualified-first lookup and stays "exact" despite being a
