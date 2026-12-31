@@ -50,6 +50,7 @@ def _make_entry(chunk_id: str, confidence: str | None = None, depth: int = 1) ->
     entry.depth = depth
     entry.relationship_type = "calls"
     entry.edge_data = {}
+    entry.uncertain = False
     if confidence:
         entry.edge_data["confidence"] = confidence
     return entry
@@ -988,6 +989,34 @@ class TestFilterAmbiguousEdges(TestCase):
         self.assertIn("direct_callers", out)
         self.assertEqual(out["direct_callers"], [])
 
+    def test_hidden_callers_leave_the_dependency_graph(self):
+        """A hidden caller, and what is linked only through it, is not drawn. A
+        caller hidden as a direct one stays as the indirect one that it also is."""
+        from search.relationship_analyzer import filter_ambiguous_edges
+
+        target, sure, guess, both, above = (
+            f"{n}.rs:1-2:function:{n}" for n in ("t", "sure", "guess", "both", "above")
+        )
+        d = self._make_report_dict(
+            chunk_id=target,
+            direct_callers=[
+                _edge(sure, "exact"),
+                _edge(guess, "ambiguous"),
+                _edge(both, "ambiguous"),
+            ],
+            indirect_callers=[_edge(both, "exact"), _edge(above, "ambiguous")],
+            dependency_graph={
+                target: [sure, guess, both],
+                sure: [both],
+                guess: [above],
+            },
+        )
+
+        out = filter_ambiguous_edges(d)
+
+        self.assertEqual(out["dependency_graph"], {target: [sure], sure: [both]})
+        self.assertEqual(d["dependency_graph"][target], [sure, guess, both])
+
     def test_totals_and_confidence_counters_untouched(self):
         """total_impacted / file_count / caller+callee confidence breakdowns
         stay pre-filter — the breakdown is the 'N were hidden' signal."""
@@ -1656,3 +1685,39 @@ class TestResultProjectionCharacterization(TestCase):
         )
         out = analyzer._extract_result_info(result, "cid")
         self.assertIsNone(out["file"])
+
+
+def test_caller_above_an_ambiguous_call_is_reported_ambiguous(tmp_path):
+    """The caller's own call is exact; the next call on the way is a guess."""
+    from graph.graph_queries import GraphQueryEngine
+    from search.relationship_analyzer import RelationshipAnalyzer
+
+    storage = CodeGraphStorage("chains", storage_dir=tmp_path)
+    names = ("target", "guess", "above_guess", "sure", "above_sure")
+    ids = {name: f"lib.rs:1-9:function:{name}" for name in names}
+    for name, cid in ids.items():
+        storage.add_node(cid, name, "function", "lib.rs", language="rust")
+    for caller, callee, confidence in (
+        ("guess", "target", "ambiguous"),
+        ("above_guess", "guess", "exact"),
+        ("sure", "target", "exact"),
+        ("above_sure", "sure", "exact"),
+    ):
+        storage.add_call_edge(
+            ids[caller], ids[callee], is_resolved=True, confidence=confidence
+        )
+    searcher = MagicMock()
+    searcher.get_by_chunk_id.side_effect = lambda cid, **_: _FakeResult(cid)
+    analyzer = RelationshipAnalyzer(searcher, GraphQueryEngine(storage))
+    entries = analyzer.graph_engine.get_relationships(
+        ids["target"], "inbound", relation_types=["calls"], max_depth=2
+    )
+
+    callers, *_ = analyzer._enrich_callers(entries, None)
+
+    assert {c["chunk_id"].split(":")[-1]: c["confidence"] for c in callers} == {
+        "guess": "ambiguous",
+        "above_guess": "ambiguous",
+        "sure": "exact",
+        "above_sure": "exact",
+    }

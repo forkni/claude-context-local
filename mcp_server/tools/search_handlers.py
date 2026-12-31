@@ -660,6 +660,12 @@ async def handle_find_path(arguments: dict[str, Any]) -> dict:
             f"Found path of length {path_len} from {src_name} to {tgt_name} "
             f"via {edge_summary} relationships."
         )
+        if response.get("ambiguous_calls"):
+            response["system_message"] += (
+                " No path without ambiguous calls exists: each edge with "
+                'confidence="ambiguous" can mean another function of that name, '
+                "so check it in the source."
+            )
     else:
         response["system_message"] = (
             "No path found. Try: (1) removing edge_types filter, "

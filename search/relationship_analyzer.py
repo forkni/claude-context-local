@@ -971,7 +971,9 @@ class RelationshipAnalyzer:
           - ``"exact"``     — found directly by chunk_id; edge was unambiguous
           - ``"recovered"`` — exact lookup missed (line-range drift / split_block
                               divergence), but re-resolution by symbol succeeded
-          - ``"ambiguous"`` — stored as ambiguous at indexing time (Phase 2 edges)
+          - ``"ambiguous"`` — stored as ambiguous at indexing time (Phase 2 edges),
+                              or a call between this caller and the target is
+                              (``RelationshipEntry.uncertain``)
 
         Returns:
             (callers, stale_count, exact_count, recovered_count, ambiguous_count,
@@ -1000,6 +1002,8 @@ class RelationshipAnalyzer:
             result = self.searcher.get_by_chunk_id(caller_id)
             if result:
                 assigned_confidence = edge_confidence if edge_confidence else "exact"
+                if entry.uncertain:
+                    assigned_confidence = "ambiguous"
                 d = self._result_to_dict(result, caller_id)
                 d["confidence"] = assigned_confidence
                 d["resolver_source"] = resolver_source
@@ -1022,7 +1026,7 @@ class RelationshipAnalyzer:
                 if recovered is not None:
                     result2, cid2 = recovered
                     d = self._result_to_dict(result2, cid2)
-                    d["confidence"] = "recovered"
+                    d["confidence"] = "ambiguous" if entry.uncertain else "recovered"
                     d["original_chunk_id"] = caller_id
                     d["resolver_source"] = resolver_source
                     d["resolver_confidence"] = resolver_confidence
@@ -1815,9 +1819,9 @@ def filter_ambiguous_edges(report_dict: dict[str, Any]) -> dict[str, Any]:
     Display-layer filter for ``find_connections``' ``hide_ambiguous`` option.
     Operates on the output of :meth:`ImpactReport.to_dict` and touches ONLY the
     three call-edge lists (``direct_callers``, ``direct_callees``,
-    ``indirect_callers``) — the ``confidence`` key is polymorphic and holds a
-    *float* on the non-call relationship buckets, which must pass through
-    untouched.
+    ``indirect_callers``) and the hidden callers in ``dependency_graph`` — the
+    ``confidence`` key is polymorphic and holds a *float* on the non-call
+    relationship buckets, which must pass through untouched.
 
     Aggregate fields (``total_impacted``, ``file_count``/``affected_files``,
     ``caller_confidence``/``callee_confidence``) are deliberately left as
@@ -1841,4 +1845,14 @@ def filter_ambiguous_edges(report_dict: dict[str, Any]) -> dict[str, Any]:
             filtered[key] = kept
         else:
             del filtered[key]
+    graph = filtered.get("dependency_graph")
+    if graph:
+        direct = {e["chunk_id"] for e in filtered.get("direct_callers") or ()}
+        shown = direct | {e["chunk_id"] for e in filtered.get("indirect_callers") or ()}
+        target = filtered.get("chunk_id")
+        filtered["dependency_graph"] = {
+            node: [c for c in callers if c in (direct if node == target else shown)]
+            for node, callers in graph.items()
+            if node == target or node in direct
+        }
     return filtered

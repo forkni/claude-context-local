@@ -16,7 +16,7 @@ import networkx as nx
 from chunking.language_registry import can_call
 from utils.path_utils import normalize_path
 
-from .graph_storage import CodeGraphStorage, function_node
+from .graph_storage import CodeGraphStorage, function_node, is_ambiguous_call_edge
 from .schema import (
     EDGE_ATTR_IS_METHOD,
     EDGE_ATTR_TYPE,
@@ -49,6 +49,10 @@ class RelationshipEntry:
     ``CodeGraphStorage.get_all_edge_data``), so a consumer that wants every
     relationship — not just the one this entry happens to be labeled with — can
     fan out over it instead of re-querying the graph.
+
+    ``uncertain`` is True when a call on the way from the queried node to this one
+    is ambiguous, so this node may have nothing to do with it. The entry's own
+    edge can still be exact.
     """
 
     chunk_id: str
@@ -57,6 +61,7 @@ class RelationshipEntry:
     depth: int
     edge_data: dict[str, Any] = field(default_factory=dict)
     parallel_edges: list[dict[str, Any]] = field(default_factory=list)
+    uncertain: bool = False
 
 
 @dataclass
@@ -166,6 +171,11 @@ class GraphQueryEngine:
         2. Try chunk_id → target_symbol_name path (edges point to symbol names)
         3. Try chunk_id → bare_method_name path (for qualified names)
 
+        A path without ambiguous calls always wins, even when it is longer. Only
+        when there is none does the search follow ambiguous calls; the result
+        then has ``ambiguous_calls`` (their number) and each such edge says
+        ``confidence: "ambiguous"``.
+
         Args:
             source_id: Source chunk ID
             target_id: Target chunk ID
@@ -202,60 +212,31 @@ class GraphQueryEngine:
         else:
             graph = self.storage.graph
 
-        # Try multiple path strategies
-        path_nodes = None
-        via_symbol_name = False
-        actual_target_symbol = None
-
-        # Strategy 1: Direct chunk_id → chunk_id (if target exists as node)
-        if target_exists:
-            try:
-                # pyrefly: ignore [missing-attribute]
-                path_nodes = nx.bidirectional_shortest_path(graph, source_id, target_id)
-                self.logger.debug(f"Found direct path: {source_id} → {target_id}")
-            # pyrefly: ignore [missing-attribute]
-            except (nx.NetworkXNoPath, nx.NodeNotFound):
-                pass
-
-        # Strategy 2: chunk_id → symbol_name (edges point to symbol names)
-        # Strategy 3: chunk_id → bare_method_name (for qualified names)
-        for symbol in (target_symbol, bare_target):
-            if path_nodes is not None or not symbol or symbol not in graph:
+        # Without the ambiguous calls first: such a call can mean another function.
+        found = None
+        for view in (self._without_ambiguous_calls(graph), graph):
+            found = self._shortest_path(
+                view, source_id, target_id, (target_symbol, bare_target), one_symbol
+            )
+            if found is None:
                 continue
-            bare = "." not in symbol
-            view = graph
-            if bare:
-                view = self._without_other_language_callers(graph, symbol, target_id)
-            try:
-                # pyrefly: ignore [missing-attribute]
-                found = nx.bidirectional_shortest_path(view, source_id, symbol)
-            # pyrefly: ignore [missing-attribute]
-            except (nx.NetworkXNoPath, nx.NodeNotFound):
-                continue
-            # A call that holds only a name proves nothing about a target that
-            # shares it. Asked after the search: it loads every same-named chunk.
-            if bare and not self._name_means_target(symbol, target_id, one_symbol):
-                continue
-            path_nodes = found
-            via_symbol_name = True
-            actual_target_symbol = symbol
-            self.logger.debug(f"Found path via name: {source_id} → {symbol}")
+            if len(found[0]) - 1 <= max_hops:
+                break
+            self.logger.info(
+                f"Path exceeds max_hops ({len(found[0]) - 1} > {max_hops})"
+            )
+            found = None
 
-        if path_nodes is None:
+        if found is None:
             self.logger.debug(f"No path from {source_id} to {target_id}")
             return None
-
-        if len(path_nodes) - 1 > max_hops:
-            self.logger.info(
-                f"Path exceeds max_hops ({len(path_nodes) - 1} > {max_hops})"
-            )
-            return None
+        path_nodes, actual_target_symbol = found
 
         # Build result with node and edge metadata
-        result = self._build_path_result(path_nodes, edge_types)
+        result = self._build_path_result(path_nodes, view)
 
         # If path ends at symbol name node, enrich with actual target info
-        if via_symbol_name and target_exists:
+        if actual_target_symbol is not None and target_exists:
             result["via_symbol_name"] = actual_target_symbol
             result["resolved_target_chunk_id"] = target_id
             # Update last node in path to show actual target chunk_id
@@ -273,6 +254,59 @@ class GraphQueryEngine:
                 )
 
         return result
+
+    def _shortest_path(
+        self,
+        graph: Any,
+        source_id: str,
+        target_id: str,
+        names: tuple[str | None, ...],
+        one_symbol: Callable[[list[str]], bool] | None,
+    ) -> tuple[list[str], str | None] | None:
+        """Shortest path in *graph* to *target_id*, else to one of its *names*.
+
+        Returns:
+            The nodes of the path, and the name it ends on (None when it ends on
+            *target_id* itself), or None when there is no path.
+        """
+        if target_id in graph:
+            try:
+                # pyrefly: ignore [missing-attribute]
+                return nx.bidirectional_shortest_path(graph, source_id, target_id), None
+            # pyrefly: ignore [missing-attribute]
+            except (nx.NetworkXNoPath, nx.NodeNotFound):
+                pass
+
+        # Edges can point to a name: the qualified one, then the bare one.
+        for symbol in names:
+            if not symbol or symbol not in graph:
+                continue
+            bare = "." not in symbol
+            view = graph
+            if bare:
+                view = self._without_other_language_callers(graph, symbol, target_id)
+            try:
+                # pyrefly: ignore [missing-attribute]
+                found = nx.bidirectional_shortest_path(view, source_id, symbol)
+            # pyrefly: ignore [missing-attribute]
+            except (nx.NetworkXNoPath, nx.NodeNotFound):
+                continue
+            # A call that holds only a name proves nothing about a target that
+            # shares it. Asked after the search: it loads every same-named chunk.
+            if bare and not self._name_means_target(symbol, target_id, one_symbol):
+                continue
+            return found, symbol
+        return None
+
+    @staticmethod
+    def _without_ambiguous_calls(graph: Any) -> Any:
+        """*graph* without the call edges that can mean another function."""
+
+        def _is_certain(source: str, target: str, key: str) -> bool:
+            return not is_ambiguous_call_edge(graph[source][target][key])
+
+        # pyrefly: ignore [missing-attribute]
+        return nx.subgraph_view(graph, filter_edge=_is_certain)
 
     def _name_means_target(
         self,
@@ -344,21 +378,21 @@ class GraphQueryEngine:
         ]
         return self.storage.graph.edge_subgraph(filtered_edges)
 
-    def _build_path_result(
-        self, path_nodes: list[str], edge_types_filter: list[str] | None
-    ) -> dict[str, Any]:
+    def _build_path_result(self, path_nodes: list[str], graph: Any) -> dict[str, Any]:
         """
         Build detailed path result with node and edge metadata.
 
         Args:
             path_nodes: List of chunk IDs forming the path
-            edge_types_filter: Edge types filter that was applied (for reference)
+            graph: The graph or view that the path was found in. Only its edges
+                are shown: the pair can also have edges that the search left out.
 
         Returns:
             Dict with path, nodes, edges, and metadata
         """
         path = []
         edge_types_traversed = set()
+        ambiguous_calls = 0
 
         for i, node_id in enumerate(path_nodes):
             node_data = self.storage.get_node_data(node_id) or {}
@@ -367,13 +401,16 @@ class GraphQueryEngine:
             edge_to_next = None
             if i < len(path_nodes) - 1:
                 next_node = path_nodes[i + 1]
-                edge_data = self.storage.get_edge_data(node_id, next_node)
+                edge_data = self._path_edge(node_id, next_node, graph)
                 if edge_data:
                     rel_type = edge_relation_type(edge_data)
                     edge_to_next = {
                         "relationship_type": rel_type,
                         "line": edge_data.get("line"),
                     }
+                    if is_ambiguous_call_edge(edge_data):
+                        edge_to_next["confidence"] = "ambiguous"
+                        ambiguous_calls += 1
                     if rel_type:
                         edge_types_traversed.add(rel_type)
 
@@ -389,12 +426,24 @@ class GraphQueryEngine:
                 }
             )
 
-        return {
+        result: dict[str, Any] = {
             "path_found": True,
             "path_length": len(path_nodes) - 1,
             "path": path,
             "edge_types_traversed": list(edge_types_traversed),
         }
+        if ambiguous_calls:
+            result["ambiguous_calls"] = ambiguous_calls
+        return result
+
+    def _path_edge(self, source: str, target: str, graph: Any) -> dict[str, Any] | None:
+        """The edge of the pair to show: the primary one, if *graph* has it."""
+        primary = edge_relation_type(self.storage.get_edge_data(source, target) or {})
+        in_view = list(graph[source][target].values())
+        return next(
+            (edge for edge in in_view if edge_relation_type(edge) == primary),
+            in_view[0] if in_view else None,
+        )
 
     def get_function_call_count(self, chunk_id: str) -> dict[str, int]:
         """
@@ -822,6 +871,12 @@ class GraphQueryEngine:
         and its neighbor (``RelationshipEntry.parallel_edges``, populated from
         ``CodeGraphStorage.get_all_edge_data``), not just the primary one — see
         ``_resolve_entry_type``.
+
+        A chain that holds an ambiguous call proves nothing about the callers
+        above it: their entries are ``uncertain``. A node that such a chain
+        reached first is taken again when a chain without one reaches it, so
+        the second chain decides. A direct caller by an ambiguous call keeps its
+        entry and gets a second one for the longer chain.
         """
         started = time.perf_counter()
         results: list[RelationshipEntry] = []
@@ -844,18 +899,22 @@ class GraphQueryEngine:
             return variants
 
         origin_set = set(_variants(chunk_id))
-        visited: set[str] = set(origin_set)  # nodes queued for BFS expansion
-        reported: set[str] = set()  # nodes already in results
+        # Node -> whether the chain it was queued with is uncertain.
+        visited: dict[str, bool] = dict.fromkeys(origin_set, False)
+        # Node -> index of its entry in `results`.
+        reported: dict[str, int] = {}
         fanout: list[tuple[int, str]] = []  # (callers returned, query node) per lookup
 
         # query_nodes: the node IDs whose predecessors we will inspect at this depth
         current_query: set[str] = {v for v in origin_set if v in self.storage.graph}
+        uncertain_now: set[str] = set()  # those of them behind an ambiguous call
 
         for depth in range(1, max_depth + 1):
             if budget is not None and depth >= 2 and budget.expired():
                 budget.exhausted = True
                 break
             next_query: set[str] = set()
+            uncertain_next: set[str] = set()
             stopped = False
 
             for query_node in self._authority_order(current_query):
@@ -894,19 +953,33 @@ class GraphQueryEngine:
                     ):
                         continue
 
-                    # Report once per node on first matching edge (#23).
-                    if pred not in reported and matches:
-                        results.append(
-                            RelationshipEntry(
-                                chunk_id=pred,
-                                relationship_type=chosen_type,
-                                direction="inbound",
-                                depth=depth,
-                                edge_data=edge_data,
-                                parallel_edges=parallel_edges,
-                            )
+                    uncertain = query_node in uncertain_now or (
+                        chosen_type == "calls" and is_ambiguous_call_edge(edge_data)
+                    )
+
+                    # Report once per node on first matching edge (#23); a
+                    # certain chain replaces an uncertain one.
+                    earlier = reported.get(pred)
+                    if matches and (
+                        earlier is None
+                        or (results[earlier].uncertain and not uncertain)
+                    ):
+                        entry = RelationshipEntry(
+                            chunk_id=pred,
+                            relationship_type=chosen_type,
+                            direction="inbound",
+                            depth=depth,
+                            edge_data=edge_data,
+                            parallel_edges=parallel_edges,
+                            uncertain=uncertain,
                         )
-                        reported.add(pred)
+                        if earlier is not None and (
+                            results[earlier].depth > 1 or depth == 1
+                        ):
+                            results[earlier] = entry
+                        else:
+                            reported[pred] = len(results)
+                            results.append(entry)
 
                     # Queue for BFS expansion using a separate visited guard.
                     # Only expand through *matching* edges: with a filter set, a
@@ -915,9 +988,13 @@ class GraphQueryEngine:
                     # followed by one matching edge.
                     if depth < max_depth and matches:
                         for v in _variants(pred):
-                            if v not in visited:
+                            if v not in visited or (visited[v] and not uncertain):
                                 next_query.add(v)
-                                visited.add(v)
+                                visited[v] = uncertain
+                                if uncertain:
+                                    uncertain_next.add(v)
+                                else:
+                                    uncertain_next.discard(v)
 
             if stopped:
                 break
@@ -926,6 +1003,7 @@ class GraphQueryEngine:
             if not next_query:
                 break
             current_query = next_query
+            uncertain_now = uncertain_next
 
         self._log_inbound_summary(chunk_id, results, fanout, started, budget)
         return results

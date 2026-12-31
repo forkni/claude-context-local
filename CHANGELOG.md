@@ -32,6 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`find_path` and indirect callers no longer rest on guessed calls** — a call that can mean several
+  functions is `ambiguous`, but both followed it and showed the result as certain. In a Rust project, a path
+  from the template code to the save code went through a test fixture that has a `create` too. `find_path` now
+  takes such a call only when there is no other path, and marks it (`confidence: "ambiguous"`,
+  `ambiguous_calls`). An indirect caller is `ambiguous` when any call on the way is, so
+  `find_connections` hides it by default, also in `dependency_graph`. No reindex.
+
 - **`find_path` no longer reports a path to a function that a bare-name call cannot mean** — a call that
   the index could not bind (`helper`) ended a path to any function of that name, also with
   `target_chunk_id`. It now does so only when no other symbol has the name (a split function is one

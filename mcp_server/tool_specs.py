@@ -800,7 +800,8 @@ uses_type, contains, docked_to, shares_tag, clones, ... — appears solely in it
 - indirect_callers: multi-hop callers up to max_depth. A call that names only a
   bare symbol (`new`, `push`, `get`) counts for a definition only when no other
   definition shares that name, so callers of every same-named function are not
-  reported as callers of this one.
+  reported as callers of this one. confidence is "ambiguous" when any call between
+  the caller and this symbol is, not only the caller's own.
 - similar_code: semantically similar implementations
 - dependency_graph: DOT-format graph for visualization
 
@@ -882,7 +883,9 @@ RETURNS:
 - Edge types traversed (calls, inherits, imports, etc.)
 - Path length (number of hops)
 - via_symbol_name / target_resolved.unresolved: the path ends on a call the index
-  could not bind. A bare name ends a path only when no other symbol has it""",
+  could not bind. A bare name ends a path only when no other symbol has it
+- ambiguous_calls: only when every path needs a call that can mean several functions;
+  such an edge has confidence="ambiguous". A path without one wins, also when longer""",
         input_schema={
             "type": "object",
             "properties": {
