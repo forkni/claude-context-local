@@ -1079,7 +1079,11 @@ class CodeGraphStorage:
             if (
                 edge_data["relationship_type"] == "calls"
                 and edge_data.get("is_resolved") is False
-                and not hasattr(builtins, callee_id)
+                and not (
+                    hasattr(builtins, callee_id)
+                    and self.graph.nodes[normalized_caller].get(NODE_ATTR_LANGUAGE)
+                    in (None, "", "python")
+                )
             ):
                 # Unresolved phantom call edge: no resolver ever confirmed this
                 # target, so it must not be presented as a high-confidence
@@ -1087,7 +1091,8 @@ class CodeGraphStorage:
                 # identical to the value edge_confidence() already assigns an
                 # untagged `calls` edge (see graph_storage.edge_confidence).
                 #
-                # Exception: Python builtins (len, print, ...). At index time
+                # Exception: Python builtins (len, print, ...) called in Python;
+                # a Rust `x.next()` is no call of `next`. At index time
                 # search.graph_integration._resolve_call_target checks
                 # `hasattr(builtins, callee_name)` *before* attempting any
                 # resolution and returns None specifically so the call becomes

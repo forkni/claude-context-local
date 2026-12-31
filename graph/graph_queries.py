@@ -438,16 +438,23 @@ class GraphQueryEngine:
         return result
 
     def _path_edge(self, source: str, target: str, graph: Any) -> dict[str, Any] | None:
-        """The edge of the pair to show: the primary one, if *graph* has it."""
+        """The edge of the pair to show, of those that *graph* has.
+
+        The primary one, unless it is a guess and another edge is not.
+        """
         primary = edge_relation_type(self.storage.get_edge_data(source, target) or {})
-        in_view = dict(graph[source][target])
-        key = next(
-            (k for k, edge in in_view.items() if edge_relation_type(edge) == primary),
-            next(iter(in_view), None),
+        edges = (
+            self.storage.get_edge_data(source, target, relationship_type=key)
+            for key in graph[source][target]
         )
-        if key is None:
-            return None
-        return self.storage.get_edge_data(source, target, relationship_type=key)
+        return min(
+            (edge for edge in edges if edge),
+            key=lambda edge: (
+                is_ambiguous_call_edge(edge),
+                edge_relation_type(edge) != primary,
+            ),
+            default=None,
+        )
 
     def get_function_call_count(self, chunk_id: str) -> dict[str, int]:
         """
@@ -1009,6 +1016,9 @@ class GraphQueryEngine:
             current_query = next_query
             uncertain_now = uncertain_next
 
+        # A replaced entry can be deeper than those after it. A caller that runs
+        # out of time counts on the order to say which depths are complete.
+        results.sort(key=lambda entry: entry.depth)
         self._log_inbound_summary(chunk_id, results, fanout, started, budget)
         return results
 

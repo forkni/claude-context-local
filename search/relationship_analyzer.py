@@ -1855,9 +1855,12 @@ def filter_ambiguous_edges(report_dict: dict[str, Any]) -> dict[str, Any]:
         direct = {e["chunk_id"] for e in filtered.get("direct_callers") or ()}
         shown = direct | {e["chunk_id"] for e in filtered.get("indirect_callers") or ()}
         target = filtered.get("chunk_id")
-        filtered["dependency_graph"] = {
+        kept = {
             node: [c for c in callers if c in (direct if node == target else shown)]
             for node, callers in graph.items()
             if node == target or node in direct
+        }
+        filtered["dependency_graph"] = {
+            node: callers for node, callers in kept.items() if callers or node == target
         }
     return filtered

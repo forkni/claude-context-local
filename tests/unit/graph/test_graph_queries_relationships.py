@@ -824,6 +824,7 @@ def test_longer_certain_chain_replaces_an_uncertain_one(graph_storage, query_eng
 
     found = _inbound(query_engine, ids["target"])
 
+    assert [depth for _, depth, _ in found] == sorted(depth for _, depth, _ in found)
     assert ("top", 3, False) in found
     assert ("main", 4, False) in found
     assert len(found) == len({name for name, *_ in found})

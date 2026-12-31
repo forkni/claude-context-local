@@ -997,25 +997,28 @@ class TestFilterAmbiguousEdges(TestCase):
         target, sure, guess, both, above = (
             f"{n}.rs:1-2:function:{n}" for n in ("t", "sure", "guess", "both", "above")
         )
+        alone = "alone.rs:1-2:function:alone"
         d = self._make_report_dict(
             chunk_id=target,
             direct_callers=[
                 _edge(sure, "exact"),
                 _edge(guess, "ambiguous"),
                 _edge(both, "ambiguous"),
+                _edge(alone, "exact"),
             ],
             indirect_callers=[_edge(both, "exact"), _edge(above, "ambiguous")],
             dependency_graph={
-                target: [sure, guess, both],
+                target: [sure, guess, both, alone],
                 sure: [both],
                 guess: [above],
+                alone: [above],
             },
         )
 
         out = filter_ambiguous_edges(d)
 
-        self.assertEqual(out["dependency_graph"], {target: [sure], sure: [both]})
-        self.assertEqual(d["dependency_graph"][target], [sure, guess, both])
+        self.assertEqual(out["dependency_graph"], {target: [sure, alone], sure: [both]})
+        self.assertEqual(d["dependency_graph"][target], [sure, guess, both, alone])
 
     def test_totals_and_confidence_counters_untouched(self):
         """total_impacted / file_count / caller+callee confidence breakdowns
