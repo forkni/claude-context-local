@@ -379,6 +379,25 @@ def phantom_shadow_graph(graph_storage):
     return graph_storage, caller, real_callee, phantom
 
 
+def test_refused_call_does_not_hide_the_other_relation_of_the_pair(
+    graph_storage, query_engine
+):
+    """`Point { .. }` beside a call of a `Point` that is another item."""
+    point, run = "a.rs:1-2:struct:Point", "a.rs:4-9:function:run"
+    graph_storage.add_node(point, "Point", "struct", "a.rs", language="rust")
+    graph_storage.add_node(run, "run", "function", "a.rs", language="rust")
+    graph_storage.add_call_edge(run, "Point", is_resolved=False)
+    graph_storage.upgrade_call_edge(run, "Point", refused=True)
+    graph_storage.graph.add_edge(run, "Point", key="instantiates", type="instantiates")
+
+    entries = query_engine.get_relationships(point, "inbound")
+
+    assert [(e.chunk_id, e.relationship_type) for e in entries] == [
+        (run, "instantiates")
+    ]
+    assert query_engine.get_relationships(point, "inbound", ["calls"]) == []
+
+
 def test_inbound_confidence_survives_phantom_shadow_race(
     query_engine, phantom_shadow_graph
 ):

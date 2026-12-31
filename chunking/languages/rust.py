@@ -442,7 +442,7 @@ class RustChunker(SplitFunctionChunker):
         while stack:
             current = stack.pop()
             if current.type == "macro_invocation":
-                calls.extend(self._macro_call_candidates(current, source))
+                calls.extend(self._macro_call_candidates(current, source, local_names))
             elif current.type == "call_expression":
                 func_node = current.child_by_field_name("function")
                 if (
@@ -481,7 +481,7 @@ class RustChunker(SplitFunctionChunker):
         return func_node.type == "identifier" and local_names.hides(func_node)
 
     def _macro_call_candidates(
-        self, macro_node: Any, source: bytes
+        self, macro_node: Any, source: bytes, local_names: RustLocals
     ) -> list[tuple[str, int, bool, None, bool]]:
         """Macro call candidates in one `macro_invocation`'s arguments.
 
@@ -492,7 +492,7 @@ class RustChunker(SplitFunctionChunker):
         counts once, here, at the outer invocation: nested invocations inside
         a token tree are tokens, not `macro_invocation` nodes). An identifier
         after `.` is a method call. `fn name(` defines a function and is
-        skipped. The macro name itself is never a candidate: it is followed by
+        skipped, and so is a call of a local name. The macro name itself is never a candidate: it is followed by
         `!`, not by a token tree.
 
         Only the SCIP tier may turn a candidate into an edge (ADR-0092
@@ -519,6 +519,8 @@ class RustChunker(SplitFunctionChunker):
                     continue
                 before = kids[i - 1].type if i > 0 else None
                 if before == "fn":
+                    continue
+                if before not in (".", "::") and local_names.hides(kid):
                     continue
                 found.append(
                     (

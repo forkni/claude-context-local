@@ -183,6 +183,13 @@ class TestCodeGraphStorage:
         target_nodes = [n for n in graph_storage.graph.nodes() if n == "target_func"]
         assert len(target_nodes) == 1
 
+    def test_open_call_of_a_refused_name_opens_it(self, graph_storage):
+        caller = "a.rs:1-9:function:run"
+        graph_storage.add_call_edge(caller, "stop", is_resolved=False)
+        graph_storage.upgrade_call_edge(caller, "stop", refused=True)
+        graph_storage.add_call_edge(caller, "stop", is_resolved=False)
+        assert "refused" not in graph_storage.graph.edges[caller, "stop", "calls"]
+
     @pytest.mark.parametrize(
         "order",
         [("exact", "ambiguous"), ("ambiguous", "exact"), ("ambiguous", "ambiguous")],

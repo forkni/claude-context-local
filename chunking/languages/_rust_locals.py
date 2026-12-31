@@ -62,7 +62,7 @@ def _scope_end(binding: Any) -> int | None:
 
 
 class RustLocals:
-    """The local variables, parameters and nested functions of one function.
+    """The local variables, parameters and nested functions of one function or static.
 
     ``let round = |v| ..; round(x)`` calls the closure: a local name hides every
     function of that name. A name counts from the end of its declaration, so in
@@ -82,7 +82,12 @@ class RustLocals:
                 self._add_pattern(node)
             elif node.type == "closure_parameters":
                 self._add_closure_parameters(node)
-            elif node.type == "function_item" and node != function:
+            elif (
+                node.type == "function_item"
+                and node != function
+                # In a static, a nested function has its own chunk to link to.
+                and function.type == "function_item"
+            ):
                 self._add_nested_function(node)
 
     def _add(

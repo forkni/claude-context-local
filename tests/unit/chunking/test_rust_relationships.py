@@ -498,6 +498,15 @@ def test_call_of_a_local_name_is_no_project_call(tmp_path, body):
     assert _bare_calls(tmp_path, f"fn caller() {{ {body} }}") == []
 
 
+def test_local_name_called_in_a_macro_is_no_candidate(tmp_path):
+    """`x.round()` and `m::round()` are other functions, so they stay."""
+    source = (
+        "fn caller() { fn round() {} assert!(round()); }\n"
+        "fn other() { let round = 1; assert!(x.round() == m::round()); }\n"
+    )
+    assert _bare_calls(tmp_path, source) == ["round", "round"]
+
+
 def test_local_names_after_a_byte_order_mark_and_other_letters(tmp_path):
     """The scopes are byte ranges: a letter of two bytes must not move them."""
     source = (
