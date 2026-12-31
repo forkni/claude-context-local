@@ -181,14 +181,63 @@ def test_calls_of_statics_and_constants_belong_to_the_enclosing_chunk(tmp_path):
         ("trait", 19): ["third"],
         ("method", 21): ["in_default"],
     }
+    limits = next(c for c in chunks if c.start_line == 13)
+    assert [
+        r.target_name
+        for r in limits.relationships
+        if r.relationship_type.value == "instantiates"
+    ] == ["Point"]
     macro = next(c for c in chunks if c.start_line == 6)
     assert all(call.in_macro for call in macro.calls)
 
 
-def test_file_without_calls_in_its_statics_keeps_a_plain_chunk(tmp_path):
-    (tmp_path / "a.rs").write_text("const N: usize = 4;\n", encoding="utf-8")
+@pytest.mark.parametrize(
+    "source",
+    [
+        "const N: usize = 4;",
+        "static F: fn() -> bool = monitor;",
+        "macro_rules! check { () => { monitor() } }",
+    ],
+    ids=["no-call", "function-as-value", "macro-definition"],
+)
+def test_statics_without_a_call_keep_a_plain_chunk(tmp_path, source):
+    """Guards what was already right: naming a function does not call it."""
+    (tmp_path / "a.rs").write_text(source + "\n", encoding="utf-8")
     (chunk,) = MultiLanguageChunker(str(tmp_path)).chunk_file(str(tmp_path / "a.rs"))
     assert not chunk.calls and not chunk.relationships
+
+
+def _calls_by_type(tmp_path, source: bytes) -> dict[str, list[str]]:
+    (tmp_path / "a.rs").write_bytes(source)
+    chunks = MultiLanguageChunker(str(tmp_path)).chunk_file(str(tmp_path / "a.rs"))
+    return {
+        chunk.chunk_type: [call.callee_name for call in chunk.calls]
+        for chunk in chunks
+        if chunk.calls
+    }
+
+
+def test_item_inside_a_constant_keeps_its_own_calls(tmp_path):
+    """`helper` has a chunk, so `work` is no call of the module too."""
+    source = b"mod m { const _: () = { fn helper() { work(); } helper(); }; }"
+    assert _calls_by_type(tmp_path, source) == {
+        "module": ["helper"],
+        "function": ["work"],
+    }
+
+
+def test_statics_on_the_line_of_a_function_keep_all_calls(tmp_path):
+    """Both runs of statics become one chunk, as they share a line."""
+    source = (
+        b"static A: u8 = a();\nstatic B: u8 = b();\nconst C: u8 = 0; "
+        b"fn mid() {} static D: u8 = d();\n"
+    )
+    assert _calls_by_type(tmp_path, source) == {"module_preamble": ["a", "b", "d"]}
+
+
+def test_static_after_a_byte_order_mark_and_other_letters(tmp_path):
+    source = "\ufeff// \u00e9\u00e9\r\nstatic A: u8 =\r\n    first();\r\n"
+    assert _calls_by_type(tmp_path, source.encode()) == {"module_preamble": ["first"]}
 
 
 @pytest.fixture

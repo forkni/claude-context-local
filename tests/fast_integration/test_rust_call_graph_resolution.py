@@ -53,6 +53,8 @@ Four cases:
 import logging
 from pathlib import Path
 
+import pytest
+
 from chunking.multi_language_chunker import MultiLanguageChunker
 from embeddings.embedder import CodeEmbedder
 from graph.graph_storage import CodeGraphStorage
@@ -699,6 +701,41 @@ class TestRustScipResolution:
             assert sum(t.endswith(".tick") for t in calls) == 3
         finally:
             h.teardown()
+
+
+@pytest.mark.parametrize(
+    ("block", "caller_type"),
+    [("impl Limits {{ {} }}", "impl"), ("mod inner {{ {} }}", "module")],
+    ids=["impl", "mod"],
+)
+def test_function_called_in_a_constant_of_a_block(tmp_path, block, caller_type):
+    source = block.format("const TOP: u8 = first();") + "\n\nfn first() -> u8 { 1 }\n"
+    (tmp_path / "a.rs").write_text(source, encoding="utf-8")
+    h = _RustGraphHarness(tmp_path)
+    try:
+        h.index_file("a.rs")
+        h.build_graph_from_persisted()
+        first = h.resolved_chunk_id("a.rs", "function", "first")
+        (caller,) = h.graph_storage.get_callers(first)
+        assert caller.split(":")[2] == caller_type
+    finally:
+        h.teardown()
+
+
+def test_call_in_a_top_level_macro_needs_the_scip_table(tmp_path):
+    (tmp_path / "a.rs").write_text(
+        "thread_local! { static B: Cell<u8> = Cell::new(first()); }\n\n"
+        "fn first() -> u8 { 1 }\n",
+        encoding="utf-8",
+    )
+    h = _RustGraphHarness(tmp_path)
+    try:
+        h.index_file("a.rs")
+        h.build_graph_from_persisted()
+        first = h.resolved_chunk_id("a.rs", "function", "first")
+        assert h.graph_storage.get_callers(first) == []
+    finally:
+        h.teardown()
 
 
 def test_function_called_in_a_static_has_a_caller(tmp_path):

@@ -1186,7 +1186,7 @@ class LanguageChunker(ABC):  # noqa: B024 — abstract by documentation; _extra_
                 and group[0].start_point[0] + 1 <= preamble_chunks[-1].end_line
             ):
                 preamble_chunks.pop()
-                group = [last_group[0], *group]
+                group = [*last_group, *group]
             emitted = len(preamble_chunks)
             self._append_preamble_chunk(group, source_bytes, preamble_chunks)
             if len(preamble_chunks) > emitted:

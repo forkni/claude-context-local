@@ -421,21 +421,14 @@ class RustChunker(SplitFunctionChunker):
         pass over the same subtree is simpler and strictly equivalent.
 
         Only ever called with a `function_item` (see `_extra_metadata`) or an item
-        without a chunk of its own (`_extract_item_calls`): container chunks
-        (`impl_item`/`trait_item`/`mod_item`) never get this walk, so a `struct_expression` or nested
-        `use_declaration` inside a method body is never double-counted once
-        against the enclosing `impl`'s own chunk (whose text includes the
-        method's body verbatim, since containers emit their own full body
-        *and* their children) and once against the method's own chunk --
-        the same duplication trap `edge_specs.EDGE_EMISSION_SPECS["rust"]
-        .call_chunk_types` guards for materializing calls (a container's
-        `chunk_type` is never in `{"function","method"}`), enforced here
-        instead by never walking a container's own subtree at all --
-        matching `_c_family.extract_instantiation_relationships`'s
-        "function_definition node being processed" contract.
+        without a chunk of its own (`_extract_item_calls`), never with a whole
+        container (`impl_item`/`trait_item`/`mod_item`). The text of a container's
+        chunk includes its methods, so such a walk would count what a method does
+        for the container and for the method's own chunk. For the same reason the
+        walk of a static or constant leaves out the items in it that have a chunk.
 
         Args:
-            node: The `function_item` or other item to walk.
+            node: The `function_item`, or the static, constant or macro, to walk.
             source: Source code bytes.
             impl_type: The enclosing `impl` block's Self type, or None.
             metadata: Metadata dict being populated; must already have a
@@ -448,6 +441,12 @@ class RustChunker(SplitFunctionChunker):
         stack = [node]
         while stack:
             current = stack.pop()
+            if (
+                current is not node
+                and node.type != "function_item"
+                and self.should_chunk_node(current)
+            ):
+                continue
             if current.type == "macro_invocation":
                 calls.extend(self._macro_call_candidates(current, source))
             elif current.type == "call_expression":
@@ -542,6 +541,10 @@ class RustChunker(SplitFunctionChunker):
 
         Sets `metadata["calls"]` only when there is a call, so that a chunk
         without one stays as it was.
+
+        Not covered: a static at the top of a file that has a function in its
+        value (`const _: () = { fn check() {} check() };`) is in no chunk, so its
+        own calls have no caller.
         """
         calls: list[tuple] = []
         for item in items:
@@ -617,7 +620,8 @@ class RustChunker(SplitFunctionChunker):
         `metadata={"type": "module_preamble"}`, bypassing
         `extract_metadata`/`_extra_metadata` entirely -- so this only ever
         fires for `use` statements written directly inside a `mod { ... }`
-        block, not at the top of the file.
+        block, not at the top of the file. (A `use` in the block of a static is
+        read with the static's calls, `_extract_item_calls`.)
 
         Args:
             node: A `mod_item` node.
