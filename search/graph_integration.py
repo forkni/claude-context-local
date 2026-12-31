@@ -45,6 +45,7 @@ from utils.path_utils import normalize_path
 if TYPE_CHECKING:
     from graph.graph_storage import DefinitionFacts, NodeChanges
     from search.metadata import MetadataStore
+    from search.rust_module_index import RustModuleIndex
 
 
 def _chunk_line_span(chunk_id: str) -> tuple[int, int] | None:
@@ -93,11 +94,14 @@ class _RustUsePass:
     """
 
     def __init__(
-        self, fanout_cap: int, rust_chunks: dict[str, tuple[str, int, int, str]]
+        self,
+        fanout_cap: int,
+        rust_chunks: dict[str, tuple[str, int, int, str]],
+        index: "RustModuleIndex | None" = None,
     ) -> None:
         from search.rust_module_index import RustModuleIndex
 
-        self.index = RustModuleIndex()
+        self.index = index or RustModuleIndex()
         self.rust_chunks = rust_chunks
         self.fanout_cap = fanout_cap
         self.counts = dict.fromkeys(
@@ -1161,6 +1165,8 @@ class GraphIntegration:
         self._call_extractor: Any = None  # lazy-initialized on first split_block call
         # Per-build cache, reset at the start of each _two_pass_build call.
         self._file_ast_cache: dict[str, tuple[str, ast.Module | None]] = {}
+        # The Rust module layout of the last build, for _link_rust_traits.
+        self._rust_modules: RustModuleIndex | None = None
         # Aggregate counters for add_chunk(), flushed to one summary line by
         # log_chunk_add_summary() -- see that method's docstring for why.
         self._chunk_stats: dict[str, int] = {
@@ -1671,6 +1677,7 @@ class GraphIntegration:
             rust_scip.close()
         if rust_use is not None:
             rust_use.log(self._logger)
+            self._rust_modules = rust_use.index
 
         return {
             "call_edges": call_edges,
@@ -1944,6 +1951,7 @@ class GraphIntegration:
 
         for caller_id, callee_id, attrs in tier_edges:
             self.storage.upgrade_call_edge(caller_id, callee_id, **attrs)
+        self._link_rust_traits(changes, definitions)
         # A split piece can lose its bare-name edge when its call resolves.
         self.storage.prune_orphan_symbol_nodes()
         self._logger.info(
@@ -1954,6 +1962,31 @@ class GraphIntegration:
             f"{stats.get('ambiguous_edges', 0)} ambiguous, "
             f"{stats.get('phantom_edges', 0)} phantom)"
         )
+
+    def _link_rust_traits(
+        self, changes: "NodeChanges", definitions: "list[_BuildSpec]"
+    ) -> None:
+        """Link traits to their implementations (search.rust_trait_links)."""
+        # The module layout that the build has read; it can be stale next time.
+        modules, self._rust_modules = self._rust_modules, None
+        if get_search_config().call_graph.rust_use_paths is not True:
+            return
+        from search.rust_trait_links import link_trait_impls
+
+        traits = _rust_locations(d for d in definitions if d.chunk_type == "trait")
+        paths = _RustUsePass(2, traits, modules)
+
+        def find_trait(
+            file: str, line: int, path: str, name: str, by_name: dict[str, list[str]]
+        ) -> str | None:
+            decision = paths.decide(file, line, name, path, by_name)
+            found = decision[1] if decision is not None else []
+            return found[0] if len(found) == 1 else None
+
+        try:
+            link_trait_impls(self.storage, changes, find_trait)
+        except Exception as e:  # noqa: BLE001 - resilience: the calls stay usable without trait links
+            self._logger.warning(f"Failed to link Rust traits: {e}")
 
     def _definitions(self) -> "list[_BuildSpec]":
         """Every chunk node, by file and start line.

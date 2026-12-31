@@ -373,6 +373,8 @@ LANGUAGE_NODE_TYPE_OVERRIDES: dict[str, dict[str, str]] = {
         "declaration": "function",
         "alias_declaration": "type",  # `using X = Y;`
     },
+    # `fn open(&self);` in a trait
+    "rust": {"function_signature_item": "function"},
 }
 
 
@@ -555,6 +557,7 @@ LANGUAGE_SPECS: dict[str, LanguageSpec] = {
             "trait_item",
             "mod_item",
             "macro_definition",
+            "function_signature_item",  # only in a trait, see RustChunker
         },
         install_hint="pip install tree-sitter-rust",
     ),

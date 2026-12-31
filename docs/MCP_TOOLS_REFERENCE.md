@@ -1071,7 +1071,7 @@ Server startup:              0 MB VRAM (lazy loading)
 - **Similar code**: Semantically related implementations
 - **Impact severity**: Low/Medium/High based on caller count
 - **Dependency graph**: DOT-format graph for visualization
-- **Per-entry provenance**: `confidence` (string tag: `"exact"/"recovered"/"ambiguous"`), `resolver_source` (`"ast"|"pyan"|"libcst"|"lsp"`), `resolver_confidence` (float 0.5–0.98)
+- **Per-entry provenance**: `confidence` (string tag: `"exact"/"recovered"/"ambiguous"`), `resolver_source` (`"ast"|"pyan"|"libcst"|"lsp"`; Rust also `"scip"|"scip_macro"|"trait_impl"`), `resolver_confidence` (float 0.5–0.98)
 - **Confidence breakdowns**: `caller_confidence` and `callee_confidence` — `{exact, recovered, ambiguous}` counts, plus `unresolved` when it is not 0: calls that hold only a name which several symbols share (`new`, `push`). They are not listed, because any pick would be a guess. A name with one definition is listed as `recovered`
 
 **Example Output**:
@@ -1255,6 +1255,9 @@ Server startup:              0 MB VRAM (lazy loading)
 
 2. **Type resolution**:
    - A class is looked up by its name, not through the imports of the file
+   - A Rust trait of an `impl` is looked up through the `use` paths. The trait's method shows as the direct
+     caller of each implementation (`resolver_source: "trait_impl"`), and the callers through the trait as
+     indirect callers. Such a caller can also mean another implementation
 
 3. **External dependencies**:
    - Standard library imports (`os`, `sys`) and builtins (`int`, `str`) are tracked but not resolvable
