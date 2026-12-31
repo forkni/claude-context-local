@@ -319,6 +319,28 @@ def _calls_of(h: _RustGraphHarness, caller_id: str) -> dict[str, dict]:
     }
 
 
+def test_self_in_a_trait_names_the_trait(tmp_path):
+    """`Self::label()` in a default method is the trait's own. `T::label()` can be
+    a method of any type, so it stays a guess."""
+    (tmp_path / "a.rs").write_text(
+        "trait Named {\n    fn label() -> u8 { 1 }\n"
+        "    fn show(&self) -> u8 { Self::label() }\n}\n\n"
+        "fn other<T>() -> u8 { T::label() }\n",
+        encoding="utf-8",
+    )
+    h = _RustGraphHarness(tmp_path)
+    try:
+        h.index_file("a.rs")
+        h.build_graph_from_persisted()
+        label = h.resolved_chunk_id("a.rs", "method", "label")
+        show = h.resolved_chunk_id("a.rs", "method", "show")
+        other = h.resolved_chunk_id("a.rs", "function", "other")
+        assert h.call_edge_confidence(show, label) == "exact"
+        assert h.call_edge_confidence(other, label) == "ambiguous"
+    finally:
+        h.teardown()
+
+
 class TestRustUsePathResolution:
     """ADR-0091 "D": `use` imports and the module tree pick or refuse targets."""
 

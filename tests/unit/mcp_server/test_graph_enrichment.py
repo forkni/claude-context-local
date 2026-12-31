@@ -327,6 +327,26 @@ def test_call_by_name_from_another_language_is_no_caller(multidigraph_index_mana
     assert data == {"called_by": ["n.py:1-9:function:up"]}
 
 
+def test_refused_call_by_name_is_no_caller(multidigraph_index_manager):
+    """The index knows that `go` calls another `login`; of `up` it does not."""
+    g = multidigraph_index_manager.graph_storage.graph
+    g.nodes["auth.py:10-50:function:login"]["language"] = "rust"
+    for cid, refused in (
+        ("m.rs:1-9:function:go", True),
+        ("n.rs:1-9:function:up", False),
+    ):
+        g.add_node(cid, name=cid.split(":")[-1], type="function", language="rust")
+        g.add_edge(cid, "login", key="calls", type="calls", refused=refused)
+
+    hints = _enrich_results_with_top_callers([_result()], multidigraph_index_manager)
+    data = _get_graph_data_for_chunk(
+        multidigraph_index_manager, "auth.py:10-50:function:login"
+    )
+
+    assert hints[0]["top_callers"] == [{"name": "up", "file": "n.rs"}]
+    assert data == {"called_by": ["n.rs:1-9:function:up"]}
+
+
 def test_top_callers_dedup_across_both_lookups(multidigraph_index_manager):
     """A caller with edges to BOTH the chunk_id node and the symbol-name node
     appears once."""

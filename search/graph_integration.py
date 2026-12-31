@@ -1660,6 +1660,17 @@ class GraphIntegration:
                     # free-function Rust edges (`is_method_call=False`, e.g.
                     # `Type::m`/`Self::m`/`mod::fn`) are downgraded only when
                     # the path does not name the candidate (`_rust_name_match`).
+                    if (
+                        is_rust
+                        and callee_qualified
+                        and callee_qualified.startswith("Self::")
+                        and spec.parent_name
+                    ):
+                        # In an impl the chunker has put the type there. In a
+                        # default method it is the trait's own method.
+                        callee_qualified = callee_qualified.replace(
+                            "Self", spec.parent_name, 1
+                        )
                     if is_rust:
                         is_guess = not _rust_qualified_resolved(
                             callee_qualified, name_to_chunk_ids
