@@ -37,7 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the template code to the save code went through a test fixture that has a `create` too. `find_path` now
   takes such a call only when there is no other path within `max_hops`, and marks it (`confidence: "ambiguous"`,
   `ambiguous_calls`). An indirect caller is `ambiguous` when any call on the way is, so
-  `find_connections` hides it by default, also in `dependency_graph`. A call by name alone is `ambiguous`
+  `find_connections` hides it by default, also in `dependency_graph`, and gives their number in
+  `hidden_indirect_callers`. A call by name alone is `ambiguous`
   too when Python has a function of that name but the caller is in another language: each Rust `a.zip(b)`
   was shown as a certain caller of a project function `zip`. No reindex.
 

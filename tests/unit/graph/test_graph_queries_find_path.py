@@ -524,6 +524,7 @@ def test_path_that_ends_on_an_unbound_name_is_ambiguous(query_engine, graph_stor
 
 
 def test_guess_that_a_resolver_confirmed_is_certain(query_engine, graph_storage):
+    """Guards: right before too, when no path was marked."""
     start, end = (_function(graph_storage, n) for n in ("start", "end"))
     _call(graph_storage, start, end, "ambiguous")
     graph_storage.upgrade_call_edge(start, end, resolver_confidence=0.9)

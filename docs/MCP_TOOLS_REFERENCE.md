@@ -428,7 +428,8 @@ search_code("rerank candidates", include_top_callees=True)
 
 - Display-layer filter scoped to the three call-edge lists only. `"exact"` and `"recovered"` entries are always kept; non-call relationship buckets (which carry float confidences) are untouched.
 - **`caller_confidence`/`callee_confidence` breakdowns and `total_impacted` intentionally remain pre-filter totals** — the counters tell you how many entries existed before filtering (e.g. `ambiguous: 5` with an empty list means 5 were hidden).
-- `dependency_graph` output is not filtered — hidden entries can still appear there.
+- `hidden_indirect_callers` counts the indirect callers that were left out. It is absent when there are none.
+- `dependency_graph` leaves the hidden callers out too.
 
 ---
 

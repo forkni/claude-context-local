@@ -847,6 +847,7 @@ def test_ambiguous_direct_caller_keeps_its_entry_beside_a_certain_chain(
 
 
 def test_ambiguous_calls_in_a_cycle_end(graph_storage, query_engine):
+    """Guards: the traversal ended before too."""
     ids = _rust_calls(
         graph_storage, ("a", "b", "ambiguous"), ("b", "a", "exact"), ("b", "b", "exact")
     )

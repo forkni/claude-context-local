@@ -948,6 +948,16 @@ class TestFilterAmbiguousEdges(TestCase):
         self.assertEqual(
             [e["chunk_id"] for e in out["direct_callees"]], ["e.py:1-2:function:e"]
         )
+        self.assertEqual(out["hidden_indirect_callers"], 1)
+
+    def test_no_hidden_count_when_all_indirect_callers_are_shown(self):
+        from search.relationship_analyzer import filter_ambiguous_edges
+
+        d = self._make_report_dict(
+            direct_callers=[_edge("a.py:1-2:function:a", "ambiguous")],
+            indirect_callers=[_edge("d.py:1-2:function:d", "exact")],
+        )
+        self.assertNotIn("hidden_indirect_callers", filter_ambiguous_edges(d))
 
     def test_indirect_callers_emptied_list_key_is_removed(self):
         """indirect_callers is NOT a NEVER_DROP_EMPTY_KEYS key -- to_dict()
@@ -961,6 +971,7 @@ class TestFilterAmbiguousEdges(TestCase):
         )
         out = filter_ambiguous_edges(d)
         self.assertNotIn("indirect_callers", out)
+        self.assertEqual(out["hidden_indirect_callers"], 1)
 
     def test_direct_callees_emptied_list_key_stays_present_as_empty(self):
         """direct_callers/direct_callees are NEVER_DROP_EMPTY_KEYS keys --

@@ -1831,7 +1831,8 @@ def filter_ambiguous_edges(report_dict: dict[str, Any]) -> dict[str, Any]:
     Aggregate fields (``total_impacted``, ``file_count``/``affected_files``,
     ``caller_confidence``/``callee_confidence``) are deliberately left as
     pre-filter totals: the confidence breakdowns are the "N ambiguous edges
-    existed but were hidden" signal.
+    existed but were hidden" signal for the direct lists. Indirect callers have
+    no breakdown, so ``hidden_indirect_callers`` counts those left out here.
 
     A list emptied by the filter is removed entirely, matching ``to_dict()``'s
     omit-empty contract for ``indirect_callers``. ``direct_callers`` and
@@ -1841,6 +1842,12 @@ def filter_ambiguous_edges(report_dict: dict[str, Any]) -> dict[str, Any]:
     defect D13 fixed, one layer downstream of the producer.
     """
     filtered = dict(report_dict)
+    hidden_indirect = sum(
+        e.get("confidence") == "ambiguous"
+        for e in filtered.get("indirect_callers") or ()
+    )
+    if hidden_indirect:
+        filtered["hidden_indirect_callers"] = hidden_indirect
     for key in _AMBIGUOUS_FILTERED_KEYS:
         entries = filtered.get(key)
         if not entries:

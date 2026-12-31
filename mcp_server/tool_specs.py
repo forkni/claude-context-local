@@ -802,6 +802,7 @@ uses_type, contains, docked_to, shares_tag, clones, ... — appears solely in it
   definition shares that name, so callers of every same-named function are not
   reported as callers of this one. confidence is "ambiguous" when any call between
   the caller and this symbol is, not only the caller's own.
+- hidden_indirect_callers: how many of them hide_ambiguous left out (absent when 0)
 - similar_code: semantically similar implementations
 - dependency_graph: DOT-format graph for visualization
 
