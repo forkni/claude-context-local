@@ -301,7 +301,12 @@ class GraphQueryEngine:
 
     @staticmethod
     def _without_ambiguous_calls(graph: Any) -> Any:
-        """*graph* without the call edges that can mean another function."""
+        """*graph* without the call edges that can mean another function.
+
+        An edge to an unbound name stays: it can only end a path, and
+        ``_shortest_path`` takes such an end only when no path leads to the
+        target itself and no other definition has the name.
+        """
 
         def _is_certain(source: str, target: str, key: str) -> bool:
             return not is_ambiguous_call_edge(graph[source][target][key])

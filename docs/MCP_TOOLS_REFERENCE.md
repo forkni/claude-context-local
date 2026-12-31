@@ -755,6 +755,8 @@ server and do not start `index_directory`.
   default `hide_ambiguous` therefore also hides callers that are linked only through a guessed call, and
   leaves them out of `dependency_graph`. `total_impacted` still counts them. A function that is a
   direct caller by an ambiguous call and an indirect one by a certain chain is in both lists, and counts once.
+- A call by name alone, which no resolver bound, is `ambiguous`. Only a Python call of a Python builtin
+  (`len`, `print`) is not. A Rust `a.zip(b)` is no certain caller of a project function `zip`.
 - A call that holds only a name never links two languages that cannot call each other (a Rust `run()`
   and a Python `run`). This holds for callers, callees, the `called_by` list of a `chunk_id` lookup and
   `include_top_callers`. C and C++ can call each other, and so can JavaScript and TypeScript.
