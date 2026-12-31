@@ -1062,16 +1062,17 @@ class TestInjectCallEdgesMultiGraph:
         assert storage.add_call_edge.call_args.kwargs.get("confidence") == label
 
     @pytest.mark.parametrize(
-        ("called", "label"),
-        [(True, "exact"), (False, None)],
-        ids=["called", "only-named"],
+        ("source", "confidence", "label"),
+        [("lsp", 0.98, "exact"), ("pyan", 0.75, None), ("pyan", 0.60, None)],
+        ids=["language-server", "pyan", "pyan-wildcard"],
     )
-    def test_a_confirmed_candidate_is_no_longer_ambiguous(
-        self, called: bool, label: str | None
+    def test_only_the_language_server_confirms_a_candidate(
+        self, source: str, confidence: float, label: str | None
     ) -> None:
-        """The basic tier marks a call with several candidates as ambiguous."""
-        import dataclasses
+        """The basic tier marks a call with several candidates as ambiguous.
 
+        pyan can link the caller to each of them by name.
+        """
         from search.config import CallGraphConfig
 
         caller = "src/a.py:1:function:foo"
@@ -1084,9 +1085,7 @@ class TestInjectCallEdgesMultiGraph:
             resolver_confidence=0.5,
             confidence="ambiguous",
         )
-        edge = dataclasses.replace(
-            self._make_resolved_edge(caller, callee, confidence=0.98), called=called
-        )
+        edge = self._make_resolved_edge(caller, callee, confidence, source=source)
         mock_cfg = Mock()
         mock_cfg.call_graph = CallGraphConfig(min_confidence=0.0)
 

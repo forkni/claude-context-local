@@ -253,8 +253,9 @@ def inject_call_edges(
                         "is_resolved": True,
                     }
                     # The basic tier marks each of several candidates as
-                    # ambiguous. This one is confirmed.
-                    if edge.called:
+                    # ambiguous. The language server knows which one is meant;
+                    # pyan can link the caller to each of them.
+                    if edge.source == "lsp":
                         upgrade_attrs["confidence"] = "exact"
                     # Only overwrite the existing line if this edge actually
                     # has one — a resolver that doesn't know the call site

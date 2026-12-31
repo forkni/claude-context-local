@@ -1126,6 +1126,7 @@ class RelationshipAnalyzer:
                     recovered = None
                 if (
                     recovered is not None
+                    and ":" not in callee_id
                     and entry.edge_data.get(EDGE_ATTR_IS_METHOD) is False
                     and self._is_python_method(recovered[1])
                 ):
