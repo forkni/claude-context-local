@@ -1570,15 +1570,65 @@ def helper():
         finally:
             h.teardown()
 
-    def test_class_body_calls_its_own_function(self, tmp_path):
-        """Guards the rule: in the body of a class the bare name is right."""
-        use = "class Table:\n    def row():\n        return 1\n\n    ROWS = row()\n"
+    @pytest.mark.parametrize(
+        ("use", "caller", "target", "is_call"),
+        [
+            (
+                "class Table:\n    def row():\n        return 1\n\n    ROWS = row()\n",
+                ":class:Table",
+                ":Table.row",
+                True,
+            ),
+            (
+                "def Session(close):\n    return close()\n",
+                ":function:Session",
+                ":Session.close",
+                False,
+            ),
+            (
+                "class Session:\n    CLOSED = close()\n",
+                "use.py:1-2:class:Session",
+                ":Session.close",
+                False,
+            ),
+        ],
+        ids=["own-class", "function-named-like-the-class", "namesake-in-another-file"],
+    )
+    def test_only_the_body_of_the_class_calls_its_functions_bare(
+        self, tmp_path, use, caller, target, is_call
+    ):
         h = self._build(tmp_path, use)
         try:
-            row = h.resolved_chunk_id(":Table.row")
-            assert row in h.callees_of(":class:Table")
+            called = h.resolved_chunk_id(target) in h.callees_of(caller)
+            assert called is is_call
         finally:
             h.teardown()
+
+    def test_a_function_keeps_callers_when_a_method_shares_its_name(self, tmp_path):
+        """ "main" stands for App.main and for the function at the same depth."""
+        storage = CodeGraphStorage("t", storage_dir=tmp_path)
+        target = "a.py:1-2:function:target"
+        function, method = "b.rs:1-2:function:main", "c.py:3-4:method:App.main"
+        caller = "d.py:1-2:function:start"
+        for chunk_id, name, language in (
+            (target, "target", "python"),
+            (function, "main", ""),
+            (method, "main", "python"),
+            (caller, "start", "python"),
+        ):
+            path, _, kind = chunk_id.split(":")[:3]
+            storage.add_node(chunk_id, name, kind, path, language)
+        engine = GraphQueryEngine(storage)
+        engine._bare_name_is_unambiguous = lambda name, chunk_id: True
+        storage.add_call_edge(function, target, is_resolved=True)
+        storage.add_call_edge(method, target, is_resolved=True)
+        storage.add_call_edge(caller, "main", is_method_call=False)
+
+        entries = engine.get_relationships(
+            target, direction="inbound", relation_types=["calls"], max_depth=2
+        )
+
+        assert caller in [e.chunk_id for e in entries]
 
     @pytest.mark.parametrize(
         ("receiver", "is_foreign"),
@@ -1588,14 +1638,25 @@ def helper():
             ("str(p)", True),
             ('f"{p}"', True),
             ("Session()", False),
+            ("type(p)", False),
             ("make(p)", False),
             ("p", False),
         ],
-        ids=["path", "module-path", "str", "f-string", "project", "function", "name"],
+        ids=[
+            "path",
+            "module-path",
+            "str",
+            "f-string",
+            "project",
+            "class-of-an-object",
+            "function",
+            "name",
+        ],
     )
     def test_method_of_a_standard_type_is_no_project_method(
         self, tmp_path, receiver, is_foreign
     ):
+        """The cases that keep their link guard the rule: they held before it."""
         use = (
             "import pathlib\nfrom pathlib import Path\n\n"
             "from session import Session\n\n\n"

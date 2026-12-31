@@ -827,8 +827,9 @@ class GraphQueryEngine:
         results: list[RelationshipEntry] = []
         # Languages of the chunks that each name variant stands for.
         name_languages: dict[str, set[str]] = {}
-        # Name variants that stand for a Python method.
+        # Bare name variants, by whether they stand for a Python method.
         method_names: set[str] = set()
+        other_names: set[str] = set()
 
         def _variants(node_id: str) -> list[str]:
             variants = self._node_variants(node_id)
@@ -836,10 +837,10 @@ class GraphQueryEngine:
                 name_languages.setdefault(name, set()).add(
                     self.storage.get_node_language(node_id)
                 )
-                if is_python_method(
+                method = "." not in name and is_python_method(
                     node_id, self.storage.graph.nodes.get(node_id) or {}
-                ):
-                    method_names.add(name)
+                )
+                (method_names if method else other_names).add(name)
             return variants
 
         origin_set = set(_variants(chunk_id))
@@ -887,7 +888,7 @@ class GraphQueryEngine:
                     # Nor does "close()" call a method "close".
                     if (
                         chosen_type == "calls"
-                        and query_node in method_names
+                        and query_node in method_names - other_names
                         and edge_data.get(EDGE_ATTR_IS_METHOD) is False
                     ):
                         continue

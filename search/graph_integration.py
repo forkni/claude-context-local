@@ -1007,7 +1007,12 @@ def _not_methods(
         spec = definitions.get(chunk_id)
         if spec is None or not spec.parent_name:
             return False
-        if caller is not None and caller.name == spec.parent_name:
+        if (
+            caller is not None
+            and caller.name == spec.parent_name
+            and caller.chunk_type in ("class", "decorated_definition")
+            and caller.chunk_id.split(":")[0] == chunk_id.split(":")[0]
+        ):
             return False
         return (spec.split_part or spec.chunk_type) in (
             "method",

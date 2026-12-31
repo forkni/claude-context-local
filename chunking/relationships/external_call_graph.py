@@ -183,19 +183,22 @@ try:
             self.call_position_names = {}
             self.called_words = {}
             self.read_words = {}
-            # ``from m import f as g``: g -> {f}
-            self._import_aliases: dict[str, set[str]] = {}
+            # ``from m import f as g``: (file, g) -> {f}
+            self._import_aliases: dict[tuple[object, str], set[str]] = {}
             super().__init__(filenames, root=root, logger=logger)
 
         def _note_word(self, words: dict[object, set[str]], word: str) -> None:
+            if not self.name_stack:
+                return
             noted = words.setdefault(self.get_node_of_current_namespace(), set())
             noted.add(word)
-            noted |= self._import_aliases.get(word, set())
+            noted |= self._import_aliases.get((self.filename, word), set())
 
         def visit_ImportFrom(self, node):  # type: ignore[override]  # noqa: N802
             for item in node.names:
                 if item.asname:
-                    self._import_aliases.setdefault(item.asname, set()).add(item.name)
+                    key = (self.filename, item.asname)
+                    self._import_aliases.setdefault(key, set()).add(item.name)
             return super().visit_ImportFrom(node)
 
         def visit_Name(self, node):  # type: ignore[override]  # noqa: N802
@@ -624,6 +627,17 @@ def _node_to_raw_chunk_id(
     return None
 
 
+def _is_property(node: object) -> bool:
+    """True when reading the name of the pyan *node* runs it."""
+    decorators = getattr(getattr(node, "ast_node", None), "decorator_list", None)
+    if not isinstance(decorators, list):
+        return False
+    return any(
+        getattr(d, "attr", getattr(d, "id", "")).endswith("property")
+        for d in decorators
+    )
+
+
 class PyanResolver:
     """Call-edge resolver backed by pyan3 whole-project static analysis.
 
@@ -841,8 +855,11 @@ class PyanResolver:
                     and isinstance(called_words, dict)
                     and isinstance(read_words, dict)
                 ):
-                    called = word in called_words.get(caller_node, ())
-                    if not called and word not in read_words.get(caller_node, ()):
+                    read = word in read_words.get(caller_node, ())
+                    called = word in called_words.get(caller_node, ()) or (
+                        read and _is_property(callee_node)
+                    )
+                    if not called and not read:
                         skipped += 1
                         continue
 
@@ -872,9 +889,6 @@ class PyanResolver:
                 if callee_id is None:
                     skipped += 1
                     continue
-
-                # Reading a property runs it.
-                called = called or ":decorated_definition:" in callee_id
 
                 # Skip self-loops (recursive calls).
                 if caller_id == callee_id:

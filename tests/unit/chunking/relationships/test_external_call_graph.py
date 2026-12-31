@@ -1846,6 +1846,10 @@ def make_index():
     return []
 
 
+def retry(f):
+    return f
+
+
 class Store:
     def __init__(self):
         self._index = make_index()
@@ -1873,6 +1877,13 @@ class Store:
     def chain(self):
         return self.size.real.bit_length()
 
+    @retry
+    def _again(self):
+        return 3
+
+    def passes_decorated(self):
+        return threading.Thread(target=self._again)
+
     def uses_alias(self):
         return aliased()
 """
@@ -1885,7 +1896,13 @@ class Store:
         pkg = tmp_path / "pkg"
         pkg.mkdir()
         (pkg / "__init__.py").write_text("", encoding="utf-8")
-        files = {"pkg/a.py": "def helper():\n    return 1\n", "pkg/b.py": self.SOURCE}
+        files = {
+            "pkg/a.py": "def helper():\n    return 1\n",
+            "pkg/b.py": self.SOURCE,
+            # "append" is another name for make_index in this file only.
+            "pkg/c.py": "from pkg.b import make_index as append\n\n\n"
+            "def other_file():\n    return append()\n",
+        }
         lines: dict[str, list[tuple[int, int, str]]] = {}
         for name, text in files.items():
             (tmp_path / name).write_text(text, encoding="utf-8")
@@ -1923,6 +1940,16 @@ class Store:
         self, tmp_path: Path
     ) -> None:
         assert self._edges(tmp_path)["Store.__init__", "Store._run"] is False
+
+    def test_only_a_property_is_called_by_reading_it(self, tmp_path: Path) -> None:
+        assert self._edges(tmp_path)["Store.passes_decorated", "Store._again"] is False
+
+    def test_an_alias_counts_in_its_own_file_only(self, tmp_path: Path) -> None:
+        """``Store.add`` calls ``append``, which means make_index in c.py."""
+        edges = self._edges(tmp_path)
+
+        assert edges["other_file", "make_index"] is True
+        assert ("Store.add", "make_index") not in edges
 
     def test_an_import_alias_is_a_call(self, tmp_path: Path) -> None:
         assert self._edges(tmp_path)["Store.uses_alias", "helper"] is True

@@ -438,7 +438,8 @@ class PythonCallGraphExtractor(CallGraphExtractor):
             qualified = self._imports.get(made_by.id)
             if qualified is None:
                 is_type = isinstance(getattr(builtins, made_by.id, None), type)
-                return made_by.id if is_type else None
+                # "type(self)" is the class of self, often one of the project.
+                return made_by.id if is_type and made_by.id != "type" else None
         elif isinstance(made_by, ast.Attribute) and isinstance(made_by.value, ast.Name):
             module = self._imports.get(made_by.value.id)
             qualified = f"{module}.{made_by.attr}" if module else ""

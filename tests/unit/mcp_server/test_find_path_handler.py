@@ -559,7 +559,7 @@ async def _find_path_to(target, dec_state, tmp_path, *, linked):
 
     storage = CodeGraphStorage("t", storage_dir=tmp_path)
     storage.add_node(_CALLER, "run", "function", "a.py", "python")
-    storage.add_call_edge(_CALLER, target)
+    storage.add_call_edge(_CALLER, target, is_method_call=True)
     storage.add_node(_REAL, "start", "method", "b.py", "python")
     if linked:
         storage.add_call_edge(_CALLER, _REAL, is_resolved=True)
@@ -825,7 +825,7 @@ async def test_path_by_name_to_a_chunk_id_is_marked(dec_state, tmp_path):
     storage = CodeGraphStorage("t", storage_dir=tmp_path)
     storage.add_node(_CALLER, "run", "function", "a.py", "python")
     storage.add_node(_REAL, "start", "method", "b.py", "python")
-    storage.add_call_edge(_CALLER, "start")
+    storage.add_call_edge(_CALLER, "start", is_method_call=True)
     searcher = Mock()
     searcher.graph_storage = storage
     with (
