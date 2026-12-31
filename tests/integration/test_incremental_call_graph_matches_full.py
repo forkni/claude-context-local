@@ -142,7 +142,7 @@ def _write(project: Path, files: dict[str, str]) -> None:
 
 HELPER = "def helper_x(value):\n    return value + 1\n"
 CALLER = "from a import helper_x\n\n\ndef run_it():\n    return helper_x(1)\n"
-UNSCOPED_CALLER = "def run_it(helper_x):\n    return helper_x(1)\n"
+UNSCOPED_CALLER = "def run_it():\n    return helper_x(1)\n"
 SHIFT = "# a comment that moves every line\n\n\n"
 
 LONG_CALLER = (

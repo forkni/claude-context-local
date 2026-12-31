@@ -111,8 +111,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer means a method `close`; in a TouchDesigner project each `op(...)` was linked to every method of
   that name. `Path(...).resolve()` and other calls on standard-library objects no longer mean a project
   method. A link that the language server confirms is `exact`, also when the name alone was ambiguous;
-  such links were hidden by default. **Reindex Python projects in full:** until then, a caller with both `close()` and `x.close()`
-  can be missing from the callers of the method.
+  such links were hidden by default. A call of a parameter, a variable or a nested function (`def run(start):
+  start()`) no longer means a project function of that name. With `alias = real`, a call of `alias()` in the
+  same scope counts as a call of `real`. **Reindex Python projects in full:** until then, the wrong links stay,
+  and a caller with both `close()` and `x.close()` can be missing from the callers of the method.
 
 - **`find_connections` finds a base class that is in the index** — `parent_classes` called every base class
   of a Python, Rust or C++ class "External or builtin type (not in index)". It now gives the class, with its

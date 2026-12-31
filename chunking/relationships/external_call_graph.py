@@ -183,8 +183,8 @@ try:
             self.call_position_names = {}
             self.called_words = {}
             self.read_words = {}
-            # ``from m import f as g``: (file, g) -> {f}
-            self._import_aliases: dict[tuple[object, str], set[str]] = {}
+            # ``from m import f as g`` and ``g = f``: (scope, g) -> {f}
+            self._aliases: dict[tuple[object, str], set[str]] = {}
             super().__init__(filenames, root=root, logger=logger)
 
         def _note_word(
@@ -194,15 +194,38 @@ try:
                 return
             noted = words.setdefault(self.get_node_of_current_namespace(), set())
             noted.add(word)
-            if is_name:  # an import binds a name, never an attribute
-                noted |= self._import_aliases.get((self.filename, word), set())
+            if is_name:  # an alias is a name, never an attribute
+                noted |= self._real_names(word)
+
+        def _note_alias(self, alias: str, real: str) -> None:
+            self._aliases.setdefault((self.scope_stack[-1], alias), set()).add(real)
+
+        def _real_names(self, name: str) -> set[str]:
+            """What *name* is an alias of, in the nearest scope that binds it."""
+            for scope in reversed(self.scope_stack):
+                if scope.type == "class" and scope is not self.scope_stack[-1]:
+                    continue  # its methods do not see the names of a class body
+                if real := self._aliases.get((scope, name)):
+                    return real
+                # pyan has no value for the name of ``except`` or ``match``.
+                if name in scope.locals or scope.defs.get(name) is not None:
+                    break  # a parameter or another variable hides the alias
+            return set()
 
         def visit_ImportFrom(self, node):  # type: ignore[override]  # noqa: N802
             for item in node.names:
                 if item.asname:
-                    key = (self.filename, item.asname)
-                    self._import_aliases.setdefault(key, set()).add(item.name)
+                    self._note_alias(item.asname, item.name)
             return super().visit_ImportFrom(node)
+
+        def visit_Assign(self, node):  # type: ignore[override]  # noqa: N802
+            value = node.value
+            if isinstance(value, (ast.Name, ast.Attribute)):
+                real = value.id if isinstance(value, ast.Name) else value.attr
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        self._note_alias(target.id, real)
+            return super().visit_Assign(node)
 
         def visit_Name(self, node):  # type: ignore[override]  # noqa: N802
             self._note_word(self.read_words, node.id, is_name=True)

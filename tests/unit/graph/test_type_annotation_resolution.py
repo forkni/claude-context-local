@@ -509,11 +509,8 @@ def outer(extractor: ExceptionExtractor):
 
         calls = self.extractor.extract_calls(code, chunk_metadata)
 
-        # Should find both calls: extract and inner
-        assert len(calls) == 2
-        callee_names = {call.callee_name for call in calls}
-        assert "ExceptionExtractor.extract" in callee_names
-        assert "inner" in callee_names
+        # "inner" is a name of outer only, no function of the project
+        assert [call.callee_name for call in calls] == ["ExceptionExtractor.extract"]
 
     def test_syntax_error_returns_empty_list(self):
         """Test that syntax errors are handled gracefully."""
