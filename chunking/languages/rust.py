@@ -100,6 +100,21 @@ class RustChunker(SplitFunctionChunker):
     def __init__(self, language: Language | None = None) -> None:
         super().__init__("rust", language)
 
+    def should_chunk_node(self, node: Any) -> bool:
+        """Chunk a function without a body only as a method of a trait.
+
+        Calls through the trait lead to it. In an `extern` block it declares a
+        function of another library.
+        """
+        if node.type == "function_signature_item":
+            block = node.parent
+            return (
+                block is not None
+                and block.parent is not None
+                and block.parent.type == "trait_item"
+            )
+        return super().should_chunk_node(node)
+
     def _get_block_boundary_types(self) -> set[str]:
         """Turns splitting on; `_may_cut_before` also takes every statement."""
         return set(self._BRANCH_NODE_TYPES)

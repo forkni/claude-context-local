@@ -115,6 +115,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call that can mean two large functions of one name is `ambiguous`. **Reindex Python projects in full:**
   until then, a later piece shows no callers or callees, and a new call to a large function is `ambiguous`.
 
+- **Rust traits are linked to their implementations**
+  ([ADR-0099](docs/adr/0099-link-rust-traits-to-their-implementations.md)) — a method that is only called
+  through a trait showed no caller, and a trait whose name another symbol shares showed no implementation.
+  Now `find_connections` lists the trait's method as direct caller and the callers through it as indirect
+  ones, `find_path` goes through the trait, and `impl fmt::Display` is not taken for a project trait
+  `Display`. A trait method without a body is found by name and by search. **Reindex Rust projects in full.**
+
 - **Calls in a large Python function use the imports of its file** — they were read without them, so
   `argparse.ArgumentParser()` was stored as `ArgumentParser` and an imported function could match others
   of its name. In this repository 650 of 5,022 such calls change. **Reindex Python projects in full.**

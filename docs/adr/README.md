@@ -104,6 +104,7 @@ for avoiding re-litigating settled questions.
 | [0096](0096-resolve-call-edges-against-the-whole-graph.md) | Resolve call edges against every chunk in the graph, on every index pass | accepted | 2026-12-24 |
 | [0097](0097-follow-git-ignore-rules.md) | Keep files that Git ignores out of the index | accepted | 2026-12-29 |
 | [0098](0098-split-large-c-family-functions.md) | Split large functions so that search sees all of them | accepted | 2026-12-29 |
+| [0099](0099-link-rust-traits-to-their-implementations.md) | Link Rust traits to their implementations | accepted | 2026-12-31 |
 
 ## Adding a new ADR
 

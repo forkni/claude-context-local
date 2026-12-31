@@ -123,6 +123,20 @@
     "type": "trait_item"
   },
   {
+    "content": "fn area(&self) -> f64;",
+    "end_line": 28,
+    "language": "rust",
+    "metadata": {
+      "name": "area",
+      "node_type": "function_signature_item",
+      "parent_name": "Shape",
+      "parent_type": "class",
+      "relationships": []
+    },
+    "start_line": 28,
+    "type": "function_signature_item"
+  },
+  {
     "content": "// Nested module -- exercises mod_item container traversal (children surface\n// as their own chunks) and the namespace parent_type fix (a free fn directly\n// inside a mod must not be promoted to chunk_type \"method\").\nmod geometry {\n    pub fn unit_length() -> f64 {\n        1.0\n    }\n\n    pub struct Line {\n        pub length: f64,\n    }\n\n    impl Line {\n        pub fn new(length: f64) -> Self {\n            Line { length }\n        }\n    }\n}",
     "end_line": 48,
     "language": "rust",
