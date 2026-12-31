@@ -238,6 +238,7 @@ def inject_call_edges(
                     # named "source" is silently destroyed on save/load round-trip.
                     resolver_source=edge.source,
                     resolver_confidence=edge.confidence,
+                    **({} if edge.called else {"confidence": "ambiguous"}),
                 )
                 added += 1
                 injected += 1

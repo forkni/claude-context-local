@@ -151,6 +151,12 @@ try:
         # resolver consults this map to admit a CLASS / ``__init__`` callee
         # only when the reference actually sat in call position.
         call_position_names: dict[object, set[str]]
+        # caller Node -> names as the source writes them, without their module or
+        # object: those that are called, and those that are read at all.
+        # ``self.<attr>`` also resolves to the function that made the value of
+        # the attribute, and that function is in neither.
+        called_words: dict[object, set[str]]
+        read_words: dict[object, set[str]]
 
         def __init__(
             self,
@@ -175,9 +181,40 @@ try:
             # and logging them twice more.
             self._prescan_syntax_failed: set[str] = set()
             self.call_position_names = {}
+            self.called_words = {}
+            self.read_words = {}
+            # ``from m import f as g``: g -> {f}
+            self._import_aliases: dict[str, set[str]] = {}
             super().__init__(filenames, root=root, logger=logger)
 
+        def _note_word(self, words: dict[object, set[str]], word: str) -> None:
+            noted = words.setdefault(self.get_node_of_current_namespace(), set())
+            noted.add(word)
+            noted |= self._import_aliases.get(word, set())
+
+        def visit_ImportFrom(self, node):  # type: ignore[override]  # noqa: N802
+            for item in node.names:
+                if item.asname:
+                    self._import_aliases.setdefault(item.asname, set()).add(item.name)
+            return super().visit_ImportFrom(node)
+
+        def visit_Name(self, node):  # type: ignore[override]  # noqa: N802
+            self._note_word(self.read_words, node.id)
+            return super().visit_Name(node)
+
+        def visit_Attribute(self, node):  # type: ignore[override]  # noqa: N802
+            # pyan does not visit the inner parts of ``self._graph.nodes``.
+            part = node
+            while isinstance(part, ast.Attribute):
+                self._note_word(self.read_words, part.attr)
+                part = part.value
+            return super().visit_Attribute(node)
+
         def visit_Call(self, node):  # type: ignore[override]  # noqa: N802
+            if isinstance(node.func, ast.Name):
+                self._note_word(self.called_words, node.func.id)
+            elif isinstance(node.func, ast.Attribute):
+                self._note_word(self.called_words, node.func.attr)
             # pyan resolves ``node.func`` through visit_Name/visit_Attribute,
             # which add the same uses edge they would for a bare reference --
             # nothing in ``uses_edges`` distinguishes ``Foo()`` from ``x: Foo``.
@@ -230,18 +267,17 @@ try:
                 name = getattr(n, "name", "") or ""
                 return name.partition(".")[0] in ANON_SCOPE_NAMES
 
-            anon = [n for n in self.call_position_names if is_anon(n)]
-            anon.sort(
-                key=lambda n: n.get_name().count("."),  # type: ignore[attr-defined]
-                reverse=True,
-            )
-            for n in anon:
-                parent = self.get_parent_node(n)
-                if parent is None or parent is n:
-                    continue
-                self.call_position_names.setdefault(parent, set()).update(
-                    self.call_position_names[n]
+            for names in (self.call_position_names, self.called_words, self.read_words):
+                anon = [n for n in names if is_anon(n)]
+                anon.sort(
+                    key=lambda n: n.get_name().count("."),  # type: ignore[attr-defined]
+                    reverse=True,
                 )
+                for n in anon:
+                    parent = self.get_parent_node(n)
+                    if parent is None or parent is n:
+                        continue
+                    names.setdefault(parent, set()).update(names[n])
 
         def _past_deadline(self) -> bool:
             if self._aborted:
@@ -734,8 +770,11 @@ class PyanResolver:
         if not isinstance(call_position, dict):
             call_position = {}
 
-        # 5-tuple: (caller_id, callee_id, line_num, is_method_call, confidence)
-        raw_edges: set[tuple[str, str, int, bool, float]] = set()
+        called_words = getattr(visitor, "called_words", None)
+        read_words = getattr(visitor, "read_words", None)
+
+        # (caller_id, callee_id, line_num, is_method_call, confidence) -> called
+        raw_edges: dict[tuple[str, str, int, bool, float], bool] = {}
         skipped = 0
 
         for caller_node, callees in visitor.uses_edges.items():
@@ -790,6 +829,23 @@ class PyanResolver:
                     skipped += 1
                     continue
 
+                # A function must be called, or at least read, under its name.
+                # The rest is attribute flow: ``self._index.add()`` counts as a
+                # use of the function that made ``self._index``. Python itself
+                # calls ``__enter__`` and the like, so those need no name.
+                word = str(getattr(callee_node, "name", ""))
+                called = True
+                if (
+                    callee_flavor != "CLASS"
+                    and not (word.startswith("__") and word.endswith("__"))
+                    and isinstance(called_words, dict)
+                    and isinstance(read_words, dict)
+                ):
+                    called = word in called_words.get(caller_node, ())
+                    if not called and word not in read_words.get(caller_node, ()):
+                        skipped += 1
+                        continue
+
                 # Drop wildcard/unresolved nodes left over from expand_unknowns
                 # that contract_nonexistents didn't fully eliminate.
                 if not getattr(callee_node, "defined", True):
@@ -817,6 +873,9 @@ class PyanResolver:
                     skipped += 1
                     continue
 
+                # Reading a property runs it.
+                called = called or ":decorated_definition:" in callee_id
+
                 # Skip self-loops (recursive calls).
                 if caller_id == callee_id:
                     skipped += 1
@@ -835,9 +894,8 @@ class PyanResolver:
                     if (caller_node, callee_node) in expanded
                     else self.base_confidence
                 )
-                raw_edges.add(
-                    (caller_id, callee_id, line_num, is_method_call, confidence)
-                )
+                key = (caller_id, callee_id, line_num, is_method_call, confidence)
+                raw_edges[key] = called or raw_edges.get(key, False)
 
         result = [
             ResolvedEdge(
@@ -847,8 +905,9 @@ class PyanResolver:
                 is_method=im,
                 source="pyan",
                 confidence=conf,
+                called=called,
             )
-            for c, t, ln, im, conf in sorted(raw_edges)
+            for (c, t, ln, im, conf), called in sorted(raw_edges.items())
         ]
         logger.info(
             "[PYAN] Resolved %d cross-module call edges (%d skipped / unmappable)",

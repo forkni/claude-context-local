@@ -186,6 +186,8 @@ Pre-validate every file with `ast.parse()` before passing to
 | **`namespace=None` phantom** | `contract_nonexistents` leaves wildcard nodes with `namespace=None` | Caller/callee `namespace is None` guards in `inject_call_edges` |
 | **`defined=False` external** | stdlib stubs and third-party symbols pyan can't locate | `defined=False` callee guard; excluded entirely |
 | **Duck-type calls** | `obj.method()` where `obj` type unknown — pyan guesses based on name | Same-name collision fallout; demoted to 0.6 or overridden by LibCST at 0.90 |
+| **Attribute flow** | `self._index.add()` counts as a use of the function that made `self._index` | Dropped: the caller must name the callee (`called_words`, `read_words`) |
+| **Passed, not called** | `Thread(target=self._run)` | Kept as `ambiguous` (`ResolvedEdge.called`) |
 
 ---
 

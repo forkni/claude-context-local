@@ -18,12 +18,14 @@ from utils.path_utils import normalize_path
 
 from .graph_storage import CodeGraphStorage, function_node
 from .schema import (
+    EDGE_ATTR_IS_METHOD,
     EDGE_ATTR_TYPE,
     NODE_ATTR_FILE,
     NODE_ATTR_NAME,
     NODE_ATTR_SPLIT_PART,
     NODE_ATTR_TYPE,
     edge_relation_type,
+    is_python_method,
 )
 from .schema import (
     is_phantom_node as _is_phantom_node,
@@ -310,11 +312,14 @@ class GraphQueryEngine:
         language = self.storage.get_node_language(target_id)
         if not language:
             return graph
+        method = is_python_method(target_id, graph.nodes.get(target_id) or {})
 
         def _can_call(source: str, target: str, key: str) -> bool:
-            return target != name_node or can_call(
-                self.storage.get_node_language(source), language
-            )
+            if target != name_node:
+                return True
+            if method and graph[source][target][key].get(EDGE_ATTR_IS_METHOD) is False:
+                return False
+            return can_call(self.storage.get_node_language(source), language)
 
         # pyrefly: ignore [missing-attribute]
         return nx.subgraph_view(graph, filter_edge=_can_call)
@@ -822,6 +827,8 @@ class GraphQueryEngine:
         results: list[RelationshipEntry] = []
         # Languages of the chunks that each name variant stands for.
         name_languages: dict[str, set[str]] = {}
+        # Name variants that stand for a Python method.
+        method_names: set[str] = set()
 
         def _variants(node_id: str) -> list[str]:
             variants = self._node_variants(node_id)
@@ -829,6 +836,10 @@ class GraphQueryEngine:
                 name_languages.setdefault(name, set()).add(
                     self.storage.get_node_language(node_id)
                 )
+                if is_python_method(
+                    node_id, self.storage.graph.nodes.get(node_id) or {}
+                ):
+                    method_names.add(name)
             return variants
 
         origin_set = set(_variants(chunk_id))
@@ -871,6 +882,13 @@ class GraphQueryEngine:
                             can_call(self.storage.get_node_language(pred), language)
                             for language in name_languages[query_node]
                         )
+                    ):
+                        continue
+                    # Nor does "close()" call a method "close".
+                    if (
+                        chosen_type == "calls"
+                        and query_node in method_names
+                        and edge_data.get(EDGE_ATTR_IS_METHOD) is False
                     ):
                         continue
 

@@ -1498,3 +1498,113 @@ class TestBuiltinFalsePositiveGuard:
             assert conf != "ambiguous", f"builtin call falsely tagged ambiguous: {conf}"
         finally:
             h.teardown()
+
+
+class TestPythonBareCall:
+    """``close()`` never calls a method: only ``obj.close()`` does."""
+
+    SESSION = """class Session:
+    def close(self):
+        return 1
+
+    @property
+    def size(self):
+        return 2
+
+
+def helper():
+    return 3
+"""
+
+    def _build(self, tmp_path, use):
+        (tmp_path / "session.py").write_text(self.SESSION, encoding="utf-8")
+        (tmp_path / "use.py").write_text(use, encoding="utf-8")
+        h = _make_harness(tmp_path)
+        for name in ("session.py", "use.py"):
+            h.index_file(name)
+        h.build_graph_from_persisted()
+        return h
+
+    def _links(self, h, target):
+        """(caller's callees, callers of *target*) as a query sees them."""
+        engine = GraphQueryEngine(h.graph_storage)
+        callers = engine.get_relationships(
+            h.resolved_chunk_id(target), direction="inbound", relation_types=["calls"]
+        )
+        return h.callees_of(":function:use"), [c.chunk_id for c in callers]
+
+    @pytest.mark.parametrize(
+        ("use", "target"),
+        [
+            ("def use(close):\n    return close()\n", ":Session.close"),
+            ("def use(size):\n    return size()\n", ":Session.size"),
+        ],
+        ids=["method", "property"],
+    )
+    def test_bare_call_is_no_call_of_a_method(self, tmp_path, use, target):
+        h = self._build(tmp_path, use)
+        try:
+            callees, callers = self._links(h, target)
+            assert h.resolved_chunk_id(target) not in callees
+            assert callers == []
+        finally:
+            h.teardown()
+
+    @pytest.mark.parametrize(
+        ("use", "target"),
+        [
+            ("def use(s):\n    return s.close()\n", ":Session.close"),
+            ("def use(s, close):\n    s.close()\n    close()\n", ":Session.close"),
+            ("def use(s, close):\n    close()\n    s.close()\n", ":Session.close"),
+            ("def use():\n    return helper()\n", ":function:helper"),
+        ],
+        ids=["method-call", "method-call-first", "bare-call-first", "function"],
+    )
+    def test_other_calls_keep_their_target(self, tmp_path, use, target):
+        """Guards the rule: these held before it too."""
+        h = self._build(tmp_path, use)
+        try:
+            callees, callers = self._links(h, target)
+            assert h.resolved_chunk_id(target) in callees
+            assert callers == [h.resolved_chunk_id(":function:use")]
+        finally:
+            h.teardown()
+
+    def test_class_body_calls_its_own_function(self, tmp_path):
+        """Guards the rule: in the body of a class the bare name is right."""
+        use = "class Table:\n    def row():\n        return 1\n\n    ROWS = row()\n"
+        h = self._build(tmp_path, use)
+        try:
+            row = h.resolved_chunk_id(":Table.row")
+            assert row in h.callees_of(":class:Table")
+        finally:
+            h.teardown()
+
+    @pytest.mark.parametrize(
+        ("receiver", "is_foreign"),
+        [
+            ("Path(p)", True),
+            ("pathlib.Path(p)", True),
+            ("str(p)", True),
+            ('f"{p}"', True),
+            ("Session()", False),
+            ("make(p)", False),
+            ("p", False),
+        ],
+        ids=["path", "module-path", "str", "f-string", "project", "function", "name"],
+    )
+    def test_method_of_a_standard_type_is_no_project_method(
+        self, tmp_path, receiver, is_foreign
+    ):
+        use = (
+            "import pathlib\nfrom pathlib import Path\n\n"
+            "from session import Session\n\n\n"
+            f"def use(p, make):\n    return {receiver}.close()\n"
+        )
+        h = self._build(tmp_path, use)
+        try:
+            callees, callers = self._links(h, ":Session.close")
+            assert (h.resolved_chunk_id(":Session.close") in callees) is not is_foreign
+            assert (callers == []) is is_foreign
+        finally:
+            h.teardown()
