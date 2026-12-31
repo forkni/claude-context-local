@@ -81,7 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Rust calls outside a function have a caller** — a function that only a static or constant calls, as in
   `static RUNNING: LazyLock<bool> = LazyLock::new(|| monitor());`, showed no caller. The caller is now the
   chunk that holds the item: the file's top-level lines, or the `impl`, `trait` or `mod` block. Calls in a
-  top-level macro such as `thread_local!` need the SCIP table. **Reindex Rust projects in full.**
+  top-level macro such as `thread_local!` need the SCIP table. A top-level static with a function inside its
+  value is not covered. **Reindex Rust projects in full.**
 
 - **Search sees all of a large Rust function**
   ([ADR-0098](docs/adr/0098-split-large-c-family-functions.md)) — a function over 100 lines is stored in

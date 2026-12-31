@@ -723,6 +723,7 @@ def test_function_called_in_a_constant_of_a_block(tmp_path, block, caller_type):
 
 
 def test_call_in_a_top_level_macro_needs_the_scip_table(tmp_path):
+    """Guards what was already right: a name in a macro alone gives no link."""
     (tmp_path / "a.rs").write_text(
         "thread_local! { static B: Cell<u8> = Cell::new(first()); }\n\n"
         "fn first() -> u8 { 1 }\n",
