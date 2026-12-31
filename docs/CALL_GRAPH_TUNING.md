@@ -604,6 +604,10 @@ function (`resolver_source="scip_macro"`). They are counted on their own line,
 the code they assert on. To hide them, pass `exclude_dirs=["tests/"]` to
 `find_connections`.
 
+What neither tier decides is matched by name. Then `x.m()` can only mean a method and `f()` never does.
+In `Q::m()`, `Q` must be the type, module or crate of the target; if no candidate fits, the links are
+`ambiguous`. A call of a local variable, a parameter or a nested function gets no link.
+
 ---
 
 ## 7. Out-of-Scope Items

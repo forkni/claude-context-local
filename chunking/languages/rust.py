@@ -7,6 +7,7 @@ from tree_sitter import Language
 from chunking.sizing import SizePolicy
 
 from ._brace_body import SplitFunctionChunker
+from ._rust_locals import RustLocals
 from .base import TreeSitterChunk
 
 
@@ -436,6 +437,7 @@ class RustChunker(SplitFunctionChunker):
         # call candidates; `edge_specs.CallSite` reads both widths.
         calls: list[tuple] = []
         instantiate_sites: list[tuple[str, int]] = []
+        local_names = RustLocals(node, lambda n: self.get_node_text(n, source))
         stack = [node]
         while stack:
             current = stack.pop()
@@ -443,7 +445,11 @@ class RustChunker(SplitFunctionChunker):
                 calls.extend(self._macro_call_candidates(current, source))
             elif current.type == "call_expression":
                 func_node = current.child_by_field_name("function")
-                if func_node is not None and not func_node.is_missing:
+                if (
+                    func_node is not None
+                    and not func_node.is_missing
+                    and not self._calls_a_local(func_node, local_names)
+                ):
                     entry = self._dispatch_call_site(func_node, source, impl_type)
                     if entry is not None:
                         calls.append(entry)
@@ -463,6 +469,16 @@ class RustChunker(SplitFunctionChunker):
         instantiate_sites.sort(key=lambda s: s[1])
         for name, line in instantiate_sites:
             _add_relationship(metadata, "instantiates", name, line)
+
+    @staticmethod
+    def _calls_a_local(func_node: Any, local_names: RustLocals) -> bool:
+        """Whether a call's `function` field is a bare local name (`RustLocals`).
+
+        A nested function can be generic: `parse::<u8>(text)`.
+        """
+        if func_node.type == "generic_function":
+            func_node = func_node.child_by_field_name("function") or func_node
+        return func_node.type == "identifier" and local_names.hides(func_node)
 
     def _macro_call_candidates(
         self, macro_node: Any, source: bytes

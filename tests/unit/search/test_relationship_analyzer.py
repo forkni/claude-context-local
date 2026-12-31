@@ -491,7 +491,11 @@ class TestEnrichCallees(TestCase):
         mock_searcher.get_by_chunk_id.assert_called_once_with(cid, warn_on_miss=False)
 
     def _recovered_callee(
-        self, kind: str, is_method: bool, callee: str = "shutdown"
+        self,
+        kind: str,
+        is_method: bool,
+        callee: str = "shutdown",
+        refused: bool = False,
     ) -> list[str]:
         """What a call of *callee*, which is no chunk, is recovered to."""
         cid = f"src/a.py:1-5:{kind}:Session.shutdown"
@@ -507,6 +511,8 @@ class TestEnrichCallees(TestCase):
         }
         entry = _make_entry(callee)
         entry.edge_data["is_method"] = is_method
+        if refused:
+            entry.edge_data["refused"] = True
         callees, *_ = analyzer._enrich_callees([entry], None)
         return [c["confidence"] for c in callees]
 
@@ -521,6 +527,9 @@ class TestEnrichCallees(TestCase):
     def test_method_call_is_recovered_to_a_method(self):
         """Guards the rule, as do the tests beside it."""
         self.assertEqual(self._recovered_callee("method", True), ["recovered"])
+
+    def test_call_known_to_mean_something_else_is_not_recovered(self):
+        self.assertEqual(self._recovered_callee("method", True, refused=True), [])
 
     def test_bare_call_is_recovered_to_a_function(self):
         self.assertEqual(self._recovered_callee("function", False), ["recovered"])

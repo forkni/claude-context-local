@@ -19,6 +19,7 @@ from utils.path_utils import normalize_path
 from .graph_storage import CodeGraphStorage, function_node
 from .schema import (
     EDGE_ATTR_IS_METHOD,
+    EDGE_ATTR_REFUSED,
     EDGE_ATTR_TYPE,
     NODE_ATTR_FILE,
     NODE_ATTR_NAME,
@@ -873,6 +874,10 @@ class GraphQueryEngine:
                     matches, chosen_type = self._resolve_entry_type(
                         edge_data, parallel_edges, relation_types
                     )
+
+                    # A call that the index knows to mean something else.
+                    if chosen_type == "calls" and edge_data.get(EDGE_ATTR_REFUSED):
+                        continue
 
                     # A call that holds only a name says nothing about a chunk
                     # that the caller's language cannot call.

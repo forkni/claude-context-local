@@ -55,7 +55,9 @@ from pathlib import Path
 
 from chunking.multi_language_chunker import MultiLanguageChunker
 from embeddings.embedder import CodeEmbedder
+from graph.graph_queries import GraphQueryEngine
 from graph.graph_storage import CodeGraphStorage
+from graph.schema import EDGE_ATTR_REFUSED
 from search.graph_integration import GraphIntegration
 from search.metadata import MetadataStore
 
@@ -565,6 +567,47 @@ class TestRustScipResolution:
             run_id = h.resolved_chunk_id("src/main.rs", "function", "run")
             stack_push = h.resolved_chunk_id("src/d.rs", "method", "push")
             assert stack_push not in _calls_of(h, run_id)
+        finally:
+            h.teardown()
+
+    def test_known_target_without_a_chunk_is_not_guessed(self, tmp_path, monkeypatch):
+        """SCIP names Beta's tick at a line that has no such chunk (a macro wrote
+        it). The ticks of other types are wrong, so none may be linked."""
+        symbols = {**_SYMBOLS, _BETA_TICK: ("tick", [("src/b.rs", 1)])}
+        h = _scip_graph(tmp_path, monkeypatch, refs=_MAIN_REFS, symbols=symbols)
+        try:
+            run_id = h.resolved_chunk_id("src/main.rs", "function", "run")
+            calls = _calls_of(h, run_id)
+            assert not any(t.endswith(".tick") for t in calls), calls
+            assert calls["tick"][EDGE_ATTR_REFUSED] is True
+        finally:
+            h.teardown()
+
+    def test_refused_name_is_no_caller_of_a_project_method(self, tmp_path, monkeypatch):
+        """`v.push(1)` on a Vec is no caller of the only project `push`."""
+        h = _scip_graph(tmp_path, monkeypatch, refs=_MAIN_REFS)
+        try:
+            run_id = h.resolved_chunk_id("src/main.rs", "function", "run")
+            stack_push = h.resolved_chunk_id("src/d.rs", "method", "push")
+            entries = GraphQueryEngine(h.graph_storage).get_relationships(
+                stack_push, direction="inbound", relation_types=["calls"]
+            )
+            assert run_id not in [e.chunk_id for e in entries]
+        finally:
+            h.teardown()
+
+    def test_name_with_an_open_call_is_not_refused(self, tmp_path, monkeypatch):
+        """Two pushes, one external and one that SCIP does not know: the name can
+        still mean a project method."""
+        main = _SCIP_WS_FILES["src/main.rs"].replace(
+            "    v.push(1);\n", "    v.push(1);\n    w.push(2);\n"
+        )
+        d = _SCIP_WS_FILES["src/d.rs"]
+        files = {"src/main.rs": main, "src/a.rs": d, "src/c.rs": d}
+        h = _scip_graph(tmp_path, monkeypatch, refs=_MAIN_REFS, files=files)
+        try:
+            run_id = h.resolved_chunk_id("src/main.rs", "function", "run")
+            assert EDGE_ATTR_REFUSED not in _calls_of(h, run_id)["push"]
         finally:
             h.teardown()
 

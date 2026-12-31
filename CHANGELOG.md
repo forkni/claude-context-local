@@ -83,6 +83,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pieces, as in C++. In a Rust project of 5,429 files, 4.7% of the function text was in no embedding; now
   it is 0.06%. The call graph is the same. **Reindex Rust projects in full.**
 
+- **A Rust call no longer links to a project function that only has the same name**
+  ([ADR-0092](docs/adr/0092-rust-scip-call-edge-tier.md)) — `round(x)` of a local closure, `x.cmp(y)` of the
+  standard library, an enum variant, and `ProcessGroup::leader()` of another crate each showed a project
+  function of that name. Now a local name gets no link, a call that is known to leave the project is no
+  caller or callee, and `Q::m()` is `exact` only if `Q` is the type, module or crate of the function. A
+  function that is called for certain once stays `exact` when another call of it is a guess.
+  **Reindex Rust projects in full.**
+
 - **Search sees all of a large Python function**
   ([ADR-0098](docs/adr/0098-split-large-c-family-functions.md)) — such a function was cut only between its
   top-level blocks, so one huge `with` or `try` stayed one piece that the embedding cannot hold. In a
