@@ -163,6 +163,10 @@ and D plus E (`evaluation/RUST_SCIP_GATE_20261124.md`, local only).
   (an enum variant, a function that a macro writes, a trait method without a
   body), so another item of that name is wrong. It now keeps only the bare-name
   edge, like an external call. The bare-name edge of a call that E or D refuses
-  has `refused: true` when no other call of that name in the caller is open.
+  has `refused: true` when no other call of that name in the caller is open. So
+  does a call whose form fits no project item of that name (`x.round()` and only
+  a free `round`). Exception: a path that D follows into the project, but not to
+  a chunk, stays open, because a trait's default method or a macro can still give
+  the item.
   `find_connections` does not take such an edge for a call of the project item
   that has the name.

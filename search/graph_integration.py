@@ -1660,26 +1660,21 @@ class GraphIntegration:
                     # free-function Rust edges (`is_method_call=False`, e.g.
                     # `Type::m`/`Self::m`/`mod::fn`) are downgraded only when
                     # the path does not name the candidate (`_rust_name_match`).
-                    downgrade_method_confidence = (
-                        is_method_call and spec.language in _C_FAMILY_LANGUAGES
-                    ) or (
-                        is_method_call
-                        and spec.language in _RUST_LANGUAGES
-                        and not _rust_qualified_resolved(
+                    if is_rust:
+                        is_guess = not _rust_qualified_resolved(
                             callee_qualified, name_to_chunk_ids
-                        )
-                    )
-                    if is_rust and not is_method_call:
-                        downgrade_method_confidence = not (
-                            _rust_qualified_resolved(
-                                callee_qualified, name_to_chunk_ids
-                            )
-                            or _rust_name_match(
+                        ) and (
+                            is_method_call
+                            or not _rust_name_match(
                                 name_to_chunk_ids.get(callee_name, []),
                                 callee_qualified,
                                 is_method_call,
                                 by_id,
                             ).certain
+                        )
+                    else:
+                        is_guess = (
+                            is_method_call and spec.language in _C_FAMILY_LANGUAGES
                         )
                     resolved = self._resolve_call_target(
                         callee_name,
@@ -1699,17 +1694,14 @@ class GraphIntegration:
                             line_number=line_number,
                             is_method_call=is_method_call,
                             is_resolved=True,
-                            confidence=(
-                                "ambiguous" if downgrade_method_confidence else "exact"
-                            ),
+                            confidence="ambiguous" if is_guess else "exact",
                         )
                         call_edges += 1
-                        if downgrade_method_confidence:
+                        if is_guess:
                             ambiguous_edges += 1
                         else:
                             resolved_edges += 1
                     else:
-                        open_names.add(callee_name)
                         ambiguous = self._get_ambiguous_candidates(
                             callee_name,
                             name_to_chunk_ids,
@@ -1722,6 +1714,14 @@ class GraphIntegration:
                             includes=caller_includes,
                             definitions=by_id,
                         )
+                        # The project has the name, but `x.round()` calls no
+                        # free function and `f()` no method.
+                        ruled_out = (
+                            is_rust
+                            and not ambiguous
+                            and bool(name_to_chunk_ids.get(callee_name))
+                        )
+                        (refused_names if ruled_out else open_names).add(callee_name)
                         if ambiguous:
                             # Edges land between spec.chunk_id and real candidate
                             # chunk nodes only — no phantom node is created here.

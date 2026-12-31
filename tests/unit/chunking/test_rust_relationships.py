@@ -498,6 +498,16 @@ def test_call_of_a_local_name_is_no_project_call(tmp_path, body):
     assert _bare_calls(tmp_path, f"fn caller() {{ {body} }}") == []
 
 
+def test_local_names_after_a_byte_order_mark_and_other_letters(tmp_path):
+    """The scopes are byte ranges: a letter of two bytes must not move them."""
+    source = (
+        "\ufeff// \u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\r\nfn caller() {\r\n"
+        '    { let round = |v| v; let s = "\u00e9\u00e9\u00e9"; round(1.0); }\r\n'
+        "    round(2.0);\r\n}\r\n"
+    )
+    assert _bare_calls(tmp_path, source) == ["round"]
+
+
 def test_call_of_a_parameter_is_no_project_call(tmp_path):
     source = "fn caller(round: impl Fn(f64) -> f64) { round(1.0); }"
     assert _bare_calls(tmp_path, source) == []
@@ -520,10 +530,12 @@ def test_call_of_a_parameter_is_no_project_call(tmp_path):
     ids=str,
 )
 def test_call_outside_the_scope_of_a_local_name_stays(tmp_path, body):
+    """Guards calls that were already right: a local name must not hide these."""
     assert _bare_calls(tmp_path, f"fn caller() {{ {body} }}") == ["round"]
 
 
 def test_constructor_in_a_pattern_hides_no_function(tmp_path):
+    """Guards the rule, as does the test above."""
     source = "fn caller() { match o { Limit => Limit(1), Some(_) => Some(2) }; }"
     assert sorted(_bare_calls(tmp_path, source)) == ["Limit", "Some"]
 

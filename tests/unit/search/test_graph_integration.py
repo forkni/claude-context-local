@@ -1855,7 +1855,7 @@ class TestWall2RustResolution(TestCase):
         self.assertEqual(kwargs.get("confidence"), "ambiguous")
 
     def test_rust_free_function_call_stays_exact_even_when_unqualified(self):
-        """`downgrade_method_confidence` is gated on `is_method_call` for
+        """The downgrade to "ambiguous" is gated on `is_method_call` for
         both families. A free-function Rust call (`is_method_call=False`,
         no `callee_qualified`) is never downgraded; it keeps the ordinary
         "exact" tag once uniquely resolved by bare name."""
@@ -1894,7 +1894,7 @@ class TestWall2RustResolution(TestCase):
         self,
     ):
         """Byte-identical: a Python method-call edge is tagged "exact" as
-        before -- the Rust half of `downgrade_method_confidence` is gated
+        before -- the Rust half of the downgrade is gated
         to `language in _RUST_LANGUAGES`, so a Python caller never reaches
         `_rust_qualified_resolved` at all."""
         graph, storage = self._make_graph()
@@ -2706,6 +2706,7 @@ def test_rust_name_match(qualified, is_method, expected, certain):
     ids=["its-type", "other-type"],
 )
 def test_rust_path_call_is_exact_only_for_its_own_type(qualified, confidence):
+    """ "its-type" guards a case that was already right."""
     storage = Mock(__len__=Mock(return_value=0))
     method = _make_result(
         _TYPE_METHOD, "method", "leader", "Group", file_path="src/group.rs"

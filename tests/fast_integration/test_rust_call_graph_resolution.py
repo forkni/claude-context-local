@@ -346,6 +346,21 @@ class TestRustUsePathResolution:
         finally:
             h.teardown()
 
+    def test_only_a_path_out_of_the_project_refuses_the_name(
+        self, tmp_path, monkeypatch
+    ):
+        """`Arc::new` is of std. `NodeState::default` is of the project without a
+        chunk: a derive or a trait can give it, so the name stays open."""
+        h = _use_path_graph(tmp_path, monkeypatch, enabled=True)
+        try:
+            calls = _calls_of(
+                h, h.resolved_chunk_id("app/src/main.rs", "function", "run")
+            )
+            assert calls["new"][EDGE_ATTR_REFUSED] is True
+            assert EDGE_ATTR_REFUSED not in calls["default"]
+        finally:
+            h.teardown()
+
     def test_missing_module_item_links_unique_crate_match(self, tmp_path, monkeypatch):
         h = _use_path_graph(tmp_path, monkeypatch, enabled=True)
         try:
@@ -596,9 +611,23 @@ class TestRustScipResolution:
         finally:
             h.teardown()
 
+    def test_method_call_is_no_caller_of_a_free_function(self, tmp_path, monkeypatch):
+        """No table: `v.push(1)` cannot mean the only `push`, a free function."""
+        files = {"src/d.rs": "pub fn push(x: i32) {}\n"}
+        h = _scip_graph(tmp_path, monkeypatch, refs=None, files=files)
+        try:
+            run_id = h.resolved_chunk_id("src/main.rs", "function", "run")
+            free_push = h.resolved_chunk_id("src/d.rs", "function", "push")
+            entries = GraphQueryEngine(h.graph_storage).get_relationships(
+                free_push, direction="inbound", relation_types=["calls"]
+            )
+            assert run_id not in [e.chunk_id for e in entries]
+        finally:
+            h.teardown()
+
     def test_name_with_an_open_call_is_not_refused(self, tmp_path, monkeypatch):
         """Two pushes, one external and one that SCIP does not know: the name can
-        still mean a project method."""
+        still mean a project method. Guards the rule of the two tests above."""
         main = _SCIP_WS_FILES["src/main.rs"].replace(
             "    v.push(1);\n", "    v.push(1);\n    w.push(2);\n"
         )

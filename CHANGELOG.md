@@ -88,8 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   standard library, an enum variant, and `ProcessGroup::leader()` of another crate each showed a project
   function of that name. Now a local name gets no link, a call that is known to leave the project is no
   caller or callee, and `Q::m()` is `exact` only if `Q` is the type, module or crate of the function. A
-  function that is called for certain once stays `exact` when another call of it is a guess.
-  **Reindex Rust projects in full.**
+  function that is called for certain once stays `exact` when another call of it is a guess
+  (every language). **Reindex Rust projects in full**; other projects get the last point at their next full index.
 
 - **Search sees all of a large Python function**
   ([ADR-0098](docs/adr/0098-split-large-c-family-functions.md)) — such a function was cut only between its

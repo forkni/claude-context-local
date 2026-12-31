@@ -189,7 +189,8 @@ class TestCodeGraphStorage:
         ids=["guess-last", "guess-first", "only-guesses"],
     )
     def test_guess_does_not_replace_a_certain_call(self, graph_storage, order):
-        """Two calls of one function share an edge: the certain one decides."""
+        """Two calls of one function share an edge: the certain one decides.
+        Only "guess-last" was wrong; the others guard the rule."""
         for line, confidence in enumerate(order, start=1):
             graph_storage.add_call_edge(
                 "a.rs:1-9:function:run",
