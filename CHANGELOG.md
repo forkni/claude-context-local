@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`search_code` finds files by a path in `file_pattern` on Windows** — an index made there stores paths with
+  `\`, so `hardware/watch.rs` or `utils/` matched nothing. Both separators now work. No reindex.
+
 - **`find_path` and indirect callers no longer rest on guessed calls** — a call that can mean several
   functions is `ambiguous`, but both followed it and showed the result as certain. In a Rust project, a path
   from the template code to the save code went through a test fixture that has a `create` too. `find_path` now

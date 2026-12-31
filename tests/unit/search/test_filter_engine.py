@@ -4,6 +4,8 @@ Tests the unified filter engine that consolidates filter logic from
 CodeIndexManager and HybridSearcher.
 """
 
+import pytest
+
 from search.filters import FilterCriteria, FilterEngine
 
 
@@ -124,6 +126,34 @@ class TestFilterEngine:
         assert engine.matches({"relative_path": "src/utils.py"}) is True
         assert engine.matches({"relative_path": "src/helpers.py"}) is True
         assert engine.matches({"relative_path": "src/main.py"}) is False
+
+    @pytest.mark.parametrize(
+        "pattern",
+        ["search/filters.py", "search\\filters.py", "search\\\\filters.py"],
+        ids=["slash", "backslash", "doubled_backslash"],
+    )
+    def test_file_pattern_ignores_the_kind_of_separator(self, pattern):
+        engine = FilterEngine.from_dict({"file_pattern": pattern})
+
+        assert engine.matches({"relative_path": "src\\search\\filters.py"}) is True
+        assert engine.matches({"relative_path": "src/search/filters.py"}) is True
+        assert engine.matches({"relative_path": "src\\search_filters.py"}) is False
+        assert (
+            engine.matches({"relative_path": "src\\search\\old\\filters.py"}) is False
+        )
+
+    def test_file_pattern_of_a_folder(self):
+        engine = FilterEngine.from_dict({"file_pattern": "utils/"})
+
+        assert engine.matches({"relative_path": "src\\utils\\a.py"}) is True
+        assert engine.matches({"relative_path": "src\\utils.py"}) is False
+
+    def test_file_pattern_of_criteria_built_directly(self):
+        """Guards: right before too, when the pattern was not normalized."""
+        engine = FilterEngine(FilterCriteria(file_pattern=["search\\filters.py"]))
+
+        assert engine.matches({"relative_path": "search\\filters.py"}) is True
+        assert engine.matches({"relative_path": "search\\other.py"}) is False
 
     def test_matches_chunk_type(self):
         """Test chunk type exact matching."""

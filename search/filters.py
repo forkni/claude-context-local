@@ -888,7 +888,7 @@ class FilterCriteria:
     Attributes:
         include_dirs: Directories to include (None means all)
         exclude_dirs: Directories to exclude (None means none)
-        file_pattern: File path patterns (substring match)
+        file_pattern: File path patterns (substring match, with "/" separators)
         chunk_type: Specific chunk type to match (function, class, method, etc.)
         tags: Tags that must be present (set intersection)
         folder_structure: Folder structure elements that must be present (set intersection)
@@ -902,6 +902,10 @@ class FilterCriteria:
     tags: set[str] | None = None
     folder_structure: set[str] | None = None
     extra_filters: dict[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        if self.file_pattern is not None:
+            self.file_pattern = [unescape_mcp_path(p) for p in self.file_pattern]
 
     @classmethod
     def from_dict(cls, filters: dict[str, Any]) -> "FilterCriteria":
@@ -1022,11 +1026,11 @@ class FilterEngine:
         ):
             return False
 
-        # 2. File pattern (substring matching)
-        if self.criteria.file_pattern and not any(
-            pattern in relative_path for pattern in self.criteria.file_pattern
-        ):
-            return False
+        # 2. File pattern (substring matching; an index made on Windows has backslashes)
+        if self.criteria.file_pattern:
+            normalized_path = normalize_path(relative_path)
+            if not any(p in normalized_path for p in self.criteria.file_pattern):
+                return False
 
         # 3. Chunk type (exact match)
         if (
