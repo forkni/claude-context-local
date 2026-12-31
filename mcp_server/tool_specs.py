@@ -790,7 +790,9 @@ uses_type, contains, docked_to, shares_tag, clones, ... — appears solely in it
 - direct_callers: list of chunks that call this symbol, each with
     - chunk_id, file, start/end lines, symbol info
     - confidence: "exact" | "recovered" | "ambiguous"
-    - resolver_source: "ast" | "pyan" | "libcst" | "lsp" (provenance)
+    - resolver_source: "ast" | "pyan" | "libcst" | "lsp" | "scip" | "scip_macro" |
+      "trait_impl" (provenance; trait_impl: the caller is the trait's method, and a call
+      through the trait can run this implementation or another one)
     - resolver_confidence: float (0.5–0.98, higher = more trusted)
 - direct_callees: list of chunks this symbol calls (outbound), same fields
 - caller_confidence / callee_confidence: breakdown (exact/recovered/ambiguous counts)

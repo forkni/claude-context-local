@@ -48,6 +48,7 @@ impl Storage for Document {
 }
 impl Document {
     fn helper(&self) {}
+    fn accept_all(&self) {}
 }
 """,
     "src/host.rs": """\
@@ -183,3 +184,45 @@ def test_method_that_leaves_the_trait_loses_its_link(project):
     assert project.links("calls", "trait_impl") == {
         ("api.rs:method:Storage.accept", "local.rs:method:Document.accept")
     }
+
+
+def test_every_variant_of_a_method_is_linked(project):
+    """`fn close` for Unix and for Windows: neither may look unused."""
+    project.edit(
+        "src/local.rs",
+        "    fn close(&self) {}\n",
+        "    #[cfg(unix)]\n    fn close(&self) {}\n"
+        "    #[cfg(windows)]\n    fn close(&self) {}\n",
+    )
+    closes = [
+        b
+        for _, b, k, d in project.storage.graph.edges(keys=True, data=True)
+        if k == "calls"
+        and d.get("resolver_source") == "trait_impl"
+        and b.endswith(".close")
+    ]
+    assert len(closes) == 2
+
+
+def test_trait_that_is_not_at_the_path_is_not_guessed(project):
+    """A macro can write `gen::Close`. The only `Close` of the crate is another."""
+    project.edit("src/lib.rs", "pub mod host;", "pub mod host;\npub mod gen;")
+    (project.root / "src/gen.rs").write_text("make_traits!();\n", encoding="utf-8")
+    project.edit(
+        "src/api.rs", "pub trait Storage", "pub trait Close {}\npub trait Storage"
+    )
+    project.edit(
+        "src/local.rs",
+        "pub struct Document;",
+        "pub struct Document;\nimpl crate::gen::Close for Document {}",
+    )
+    assert project.links("implements", "") == _IMPLEMENTS
+
+
+def test_function_of_another_library_is_no_chunk(tmp_path):
+    (tmp_path / "a.rs").write_text(
+        'extern "C" { fn open(); }\ntrait T { fn close(&self); }\n', encoding="utf-8"
+    )
+    chunks = MultiLanguageChunker(str(tmp_path)).chunk_file(str(tmp_path / "a.rs"))
+    names = [c.name for c in chunks]
+    assert "close" in names and "open" not in names

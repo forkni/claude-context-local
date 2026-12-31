@@ -1980,8 +1980,11 @@ class GraphIntegration:
             file: str, line: int, path: str, name: str, by_name: dict[str, list[str]]
         ) -> str | None:
             decision = paths.decide(file, line, name, path, by_name)
-            found = decision[1] if decision is not None else []
-            return found[0] if len(found) == 1 else None
+            # "rust_use_fallback" is the only trait of that name in the crate, not
+            # the one at the path: a macro can write another one there.
+            if decision is None or decision[0] != "rust_use" or len(decision[1]) != 1:
+                return None
+            return decision[1][0]
 
         try:
             link_trait_impls(self.storage, changes, find_trait)

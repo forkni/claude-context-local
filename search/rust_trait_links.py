@@ -14,6 +14,7 @@ project trait that only shares the name is another trait.
 import logging
 from collections import defaultdict
 from collections.abc import Callable
+from itertools import product
 from typing import TYPE_CHECKING, Any
 
 from chunking.relationships.relationship_types import RelationshipEdge, RelationshipType
@@ -129,11 +130,11 @@ def _link_methods(
     storage: "CodeGraphStorage", view: GraphView, trait: str, impl: str
 ) -> None:
     implementations = _methods(view, impl)
-    for name, declaration in _methods(view, trait).items():
-        if name in implementations:
+    for name, declarations in _methods(view, trait).items():
+        for declaration, method in product(declarations, implementations[name]):
             storage.add_call_edge(
                 caller_id=declaration,
-                callee_name=implementations[name],
+                callee_name=method,
                 line_number=int(declaration.split(":")[1].partition("-")[0]),
                 is_method_call=True,
                 is_resolved=True,
@@ -142,15 +143,17 @@ def _link_methods(
             )
 
 
-def _methods(view: GraphView, owner: str) -> dict[str, str]:
-    """The methods that an ``impl`` or trait chunk contains, by name."""
-    return {
-        view.node_attrs(edge.target)[NODE_ATTR_NAME]: edge.target
-        for edge in view.out_edges(owner)
-        if edge.key == RelationshipType.CONTAINS.value
-        and "method"
-        in (
-            view.node_attrs(edge.target).get(NODE_ATTR_TYPE),
-            view.node_attrs(edge.target).get(NODE_ATTR_SPLIT_PART),
-        )
-    }
+def _methods(view: GraphView, owner: str) -> dict[str, list[str]]:
+    """The methods that an ``impl`` or trait chunk contains, by name.
+
+    A name can have several: ``#[cfg(unix)] fn open`` beside a Windows one.
+    """
+    methods: dict[str, list[str]] = defaultdict(list)
+    for edge in view.out_edges(owner):
+        attrs = view.node_attrs(edge.target)
+        if edge.key == RelationshipType.CONTAINS.value and "method" in (
+            attrs.get(NODE_ATTR_TYPE),
+            attrs.get(NODE_ATTR_SPLIT_PART),
+        ):
+            methods[attrs[NODE_ATTR_NAME]].append(edge.target)
+    return methods
