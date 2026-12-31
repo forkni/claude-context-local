@@ -109,8 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a Python, Rust or C++ class "External or builtin type (not in index)". It now gives the class, with its
   file and lines, or names the candidates when several classes have the name. The same is true for implemented
   traits and protocols, raised and caught exceptions, and created objects. The lookup uses the name alone, not
-  the imports, and the answer says so. A Python base written with its module (`module.Base`) is still shown by
-  name only. No reindex.
+  the imports, and the answer says so. In `parent_classes`, a Python base written with its module
+  (`module.Base`) is still shown by name only. No reindex.
 
 - **File summaries name large functions** — a function that is stored in pieces was missing from the summary
   of its file. **Reindex in full** to get the new summaries.

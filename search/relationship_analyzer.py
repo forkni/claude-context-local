@@ -88,8 +88,6 @@ _CALLABLE_KINDS = frozenset(
 _CLASS_NAME_LINKS = frozenset(
     {"inherits", "implements", "raises", "catches", "instantiates"}
 )
-#: Chunks that can be a class or a function: only their text tells.
-_MAYBE_CLASS_KINDS = frozenset({"decorated_definition", "template"})
 
 
 class SharedNameError(Exception):
@@ -828,7 +826,10 @@ class RelationshipAnalyzer:
                 info["note"] = "Found by name only"
             return info
 
-        if not should_include(""):
+        candidates = [
+            c for c in same_name or () if should_include(_chunk_id_path_for_hint(c))
+        ]
+        if not should_include("") or (same_name and not candidates):
             return None
         missing = {
             "chunk_id": "",
@@ -839,11 +840,9 @@ class RelationshipAnalyzer:
             "note": "External or builtin type (not in index)",
             "resolvable": False,
         }
-        if same_name is not None:
+        if candidates:
             missing["note"] = "Several classes in the index have this name"
-            missing["candidates"] = [
-                c for c in same_name if should_include(_chunk_id_path_for_hint(c))
-            ][:MAX_SYMBOL_CANDIDATES]
+            missing["candidates"] = candidates[:MAX_SYMBOL_CANDIDATES]
         return missing
 
     def _class_named(
@@ -871,7 +870,7 @@ class RelationshipAnalyzer:
                 )
                 if c != itself
                 and can_call(language, _language_of(c))
-                and self._defines_class(c, form)
+                and self._defines_class(c)
             ]
             classes = only_definition(
                 classes, storage, None, self.searcher.get_by_chunk_id
@@ -881,24 +880,20 @@ class RelationshipAnalyzer:
                 return found
         return None
 
-    def _defines_class(self, chunk_id: str, name: str) -> bool:
-        """True when the chunk is the class *name*, and not a function."""
+    def _defines_class(self, chunk_id: str) -> bool:
+        """True when the chunk is a class or another type, and not a function."""
         parsed = ChunkId.parse(chunk_id)
-        if parsed is None or parsed.kind not in _MAYBE_CLASS_KINDS:
+        if parsed is None or parsed.kind != "decorated_definition":
             return parsed is not None and parsed.kind in _OWNER_DEFINITION_KINDS
         metadata = getattr(self.searcher.get_by_chunk_id(chunk_id), "metadata", None)
         text = metadata.get("content_preview") if isinstance(metadata, dict) else None
-        if not isinstance(text, str):
-            return False
-        if parsed.kind == "decorated_definition":
-            return bool(re.search(rf"^\s*class\s+{re.escape(name)}\b", text, re.M))
-        # Words between the keyword and the name are macros or alignas(8). A "("
-        # after the name makes it a function that returns the struct.
-        return bool(
-            re.search(
-                r"\b(?:class|struct)\s+(?:\w+(?:\([^()]*\))?\s+)*"
-                rf"{re.escape(name)}(?!\w|\s*\()",
-                text,
+        first = re.search(r"^\s*(?:async\s+)?(def|class)\s", str(text or ""), re.M)
+        if first:
+            return first[1] == "class"
+        # Long decorators can fill the stored text. Only a class has members.
+        return self.graph_engine is not None and bool(
+            self.graph_engine.get_relationships(
+                chunk_id, direction="outbound", relation_types=["contains"]
             )
         )
 

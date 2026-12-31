@@ -1786,6 +1786,7 @@ class TestLinkToANameInTheIndex:
         rel_type="inherits",
         child=CHILD,
         previews=None,
+        contains=(),
         **kwargs,
     ):
         """The answers for one link from *child* to *target*."""
@@ -1800,6 +1801,8 @@ class TestLinkToANameInTheIndex:
         storage.graph.add_edge(
             child, target, key=rel_type, type=rel_type, line_number=1
         )
+        for owner, member in contains:
+            storage.graph.add_edge(owner, member, key="contains", type="contains")
         report = analyzer.analyze_impact(chunk_id=child, **kwargs)
         return report.relationships[get_relationship_field_mapping()[rel_type][0]]
 
@@ -1839,40 +1842,57 @@ class TestLinkToANameInTheIndex:
         assert answer["chunk_id"] == base
 
     @pytest.mark.parametrize(
-        ("base", "text", "is_class"),
+        ("name", "text", "is_class"),
         [
-            ("decorated_definition:Base", "@dataclass\nclass Base(Root):\n", True),
-            ("decorated_definition:Base", "@fixture\ndef Base():\n", False),
-            ("decorated_definition:Maker.Base", "@property\n  def Base(self):", False),
-            ("template:Base", "template <class T>\nclass API Base final : R {", True),
-            ("template:Base", "template <class T>\nstruct alignas(8) Base {", True),
-            ("template:Base", "template <class T>\nT Base(T a) {", False),
-            ("template:Base", "template <class T>\nstruct Out Base(T a) {", False),
+            ("Base", "@dataclass\nclass Base(Root):\n", True),
+            ("Größe", "@dataclass\r\nclass Größe:\r\n", True),
+            ("Base", "@fixture\ndef Base():\n", False),
+            ("Base", "@fixture\nasync def Base():\n    class Base:\n", False),
+            ("Maker.Base", "@property\n    def Base(self):\n", False),
+            ("Base", "@mark.skipif(\n    reason='a long text...", False),
         ],
         ids=[
-            "decorated-class",
-            "decorated-function",
+            "class",
+            "non-ascii-name",
+            "function",
+            "function-with-a-class-of-its-name",
             "property",
-            "class-template",
-            "aligned-struct-template",
-            "function-template",
-            "function-template-returns-struct",
+            "definition-not-in-the-stored-text",
         ],
     )
-    def test_only_a_chunk_that_defines_a_class_counts(
-        self, tmp_path, base, text, is_class
+    def test_a_decorated_chunk_counts_only_as_a_class(
+        self, tmp_path, name, text, is_class
     ):
-        ending = ".py" if "decorated" in base else ".cpp"
-        chunk_id = f"src/base{ending}:3-20:{base}"
+        chunk_id = f"src/base.py:3-20:decorated_definition:{name}"
+
+        (answer,) = self._links(
+            tmp_path, [chunk_id], name.split(".")[-1], previews={chunk_id: text}
+        )
+
+        assert answer["chunk_id"] == (chunk_id if is_class else "")
+
+    def test_methods_show_that_a_decorated_chunk_is_a_class(self, tmp_path):
+        """The index stores 200 characters, and long decorators can fill them."""
+        chunk_id = "src/base.py:3-20:decorated_definition:Base"
 
         (answer,) = self._links(
             tmp_path,
             [chunk_id],
-            child=f"src/child{ending}:1-9:class:Child",
-            previews={chunk_id: text},
+            previews={chunk_id: "@app.cls(\n    memory=32768,..."},
+            contains=[(chunk_id, "src/base.py:9-20:method:Base.run")],
         )
 
-        assert answer["chunk_id"] == (chunk_id if is_class else "")
+        assert answer["chunk_id"] == chunk_id
+
+    def test_a_function_template_is_no_class(self, tmp_path):
+        """Class templates are stored as "class" or "struct" chunks."""
+        (answer,) = self._links(
+            tmp_path,
+            ["src/base.h:3-20:template:Base"],
+            child="src/child.cpp:1-9:class:Child",
+        )
+
+        assert answer["chunk_id"] == ""
 
     def test_a_python_builtin_name_is_free_in_rust(self, tmp_path):
         rust, python = "src/map.rs:3-20:trait:map", "src/map.py:3-20:class:map"
@@ -1901,6 +1921,11 @@ class TestLinkToANameInTheIndex:
         (answer,) = self._links(tmp_path, [self.BASE, other], exclude_dirs=["vendor"])
 
         assert answer["candidates"] == [self.BASE]
+
+    def test_a_name_shared_only_in_excluded_folders_is_left_out(self, tmp_path):
+        bases = ["vendor/a.py:3-20:class:Base", "vendor/b.py:3-20:class:Base"]
+
+        assert self._links(tmp_path, bases, exclude_dirs=["vendor"]) == []
 
     @pytest.mark.parametrize(
         ("indexed", "target"),

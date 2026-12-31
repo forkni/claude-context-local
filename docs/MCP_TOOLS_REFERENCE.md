@@ -1248,8 +1248,8 @@ Server startup:              0 MB VRAM (lazy loading)
 1. **Forward relationships** (parent_classes, uses_types, imports):
    - `parent_classes`, `implements_protocols`, `exceptions_raised`, `exceptions_caught` and `instantiates` give
      the class when only one class in the index has the name. When several have it, `candidates` lists up to 5
-   - The `note` "Found by name only" means that an import or a namespace can still mean another class. A Python
-     base written with its module (`module.Base`) is not looked up
+   - The `note` "Found by name only" means that an import or a namespace can still mean another class
+   - In `parent_classes`, a Python base written with its module (`module.Base`) is not looked up
    - Cannot provide file location or line details for external types (stdlib, builtins)
    - Example: `"int"`, `"User"`, `"typing.List"` are names, not resolvable symbols
 
