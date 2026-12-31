@@ -183,8 +183,8 @@ try:
             self.call_position_names = {}
             self.called_words = {}
             self.read_words = {}
-            # ``from m import f as g``: (file, g) -> {f}
-            self._import_aliases: dict[tuple[object, str], set[str]] = {}
+            # ``from m import f as g`` and ``g = f``: (file, g) -> {f}
+            self._aliases: dict[tuple[object, str], set[str]] = {}
             super().__init__(filenames, root=root, logger=logger)
 
         def _note_word(
@@ -194,15 +194,25 @@ try:
                 return
             noted = words.setdefault(self.get_node_of_current_namespace(), set())
             noted.add(word)
-            if is_name:  # an import binds a name, never an attribute
-                noted |= self._import_aliases.get((self.filename, word), set())
+            if is_name:  # an alias is a name, never an attribute
+                noted |= self._aliases.get((self.filename, word), set())
 
         def visit_ImportFrom(self, node):  # type: ignore[override]  # noqa: N802
             for item in node.names:
                 if item.asname:
                     key = (self.filename, item.asname)
-                    self._import_aliases.setdefault(key, set()).add(item.name)
+                    self._aliases.setdefault(key, set()).add(item.name)
             return super().visit_ImportFrom(node)
+
+        def visit_Assign(self, node):  # type: ignore[override]  # noqa: N802
+            value = node.value
+            if isinstance(value, (ast.Name, ast.Attribute)):
+                real = value.id if isinstance(value, ast.Name) else value.attr
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        key = (self.filename, target.id)
+                        self._aliases.setdefault(key, set()).add(real)
+            return super().visit_Assign(node)
 
         def visit_Name(self, node):  # type: ignore[override]  # noqa: N802
             self._note_word(self.read_words, node.id, is_name=True)

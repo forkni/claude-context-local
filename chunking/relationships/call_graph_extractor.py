@@ -114,6 +114,76 @@ class CallGraphExtractor:
         raise NotImplementedError("Subclasses must implement extract_calls()")
 
 
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def _own_names(scope: ast.AST) -> tuple[set[str], set[str]]:
+    """The names that a function or comprehension binds, and those it does not.
+
+    The second set has the names that stand for something outside: imported in
+    the function, or declared ``global``.
+    """
+    own: set[str] = set()
+    outside: set[str] = set()
+    if isinstance(scope, _FUNCTIONS):
+        own = {
+            a.arg for a in ast.iter_child_nodes(scope.args) if isinstance(a, ast.arg)
+        }
+        body = scope.body if isinstance(scope.body, list) else [scope.body]
+        todo: list[ast.AST] = list(body)
+    else:
+        todo = [g.target for g in getattr(scope, "generators", [])]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            own.add(node.name)
+        elif isinstance(node, _COMPREHENSIONS):
+            # Only ``:=`` binds a name outside of the comprehension.
+            own |= {n.target.id for n in ast.walk(node) if isinstance(n, ast.NamedExpr)}
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            outside |= {a.asname or a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.Global):
+            outside.update(node.names)
+        elif not isinstance(node, ast.Lambda):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                own.add(node.id)
+            elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+                own.add(node.name or "")
+            elif isinstance(node, ast.MatchMapping):
+                own.add(node.rest or "")
+            todo.extend(ast.iter_child_nodes(node))
+    return own - outside, outside
+
+
+def _calls_of_local_names(tree: ast.AST) -> set[ast.Call]:
+    """The calls ``name()`` whose name is a parameter, variable or nested function.
+
+    They call no function of the project that happens to have that name. The
+    names of a class body and of the module are not local: other code sees them.
+    """
+    found: set[ast.Call] = set()
+    todo: list[tuple[ast.AST, frozenset[str]]] = [(tree, frozenset())]
+    while todo:
+        node, local = todo.pop()
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in local
+        ):
+            found.add(node)
+        inner, body = local, None
+        if isinstance(node, (*_FUNCTIONS, *_COMPREHENSIONS)):
+            own, outside = _own_names(node)
+            inner = (local - outside) | own
+            if isinstance(node, _FUNCTIONS):
+                # Decorators and default values belong to the scope outside.
+                body = set(node.body if isinstance(node.body, list) else [node.body])
+        for child in ast.iter_child_nodes(node):
+            todo.append((child, inner if body is None or child in body else local))
+    return found
+
+
 class PythonCallGraphExtractor(CallGraphExtractor):
     """
     Extract call graph from Python source code using AST.
@@ -229,10 +299,11 @@ class PythonCallGraphExtractor(CallGraphExtractor):
         self._type_annotations.update(local_assignments)
 
         calls = []
+        local_calls = _calls_of_local_names(tree)
 
         # Walk AST to find all Call nodes
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
+            if isinstance(node, ast.Call) and node not in local_calls:
                 call_edge = self._extract_call_from_node(node, chunk_id)
                 if call_edge:
                     calls.append(call_edge)

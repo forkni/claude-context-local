@@ -1850,6 +1850,9 @@ def retry(f):
     return f
 
 
+also_make = make_index
+
+
 class Store:
     def __init__(self):
         self._index = make_index()
@@ -1897,6 +1900,13 @@ class Store:
 
     def uses_alias(self):
         return aliased()
+
+    def uses_assigned_alias(self):
+        return also_make()
+
+    def uses_local_alias(self):
+        go = self._run
+        return go()
 
     def list_in_list(self, groups):
         return [[self._run() for _ in g] for g in groups]
@@ -2028,6 +2038,12 @@ class Store:
 
     def test_an_import_alias_is_a_call(self, tmp_path: Path) -> None:
         assert self._edges(tmp_path)["Store.uses_alias", "helper"] is True
+
+    def test_an_assigned_alias_is_a_call(self, tmp_path: Path) -> None:
+        edges = self._edges(tmp_path)
+
+        assert edges["Store.uses_assigned_alias", "make_index"] is True
+        assert edges["Store.uses_local_alias", "Store._run"] is True
 
     def test_a_property_in_the_middle_of_a_chain_is_read(self, tmp_path: Path) -> None:
         assert self._edges(tmp_path)["Store.chain", "Store.size"] is True

@@ -1605,6 +1605,70 @@ def helper():
         finally:
             h.teardown()
 
+    @pytest.mark.parametrize(
+        "use",
+        [
+            "def use(helper):\n    return helper()\n",
+            "def use(*helper):\n    return helper()\n",
+            "def use(s):\n    helper = s.make\n    return helper()\n",
+            "def use(s):\n    for helper in s:\n        helper()\n",
+            "def use(s):\n    with s as helper:\n        helper()\n",
+            "def use(s):\n    return [helper() for helper in s]\n",
+            "def use():\n    def helper():\n        return 1\n\n    return helper()\n",
+            "def use(helper):\n    return lambda: [helper() for _ in 'ab']\n",
+        ],
+        ids=[
+            "parameter",
+            "star-parameter",
+            "variable",
+            "loop",
+            "with",
+            "comprehension",
+            "nested-function",
+            "outer-parameter",
+        ],
+    )
+    def test_a_local_name_is_no_function_of_the_project(self, tmp_path, use):
+        h = self._build(tmp_path, use)
+        try:
+            callees, callers = self._links(h, ":function:helper")
+            assert callees == []
+            assert callers == []
+        finally:
+            h.teardown()
+
+    @pytest.mark.parametrize(
+        "use",
+        [
+            "def use():\n    from session import helper\n\n    return helper()\n",
+            "def use(s):\n    s.helper = 1\n    return helper()\n",
+            "def use(s):\n    [helper for helper in s]\n    return helper()\n",
+            "def use():\n    def other(helper):\n        return 1\n\n    return helper()\n",
+            "def use():\n    class A:\n        helper = 1\n\n    return helper()\n",
+            "def use(a=helper()):\n    helper = 1\n    return helper\n",
+            "def use(a=lambda helper: 1):\n    return helper()\n",
+            "def use():\n    global helper\n    helper = helper()\n",
+        ],
+        ids=[
+            "imported-here",
+            "attribute",
+            "name-of-a-comprehension",
+            "parameter-of-a-nested-function",
+            "name-in-a-class-body",
+            "default-value",
+            "lambda-as-default-value",
+            "global",
+        ],
+    )
+    def test_a_name_of_another_scope_keeps_the_link(self, tmp_path, use):
+        """Guards the rule: these held before it too."""
+        h = self._build(tmp_path, use)
+        try:
+            callees, _ = self._links(h, ":function:helper")
+            assert h.resolved_chunk_id(":function:helper") in callees
+        finally:
+            h.teardown()
+
     def test_a_function_keeps_callers_when_a_method_shares_its_name(self, tmp_path):
         """Guards the rule: "main" is App.main and a function at the same depth."""
         storage = CodeGraphStorage("t", storage_dir=tmp_path)
