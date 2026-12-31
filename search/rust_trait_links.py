@@ -98,7 +98,7 @@ def link_trait_impls(
     if tried:
         logger.info(
             "[RUST_TRAITS] linked=%d impl blocks to a project trait, "
-            "other_trait_of_that_name=%d",
+            "not_linked=%d (another trait of that name, or several)",
             linked,
             tried - linked,
         )

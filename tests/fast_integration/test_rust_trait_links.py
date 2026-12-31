@@ -219,6 +219,14 @@ def test_trait_that_is_not_at_the_path_is_not_guessed(project):
     assert project.links("implements", "") == _IMPLEMENTS
 
 
+def test_two_traits_at_one_path_give_no_link(project):
+    """One for Unix, one for Windows: the index cannot tell which is meant."""
+    text = (project.root / "src/api.rs").read_text(encoding="utf-8")
+    project.edit("src/api.rs", text, f"#[cfg(unix)]\n{text}\n#[cfg(windows)]\n{text}")
+    assert project.links("implements", "") == set()
+    assert project.links("calls", "trait_impl") == set()
+
+
 def test_function_of_another_library_is_no_chunk(tmp_path):
     (tmp_path / "a.rs").write_text(
         'extern "C" { fn open(); }\ntrait T { fn close(&self); }\n', encoding="utf-8"
