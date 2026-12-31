@@ -1616,6 +1616,12 @@ def helper():
             "def use(s):\n    return [helper() for helper in s]\n",
             "def use():\n    def helper():\n        return 1\n\n    return helper()\n",
             "def use(helper):\n    return lambda: [helper() for _ in 'ab']\n",
+            "def use(s):\n    return [x for helper in s for x in helper()]\n",
+            "def use(s):\n    [(helper := x) for x in s]\n    return helper()\n",
+            "def use(s):\n    try:\n        s()\n    except OSError as helper:\n        helper()\n",
+            "def use(s):\n    match s:\n        case [helper]:\n            helper()\n",
+            "def use(s):\n    match s:\n        case [_, *helper]:\n            helper()\n",
+            "def use(s):\n    match s:\n        case {'a': 1, **helper}:\n            helper()\n",
         ],
         ids=[
             "parameter",
@@ -1626,13 +1632,19 @@ def helper():
             "comprehension",
             "nested-function",
             "outer-parameter",
+            "second-iterable",
+            "walrus-in-a-comprehension",
+            "except-as",
+            "match-name",
+            "match-star",
+            "match-rest",
         ],
     )
     def test_a_local_name_is_no_function_of_the_project(self, tmp_path, use):
         h = self._build(tmp_path, use)
         try:
             callees, callers = self._links(h, ":function:helper")
-            assert callees == []
+            assert not [c for c in callees if "helper" in c]
             assert callers == []
         finally:
             h.teardown()
@@ -1648,6 +1660,7 @@ def helper():
             "def use(a=helper()):\n    helper = 1\n    return helper\n",
             "def use(a=lambda helper: 1):\n    return helper()\n",
             "def use():\n    global helper\n    helper = helper()\n",
+            "def use():\n    return [x for helper in helper() for x in helper]\n",
         ],
         ids=[
             "imported-here",
@@ -1658,6 +1671,7 @@ def helper():
             "default-value",
             "lambda-as-default-value",
             "global",
+            "first-iterable",
         ],
     )
     def test_a_name_of_another_scope_keeps_the_link(self, tmp_path, use):

@@ -1854,6 +1854,8 @@ also_make = make_index
 
 
 class Store:
+    in_class = make_index
+
     def __init__(self):
         self._index = make_index()
         self._thread = threading.Thread(target=self._run)
@@ -1907,6 +1909,26 @@ class Store:
     def uses_local_alias(self):
         go = self._run
         return go()
+
+    def alias_in_lambda(self):
+        go = self._run
+        return lambda: go()
+
+    def makes_alias(self):
+        build = make_index
+        return build()
+
+    def alias_of_other_method(self, build):
+        build()
+        self._index.append(1)
+
+    def parameter_hides_alias(self, also_make):
+        also_make()
+        self._index.append(1)
+
+    def alias_in_class_body(self):
+        in_class()
+        self._index.append(1)
 
     def list_in_list(self, groups):
         return [[self._run() for _ in g] for g in groups]
@@ -2044,6 +2066,19 @@ class Store:
 
         assert edges["Store.uses_assigned_alias", "make_index"] is True
         assert edges["Store.uses_local_alias", "Store._run"] is True
+        assert edges["Store.alias_in_lambda", "Store._run"] is True
+        assert edges["Store.makes_alias", "make_index"] is True
+
+    @pytest.mark.parametrize(
+        "caller",
+        ["alias_of_other_method", "parameter_hides_alias", "alias_in_class_body"],
+        ids=["other-method", "parameter", "class-body"],
+    )
+    def test_an_alias_counts_in_its_own_scope_only(
+        self, tmp_path: Path, caller: str
+    ) -> None:
+        """pyan links each to make_index, which made ``self._index``."""
+        assert (f"Store.{caller}", "make_index") not in self._edges(tmp_path)
 
     def test_a_property_in_the_middle_of_a_chain_is_read(self, tmp_path: Path) -> None:
         assert self._edges(tmp_path)["Store.chain", "Store.size"] is True

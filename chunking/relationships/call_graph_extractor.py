@@ -172,15 +172,23 @@ def _calls_of_local_names(tree: ast.AST) -> set[ast.Call]:
             and node.func.id in local
         ):
             found.add(node)
-        inner, body = local, None
-        if isinstance(node, (*_FUNCTIONS, *_COMPREHENSIONS)):
+        children = list(ast.iter_child_nodes(node))
+        inside: set[ast.AST] = set()
+        if isinstance(node, _FUNCTIONS):
+            # Decorators and default values belong to the scope outside.
+            inside.update(node.body if isinstance(node.body, list) else [node.body])
+        elif isinstance(node, _COMPREHENSIONS):
+            # So does the first iterable.
+            first = node.generators[0]
+            rest = [c for c in children if c is not first]
+            inside.update([*rest, first.target, *first.ifs])
+            children = [*rest, *ast.iter_child_nodes(first)]
+        inner = local
+        if inside:
             own, outside = _own_names(node)
             inner = (local - outside) | own
-            if isinstance(node, _FUNCTIONS):
-                # Decorators and default values belong to the scope outside.
-                body = set(node.body if isinstance(node.body, list) else [node.body])
-        for child in ast.iter_child_nodes(node):
-            todo.append((child, inner if body is None or child in body else local))
+        for child in children:
+            todo.append((child, inner if child in inside else local))
     return found
 
 
