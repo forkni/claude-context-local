@@ -1139,7 +1139,7 @@ Server startup:              0 MB VRAM (lazy loading)
 
 | Field | Description | Output Format |
 | ------- | ------------- | --------------- |
-| `parent_classes` | Classes this class inherits from | Name-only (may include chunk_id if resolved) |
+| `parent_classes` | Classes this class inherits from | Full chunk details if one class in the index has the name, else name and `note` |
 | `child_classes` | Classes that inherit from this class | Full chunk details |
 | `uses_types` | Types used in this function/method | Name-only (type names) |
 | `used_as_type_in` | Functions/methods that use this as a type | Full chunk details |
@@ -1152,11 +1152,24 @@ Server startup:              0 MB VRAM (lazy loading)
 {
   "parent_classes": [
     {
+      "chunk_id": "models.py:5-30:class:BaseRecord",
+      "file": "models.py",
+      "lines": "5-30",
+      "kind": "class",
+      "target_name": "BaseRecord",
+      "relationship_type": "inherits",
+      "line": 10,
+      "confidence": 1.0,
+      "note": "Found by name only"
+    },
+    {
+      "chunk_id": "",
       "target_name": "BaseModel",
       "relationship_type": "inherits",
       "line": 10,
       "confidence": 1.0,
-      "note": "Type resolution not implemented - showing name only"
+      "note": "External or builtin type (not in index)",
+      "resolvable": false
     }
   ],
   "uses_types": [
@@ -1233,13 +1246,15 @@ Server startup:              0 MB VRAM (lazy loading)
 **Known Limitations**:
 
 1. **Forward relationships** (parent_classes, uses_types, imports):
-   - Return **type/module names only**, not full chunk_ids
+   - `parent_classes`, `implements_protocols`, `exceptions_raised`, `exceptions_caught` and `instantiates` give
+     the class when only one class in the index has the name. When several have it, `candidates` lists up to 5
+   - The `note` "Found by name only" means that an import or a namespace can still mean another class
+   - In `parent_classes`, a Python base written with its module (`module.Base`) is not looked up
    - Cannot provide file location or line details for external types (stdlib, builtins)
    - Example: `"int"`, `"User"`, `"typing.List"` are names, not resolvable symbols
 
 2. **Type resolution**:
-   - If a type is defined in the project, we show the name but cannot currently resolve it to the defining chunk_id
-   - Future enhancement: TypeResolver will map names → chunk_ids for in-project symbols
+   - A class is looked up by its name, not through the imports of the file
 
 3. **External dependencies**:
    - Standard library imports (`os`, `sys`) and builtins (`int`, `str`) are tracked but not resolvable

@@ -105,6 +105,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`_Shared`, not `module._Shared`). A large Python project gains 43 such links.
   **Reindex Python projects in full.**
 
+- **`find_connections` finds a base class that is in the index** — `parent_classes` called every base class
+  of a Python, Rust or C++ class "External or builtin type (not in index)". It now gives the class, with its
+  file and lines, or names the candidates when several classes have the name. The same is true for implemented
+  traits and protocols, raised and caught exceptions, and created objects. The lookup uses the name alone, not
+  the imports, and the answer says so. In `parent_classes`, a Python base written with its module
+  (`module.Base`) is still shown by name only. No reindex.
+
 - **File summaries name large functions** — a function that is stored in pieces was missing from the summary
   of its file. **Reindex in full** to get the new summaries.
 

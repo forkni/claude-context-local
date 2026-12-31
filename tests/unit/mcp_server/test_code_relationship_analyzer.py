@@ -24,6 +24,7 @@ def mock_searcher():
     """Create a mock searcher with get_by_chunk_id method."""
     searcher = Mock()
     searcher.index_manager = Mock()
+    searcher.dense_index = None
     searcher.chunk_ids = []
     return searcher
 
@@ -35,6 +36,7 @@ def mock_graph_engine():
     engine.get_relationships.return_value = []
     engine.get_direct_successors.return_value = []
     engine.get_stats.return_value = {}
+    engine.storage = None
     return engine
 
 
@@ -1091,12 +1093,14 @@ class TestLeakPrevention:
 
         searcher = Mock()
         searcher.get_by_chunk_id.return_value = get_by_chunk_id_return
+        searcher.dense_index = None
         searcher.chunk_ids = []
 
         engine = Mock()
         engine.get_relationships.return_value = []
         engine.get_direct_successors.return_value = []
         engine.get_stats.return_value = {}
+        engine.storage = None
 
         return RelationshipAnalyzer(searcher=searcher, graph_engine=engine)
 
@@ -1766,3 +1770,232 @@ class TestOldDecoratedChunkId:
             )
 
         assert caught.value.candidates == [self.GETTER, self.SETTER]
+
+
+class TestLinkToANameInTheIndex:
+    """A link from code holds the bare name of a base class, not its chunk_id."""
+
+    CHILD = "src/child.py:1-9:class:Child"
+    BASE = "src/base.py:3-20:class:Base"
+
+    def _links(
+        self,
+        tmp_path,
+        indexed,
+        target="Base",
+        rel_type="inherits",
+        child=CHILD,
+        previews=None,
+        contains=(),
+        **kwargs,
+    ):
+        """The answers for one link from *child* to *target*."""
+        from chunking.relationships.relationship_types import (
+            get_relationship_field_mapping,
+        )
+
+        chunks = [(c, c.split(":")[-1].split(".")[-1]) for c in [child, *indexed]]
+        analyzer, storage = TestNameDoesNotMatch()._analyzer(
+            tmp_path, chunks, previews=previews
+        )
+        storage.graph.add_edge(
+            child, target, key=rel_type, type=rel_type, line_number=1
+        )
+        for owner, member in contains:
+            storage.graph.add_edge(owner, member, key="contains", type="contains")
+        report = analyzer.analyze_impact(chunk_id=child, **kwargs)
+        return report.relationships[get_relationship_field_mapping()[rel_type][0]]
+
+    @pytest.mark.parametrize(
+        "rel_type",
+        ["inherits", "implements", "raises", "catches", "instantiates"],
+        ids=str,
+    )
+    def test_the_only_definition_is_the_answer(self, tmp_path, rel_type):
+        (answer,) = self._links(tmp_path, [self.BASE], rel_type=rel_type)
+
+        assert answer["chunk_id"] == self.BASE
+        assert answer["target_name"] == "Base"
+        assert answer["note"] == "Found by name only"
+
+    def test_a_function_of_that_name_does_not_count(self, tmp_path):
+        function = "src/make.py:3-20:function:Base"
+
+        (answer,) = self._links(tmp_path, [function, self.BASE])
+
+        assert answer["chunk_id"] == self.BASE
+
+    def test_a_class_can_extend_another_class_of_its_name(self, tmp_path):
+        base = "src/base.py:3-20:class:Child"
+
+        (answer,) = self._links(tmp_path, [base], "Child")
+
+        assert answer["chunk_id"] == base
+
+    def test_template_arguments_are_no_part_of_the_class_name(self, tmp_path):
+        base = "src/base.h:3-20:struct:Base"
+
+        (answer,) = self._links(
+            tmp_path, [base], "Base<int>", child="src/child.cpp:1-9:class:Child"
+        )
+
+        assert answer["chunk_id"] == base
+
+    @pytest.mark.parametrize(
+        ("name", "text", "is_class"),
+        [
+            ("Base", "@dataclass\nclass Base(Root):\n", True),
+            ("Größe", "@dataclass\r\nclass Größe:\r\n", True),
+            ("Base", "@fixture\ndef Base():\n", False),
+            ("Base", "@fixture\nasync def Base():\n    class Base:\n", False),
+            ("Maker.Base", "@property\n    def Base(self):\n", False),
+            ("Base", "@mark.skipif(\n    reason='a long text...", False),
+        ],
+        ids=[
+            "class",
+            "non-ascii-name",
+            "function",
+            "function-with-a-class-of-its-name",
+            "property",
+            "definition-not-in-the-stored-text",
+        ],
+    )
+    def test_a_decorated_chunk_counts_only_as_a_class(
+        self, tmp_path, name, text, is_class
+    ):
+        chunk_id = f"src/base.py:3-20:decorated_definition:{name}"
+
+        (answer,) = self._links(
+            tmp_path, [chunk_id], name.split(".")[-1], previews={chunk_id: text}
+        )
+
+        assert answer["chunk_id"] == (chunk_id if is_class else "")
+
+    def test_methods_show_that_a_decorated_chunk_is_a_class(self, tmp_path):
+        """The index stores 200 characters, and long decorators can fill them."""
+        chunk_id = "src/base.py:3-20:decorated_definition:Base"
+
+        (answer,) = self._links(
+            tmp_path,
+            [chunk_id],
+            previews={chunk_id: "@app.cls(\n    memory=32768,..."},
+            contains=[(chunk_id, "src/base.py:9-20:method:Base.run")],
+        )
+
+        assert answer["chunk_id"] == chunk_id
+
+    def test_a_function_template_is_no_class(self, tmp_path):
+        """Class templates are stored as "class" or "struct" chunks."""
+        (answer,) = self._links(
+            tmp_path,
+            ["src/base.h:3-20:template:Base"],
+            child="src/child.cpp:1-9:class:Child",
+        )
+
+        assert answer["chunk_id"] == ""
+
+    @pytest.mark.parametrize("rel_type", ["implements", "inherits"], ids=str)
+    @pytest.mark.parametrize("kind", ["struct", "enum"], ids=str)
+    def test_only_a_trait_can_be_implemented_in_rust(self, tmp_path, kind, rel_type):
+        """ "impl Drop for X" means the standard trait, not a struct Drop."""
+        other, trait = f"src/a.rs:3-9:{kind}:Drop", "src/b.rs:3-9:trait:Drop"
+        link = {
+            "target": "Drop",
+            "rel_type": rel_type,
+            "child": "src/x.rs:1-9:impl:X",
+        }
+
+        (alone,) = self._links(tmp_path / "alone", [other], **link)
+        (both,) = self._links(tmp_path / "both", [other, trait], **link)
+
+        assert alone["chunk_id"] == ""
+        assert both["chunk_id"] == trait
+
+    def test_a_rust_struct_can_be_created(self, tmp_path):
+        """The rule for traits is not for created objects."""
+        struct = "src/a.rs:3-9:struct:Drop"
+
+        (answer,) = self._links(
+            tmp_path, [struct], "Drop", "instantiates", "src/x.rs:1-9:function:x"
+        )
+
+        assert answer["chunk_id"] == struct
+
+    def test_a_cpp_enum_is_no_base_class(self, tmp_path):
+        (answer,) = self._links(
+            tmp_path, ["src/a.h:3-9:enum:Base"], child="src/x.cpp:1-9:class:X"
+        )
+
+        assert answer["chunk_id"] == ""
+
+    def test_a_python_builtin_name_is_free_in_rust(self, tmp_path):
+        rust, python = "src/map.rs:3-20:trait:map", "src/map.py:3-20:class:map"
+
+        (in_rust,) = self._links(
+            tmp_path / "rust", [rust], "map", child="src/a.rs:1-9:trait:Child"
+        )
+        (in_python,) = self._links(tmp_path / "python", [python], "map")
+
+        assert in_rust["chunk_id"] == rust
+        assert in_python["chunk_id"] == ""
+
+    def test_shared_name_says_so_and_names_no_class(self, tmp_path):
+        other = "src/other.py:3-20:class:Base"
+
+        (answer,) = self._links(tmp_path, [self.BASE, other])
+
+        assert answer["chunk_id"] == ""
+        assert answer["resolvable"] is False
+        assert answer["note"] == "Several classes in the index have this name"
+        assert sorted(answer["candidates"]) == [self.BASE, other]
+
+    def test_an_excluded_folder_gives_no_candidate(self, tmp_path):
+        other = "vendor/other.py:3-20:class:Base"
+
+        (answer,) = self._links(tmp_path, [self.BASE, other], exclude_dirs=["vendor"])
+
+        assert answer["candidates"] == [self.BASE]
+
+    def test_a_name_shared_only_in_excluded_folders_is_left_out(self, tmp_path):
+        bases = ["vendor/a.py:3-20:class:Base", "vendor/b.py:3-20:class:Base"]
+
+        assert self._links(tmp_path, bases, exclude_dirs=["vendor"]) == []
+
+    @pytest.mark.parametrize(
+        ("indexed", "target"),
+        [
+            ("src/base.py:3-20:class:BaseModel", "Base"),
+            ("src/base.py:3-20:class:Base", "lib.Base"),
+            ("src/base.py:3-20:function:Base", "Base"),
+            ("src/base.py:3-20:method:Maker.Base", "Base"),
+            ("src/base.rs:3-20:struct:Base", "Base"),
+            ("src/child.py:20-30:class:Other", "Child"),
+        ],
+        ids=[
+            "longer-name",
+            "name-in-another-module",
+            "function",
+            "method",
+            "other-language",
+            "the-class-itself",
+        ],
+    )
+    def test_another_symbol_is_no_base_class(self, tmp_path, indexed, target):
+        """Guards the lookup by name: without that lookup, these hold too."""
+        (answer,) = self._links(tmp_path, [indexed], target)
+
+        assert answer["chunk_id"] == ""
+        assert "not in index" in answer["note"]
+
+    def test_a_raised_variable_is_not_the_function_of_that_name(self, tmp_path):
+        """Guards the lookup by name, as above."""
+        function = "src/fake.py:3-4:function:err"
+
+        (answer,) = self._links(tmp_path, [function], "err", "raises")
+
+        assert answer["chunk_id"] == ""
+
+    def test_base_class_in_an_excluded_folder_is_left_out(self, tmp_path):
+        base = "vendor/base.py:3-20:class:Base"
+
+        assert self._links(tmp_path, [base], exclude_dirs=["vendor"]) == []
