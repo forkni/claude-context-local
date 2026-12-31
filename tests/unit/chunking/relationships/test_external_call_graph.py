@@ -1862,6 +1862,17 @@ class Store:
     def size(self):
         return 2
 
+    @property
+    def limit(self):
+        return 4
+
+    @limit.setter
+    def limit(self, value):
+        self._limit = value
+
+    def reads_limit(self):
+        return self.limit
+
     def add(self):
         self._index.append(1)
 
@@ -1942,7 +1953,11 @@ class Store:
         assert self._edges(tmp_path)["Store.__init__", "Store._run"] is False
 
     def test_only_a_property_is_called_by_reading_it(self, tmp_path: Path) -> None:
-        assert self._edges(tmp_path)["Store.passes_decorated", "Store._again"] is False
+        edges = self._edges(tmp_path)
+
+        assert edges["Store.passes_decorated", "Store._again"] is False
+        # pyan keeps the last definition of the name, here the setter.
+        assert edges["Store.reads_limit", "Store.limit"] is True
 
     def test_an_alias_counts_in_its_own_file_only(self, tmp_path: Path) -> None:
         """``Store.add`` calls ``append``, which means make_index in c.py."""

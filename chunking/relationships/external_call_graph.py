@@ -628,12 +628,17 @@ def _node_to_raw_chunk_id(
 
 
 def _is_property(node: object) -> bool:
-    """True when reading the name of the pyan *node* runs it."""
+    """True when reading the name of the pyan *node* runs it.
+
+    Of a property with a setter, pyan keeps the last definition: ``@x.setter``.
+    """
     decorators = getattr(getattr(node, "ast_node", None), "decorator_list", None)
     if not isinstance(decorators, list):
         return False
     return any(
-        getattr(d, "attr", getattr(d, "id", "")).endswith("property")
+        getattr(d, "attr", getattr(d, "id", "")).endswith(
+            ("property", "setter", "deleter")
+        )
         for d in decorators
     )
 

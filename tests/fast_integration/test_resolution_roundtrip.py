@@ -1597,6 +1597,7 @@ def helper():
     def test_only_the_body_of_the_class_calls_its_functions_bare(
         self, tmp_path, use, caller, target, is_call
     ):
+        """The own-class case guards the rule: its link was there before it."""
         h = self._build(tmp_path, use)
         try:
             called = h.resolved_chunk_id(target) in h.callees_of(caller)
@@ -1605,7 +1606,7 @@ def helper():
             h.teardown()
 
     def test_a_function_keeps_callers_when_a_method_shares_its_name(self, tmp_path):
-        """ "main" stands for App.main and for the function at the same depth."""
+        """Guards the rule: "main" is App.main and a function at the same depth."""
         storage = CodeGraphStorage("t", storage_dir=tmp_path)
         target = "a.py:1-2:function:target"
         function, method = "b.rs:1-2:function:main", "c.py:3-4:method:App.main"
