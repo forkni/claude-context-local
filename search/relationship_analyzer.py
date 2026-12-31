@@ -24,7 +24,12 @@ from chunking.language_registry import (
 )
 from graph.graph_queries import GraphQueryEngine, RelationshipEntry, TraversalBudget
 from graph.graph_storage import function_node
-from graph.schema import NODE_ATTR_SPLIT_PART, is_phantom_node
+from graph.schema import (
+    EDGE_ATTR_IS_METHOD,
+    NODE_ATTR_SPLIT_PART,
+    is_phantom_node,
+    is_python_method,
+)
 from search.chunk_id import ChunkId, dedup_key, derive_symbol_hint
 from search.exceptions import AmbiguousSymbolError, SearchError, SymbolNotFoundError
 from search.filters import (
@@ -1119,6 +1124,13 @@ class RelationshipAnalyzer:
                     )
                 ):
                     recovered = None
+                if (
+                    recovered is not None
+                    and ":" not in callee_id
+                    and entry.edge_data.get(EDGE_ATTR_IS_METHOD) is False
+                    and self._is_python_method(recovered[1])
+                ):
+                    recovered = None  # "close()" does not call a method "close"
                 if recovered is not None:
                     result2, cid2 = recovered
                     d = self._result_to_dict(result2, cid2)
@@ -1148,6 +1160,12 @@ class RelationshipAnalyzer:
             recovered_count,
             ambiguous_count,
             unresolved,
+        )
+
+    def _is_python_method(self, chunk_id: str) -> bool:
+        storage = self._graph_storage()
+        return storage is not None and is_python_method(
+            chunk_id, GraphView(storage).node_attrs(chunk_id) or {}
         )
 
     def _recover_edge_end(

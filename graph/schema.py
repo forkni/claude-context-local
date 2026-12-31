@@ -153,6 +153,19 @@ DEFAULT_EDGE_WEIGHTS: dict[str, float] = {
 }
 
 
+def is_python_method(chunk_id: str, attrs: Mapping[str, Any]) -> bool:
+    """True when the node is a method or a property of a Python class.
+
+    ``close()`` never calls one: only ``obj.close()`` does.
+    """
+    if attrs.get(NODE_ATTR_LANGUAGE) != "python":
+        return False
+    kind = attrs.get(NODE_ATTR_SPLIT_PART) or attrs.get(NODE_ATTR_TYPE)
+    if kind == "decorated_definition":
+        return "." in chunk_id.split(":")[-1]
+    return kind == "method"
+
+
 def is_phantom_node(node_data: Mapping[str, Any]) -> bool:
     """True for placeholder symbol nodes (unresolved call/symbol targets).
 

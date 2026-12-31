@@ -73,6 +73,8 @@ class ResolvedEdge:
         confidence: Numeric precedence for this resolver (higher = more trusted).
             Used by :func:`run_resolvers` to pick the authoritative version when
             multiple resolvers produce an edge for the same (caller, callee) pair.
+        called: False when the caller only names the callee, as in
+            ``Thread(target=self._run)``. Such an edge is stored as ``"ambiguous"``.
     """
 
     caller_id: str
@@ -81,6 +83,7 @@ class ResolvedEdge:
     is_method: bool
     source: str
     confidence: float
+    called: bool = True
 
 
 # ---------------------------------------------------------------------------

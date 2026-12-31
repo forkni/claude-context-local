@@ -1622,11 +1622,11 @@ class TestClassCalleeCallPositionGate:
         )
         assert callee in seen, "CLASS callee in call position must reach mapping"
 
-    def test_fake_function_callee_unaffected_by_gate(
+    def test_fake_function_callee_passes_without_word_maps(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Plain callable callees are not gated (pyan only records those on
-        call/reference sites the resolver already trusted)."""
+        """A visitor without ``called_words`` cannot say that the function is
+        not called (see ``TestFunctionCalleeIsNamed`` for the gate)."""
         caller = _make_pyan_node("FUNCTION", namespace="pkg")
         callee = _make_pyan_node("FUNCTION", namespace="pkg")
         callee.name = "helper"
@@ -1831,3 +1831,203 @@ class TestPostprocessorApiMismatchGuard:
                 "postprocessor" in rec.message and rec.levelno == _logging.WARNING
                 for rec in caplog.records
             )
+
+
+@requires_pyan
+class TestFunctionCalleeIsNamed:
+    """pyan links a caller to functions that it does not call."""
+
+    SOURCE = """import threading
+
+from pkg.a import helper as aliased
+
+
+def make_index():
+    return []
+
+
+def retry(f):
+    return f
+
+
+class Store:
+    def __init__(self):
+        self._index = make_index()
+        self._thread = threading.Thread(target=self._run)
+
+    def _run(self):
+        return 1
+
+    @property
+    def size(self):
+        return 2
+
+    @property
+    def limit(self):
+        return 4
+
+    @limit.setter
+    def limit(self, value):
+        self._limit = value
+
+    def reads_limit(self):
+        return self.limit
+
+    def add(self):
+        self._index.append(1)
+
+    def direct(self):
+        return self._run()
+
+    def in_comprehension(self):
+        return [self._run() for _ in range(3)]
+
+    def reads_property(self):
+        return self.size
+
+    def chain(self):
+        return self.size.real.bit_length()
+
+    @retry
+    def _again(self):
+        return 3
+
+    def passes_decorated(self):
+        return threading.Thread(target=self._again)
+
+    def uses_alias(self):
+        return aliased()
+
+    def list_in_list(self, groups):
+        return [[self._run() for _ in g] for g in groups]
+
+    def lambda_in_lambda(self):
+        return lambda: lambda: self._run()
+
+    def list_in_lambda(self):
+        return lambda: [self._run() for _ in "abc"]
+
+    def calls_and_passes(self):
+        def later():
+            return threading.Thread(target=self._run)
+
+        self._run()
+        return later
+"""
+
+    def _edges(self, tmp_path: Path) -> dict[tuple[str, str], bool]:
+        """(caller name, callee name) -> called."""
+        import ast
+        import logging
+
+        pkg = tmp_path / "pkg"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+        files = {
+            "pkg/a.py": "def helper():\n    return 1\n",
+            "pkg/b.py": self.SOURCE,
+            # "append" is another name for make_index in this file only.
+            "pkg/c.py": "from pkg import b\nfrom pkg.b import make_index as append\n\n\n"
+            "def other_file():\n    return append()\n\n\n"
+            "class Box:\n    def __init__(self):\n        self._items = b.make_index()\n\n"
+            "    def put(self):\n        self._items.append(1)\n",
+        }
+        lines: dict[str, list[tuple[int, int, str]]] = {}
+        for name, text in files.items():
+            (tmp_path / name).write_text(text, encoding="utf-8")
+            tree = ast.parse(text)
+            nodes = [("", n) for n in tree.body]
+            nodes += [
+                (f"{c.name}.", n)
+                for c in tree.body
+                if isinstance(c, ast.ClassDef)
+                for n in c.body
+            ]
+            for prefix, n in nodes:
+                if isinstance(n, ast.FunctionDef):
+                    start = min([n.lineno, *(d.lineno for d in n.decorator_list)])
+                    kind = "decorated_definition" if n.decorator_list else "function"
+                    span = (start, n.end_lineno or start)
+                    chunk_id = f"{name}:{span[0]}-{span[1]}:{kind}:{prefix}{n.name}"
+                    lines.setdefault(name, []).append((*span, chunk_id))
+        edges = PyanResolver().resolve(tmp_path, lines, logging.getLogger("t"))
+        return {
+            (e.caller_id.split(":")[-1], e.callee_id.split(":")[-1]): e.called
+            for e in edges
+        }
+
+    def test_only_a_named_function_is_a_callee(self, tmp_path: Path) -> None:
+        edges = self._edges(tmp_path)
+
+        assert ("Store.add", "make_index") not in edges
+        assert edges["Store.__init__", "make_index"] is True
+        assert edges["Store.direct", "Store._run"] is True
+        assert edges["Store.in_comprehension", "Store._run"] is True
+        assert edges["Store.reads_property", "Store.size"] is True
+
+    def test_a_function_that_is_only_passed_on_is_not_called(
+        self, tmp_path: Path
+    ) -> None:
+        assert self._edges(tmp_path)["Store.__init__", "Store._run"] is False
+
+    def test_only_a_property_is_called_by_reading_it(self, tmp_path: Path) -> None:
+        edges = self._edges(tmp_path)
+
+        assert edges["Store.passes_decorated", "Store._again"] is False
+        # pyan keeps the last definition of the name, here the setter.
+        assert edges["Store.reads_limit", "Store.limit"] is True
+
+    def test_an_alias_counts_in_its_own_file_only(self, tmp_path: Path) -> None:
+        """``Store.add`` calls ``append``, which means make_index in c.py."""
+        edges = self._edges(tmp_path)
+
+        assert edges["other_file", "make_index"] is True
+        assert ("Store.add", "make_index") not in edges
+
+    def test_an_alias_is_no_attribute(self, tmp_path: Path) -> None:
+        """``self._items.append`` is not the name that the import binds."""
+        edges = self._edges(tmp_path)
+
+        assert edges["Box.__init__", "make_index"] is True
+        assert ("Box.put", "make_index") not in edges
+
+    @pytest.mark.parametrize(
+        "caller",
+        ["list_in_list", "lambda_in_lambda", "list_in_lambda"],
+        ids=["list-in-list", "lambda-in-lambda", "list-in-lambda"],
+    )
+    def test_a_call_in_nested_anonymous_scopes(
+        self, tmp_path: Path, caller: str
+    ) -> None:
+        assert self._edges(tmp_path)[f"Store.{caller}", "Store._run"] is True
+
+    def test_a_call_counts_before_a_mention(self, tmp_path: Path) -> None:
+        """The nested function, in the same chunk, only passes ``_run`` on."""
+        import logging
+
+        self._edges(tmp_path)
+        lines = {
+            "pkg/b.py": [
+                (start, end, f"pkg/b.py:{start}-{end}:method:Store.{name}")
+                for name, start, end in self._spans("_run", "calls_and_passes")
+            ]
+        }
+        edges = PyanResolver().resolve(tmp_path, lines, logging.getLogger("t"))
+
+        assert {e.is_method for e in edges} == {True, False}
+        assert all(e.called for e in edges)
+
+    def _spans(self, *names: str) -> list[tuple[str, int, int]]:
+        import ast
+
+        return [
+            (n.name, n.lineno, n.end_lineno or n.lineno)
+            for n in ast.walk(ast.parse(self.SOURCE))
+            if isinstance(n, ast.FunctionDef) and n.name in names
+        ]
+
+    def test_an_import_alias_is_a_call(self, tmp_path: Path) -> None:
+        assert self._edges(tmp_path)["Store.uses_alias", "helper"] is True
+
+    def test_a_property_in_the_middle_of_a_chain_is_read(self, tmp_path: Path) -> None:
+        assert self._edges(tmp_path)["Store.chain", "Store.size"] is True

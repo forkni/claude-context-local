@@ -105,6 +105,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`_Shared`, not `module._Shared`). A large Python project gains 43 such links.
   **Reindex Python projects in full.**
 
+- **Fewer wrong callers and callees in Python** — three kinds of call link were not in the source.
+  pyan linked a function to code that only made the value of an attribute: such a link is gone, and a
+  function that is only passed on (`target=self._run`) is `ambiguous`, not `exact`. A bare `close()` no
+  longer means a method `close`; in a TouchDesigner project each `op(...)` was linked to every method of
+  that name. `Path(...).resolve()` and other calls on standard-library objects no longer mean a project
+  method. A link that the language server confirms is `exact`, also when the name alone was ambiguous;
+  such links were hidden by default. **Reindex Python projects in full:** until then, a caller with both `close()` and `x.close()`
+  can be missing from the callers of the method.
+
 - **`find_connections` finds a base class that is in the index** — `parent_classes` called every base class
   of a Python, Rust or C++ class "External or builtin type (not in index)". It now gives the class, with its
   file and lines, or names the candidates when several classes have the name. The same is true for implemented

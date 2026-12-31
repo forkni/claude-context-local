@@ -992,6 +992,36 @@ def _index_names(
     return name_maps
 
 
+def _not_methods(
+    candidates: list[str],
+    caller: "_BuildSpec | None",
+    definitions: "Mapping[str, _BuildSpec]",
+) -> list[str]:
+    """*candidates* that a bare Python call ``name()`` can mean.
+
+    Only ``obj.name()`` calls a method. The body of a class can call its own
+    functions by their bare name.
+    """
+
+    def _is_method(chunk_id: str) -> bool:
+        spec = definitions.get(chunk_id)
+        if spec is None or not spec.parent_name:
+            return False
+        if (
+            caller is not None
+            and caller.name == spec.parent_name
+            and caller.chunk_type in ("class", "decorated_definition")
+            and caller.chunk_id.split(":")[0] == chunk_id.split(":")[0]
+        ):
+            return False
+        return (spec.split_part or spec.chunk_type) in (
+            "method",
+            "decorated_definition",
+        )
+
+    return [c for c in candidates if not _is_method(c)]
+
+
 def _rust_locations(
     definitions: "Iterable[_BuildSpec]",
 ) -> dict[str, tuple[str, int, int, str]]:
@@ -1406,7 +1436,9 @@ class GraphIntegration:
         name_maps = _index_names(definitions)
         includes_by_file = _index_includes(definitions)
         by_id = {
-            d.chunk_id: d for d in definitions if d.language in _C_FAMILY_LANGUAGES
+            d.chunk_id: d
+            for d in definitions
+            if d.language in _C_FAMILY_LANGUAGES or d.language == "python"
         }
         rust_chunks = _rust_locations(definitions) if use_paths_on or scip_on else None
 
@@ -2130,6 +2162,8 @@ class GraphIntegration:
             return None
 
         candidates = name_to_chunk_ids.get(callee_name, [])
+        if language == "python" and not is_method_call:
+            candidates = _not_methods(candidates, caller, definitions or {})
 
         # C-family: the symbol nearest to the call, then its definition
         # (Wall-2 item 4, prefer-definition). See _c_family_choice. Also for
@@ -2378,6 +2412,8 @@ class GraphIntegration:
             cap is given.
         """
         candidates = list(name_to_chunk_ids.get(callee_name, []))
+        if language == "python" and not is_method_call:
+            candidates = _not_methods(candidates, caller, definitions or {})
         if candidates and language in _C_FAMILY_LANGUAGES:
             _, candidates = self._c_family_choice(
                 callee_name,

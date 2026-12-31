@@ -11,7 +11,9 @@ step to piggyback on, unlike Python's ``ast``-based walk. A future C/C++ tier
 """
 
 import ast
+import builtins
 import logging
+import sys
 from dataclasses import dataclass
 from typing import Any
 
@@ -389,6 +391,10 @@ class PythonCallGraphExtractor(CallGraphExtractor):
                     type_name = self._type_annotations[attr_key]
                     return f"{type_name}.{method_name}"
 
+            known_type = self._standard_type(receiver)
+            if known_type:
+                return f"{known_type}.{method_name}"
+
             # Regular method call - return bare method name
             return method_name
 
@@ -414,6 +420,35 @@ class PythonCallGraphExtractor(CallGraphExtractor):
                 f"Skipping call extraction."
             )
             return None
+
+    def _standard_type(self, receiver: ast.AST) -> str | None:
+        """The type of a literal, or of ``Path(...)`` and the like, else None.
+
+        Only builtin and standard-library types: a class of the project can
+        inherit the method, and its base class is not known here.
+        """
+        if isinstance(receiver, ast.JoinedStr):
+            return "str"
+        if isinstance(receiver, ast.Constant):
+            return type(receiver.value).__name__
+        if not isinstance(receiver, ast.Call):
+            return None
+        made_by = receiver.func
+        if isinstance(made_by, ast.Name):
+            qualified = self._imports.get(made_by.id)
+            if qualified is None:
+                is_type = isinstance(getattr(builtins, made_by.id, None), type)
+                # "type(self)" is the class of self, often one of the project.
+                return made_by.id if is_type and made_by.id != "type" else None
+        elif isinstance(made_by, ast.Attribute) and isinstance(made_by.value, ast.Name):
+            module = self._imports.get(made_by.value.id)
+            qualified = f"{module}.{made_by.attr}" if module else ""
+        else:
+            return None
+        module, _, name = qualified.rpartition(".")
+        if module.split(".")[0] in sys.stdlib_module_names and name[:1].isupper():
+            return name
+        return None
 
     def extract_calls_from_ast_node(
         self, ast_node: ast.AST, chunk_id: str

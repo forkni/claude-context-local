@@ -347,19 +347,26 @@ _B_RUN = "b.py:1-9:method:B.run"
 
 
 def _calls_by_name(storage, callers, targets, name="run"):
-    """Real nodes for *callers* and *targets*; each caller calls the bare *name*."""
+    """Real nodes for *callers* and *targets*; each caller has ``x.name()``."""
     for chunk_id, language in [*callers, *targets]:
         path, _, kind, qualified = chunk_id.split(":")
         bare = qualified.split(".")[-1]
         storage.add_node(chunk_id, bare, kind, path, language=language)
     for chunk_id, _ in callers:
-        storage.add_call_edge(chunk_id, name)
+        storage.add_call_edge(chunk_id, name, is_method_call=True)
 
 
 def test_call_by_name_is_no_path_to_a_shared_name(query_engine, graph_storage):
     _calls_by_name(
         graph_storage, [(_MAIN, "python")], [(_A_RUN, "python"), (_B_RUN, "python")]
     )
+
+    assert query_engine.find_path(_MAIN, _A_RUN) is None
+
+
+def test_bare_call_is_no_path_to_a_method(query_engine, graph_storage):
+    _calls_by_name(graph_storage, [], [(_MAIN, "python"), (_A_RUN, "python")])
+    graph_storage.add_call_edge(_MAIN, "run", is_method_call=False)
 
     assert query_engine.find_path(_MAIN, _A_RUN) is None
 

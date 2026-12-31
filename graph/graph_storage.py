@@ -428,6 +428,11 @@ class CodeGraphStorage:
                 },
             )
 
+        if not is_resolved and self.graph.has_edge(caller_id, callee_name, "calls"):
+            # One edge holds every call of this name, "close()" and "x.close()".
+            old = self.graph.edges[caller_id, callee_name, "calls"]
+            is_method_call = is_method_call or bool(old.get(EDGE_ATTR_IS_METHOD))
+
         self.graph.add_edge(
             caller_id,
             callee_name,
