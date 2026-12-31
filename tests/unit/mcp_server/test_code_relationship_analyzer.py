@@ -1894,6 +1894,40 @@ class TestLinkToANameInTheIndex:
 
         assert answer["chunk_id"] == ""
 
+    @pytest.mark.parametrize("rel_type", ["implements", "inherits"], ids=str)
+    @pytest.mark.parametrize("kind", ["struct", "enum"], ids=str)
+    def test_only_a_trait_can_be_implemented_in_rust(self, tmp_path, kind, rel_type):
+        """ "impl Drop for X" means the standard trait, not a struct Drop."""
+        other, trait = f"src/a.rs:3-9:{kind}:Drop", "src/b.rs:3-9:trait:Drop"
+        link = {
+            "target": "Drop",
+            "rel_type": rel_type,
+            "child": "src/x.rs:1-9:impl:X",
+        }
+
+        (alone,) = self._links(tmp_path / "alone", [other], **link)
+        (both,) = self._links(tmp_path / "both", [other, trait], **link)
+
+        assert alone["chunk_id"] == ""
+        assert both["chunk_id"] == trait
+
+    def test_a_rust_struct_can_be_created(self, tmp_path):
+        """The rule for traits is not for created objects."""
+        struct = "src/a.rs:3-9:struct:Drop"
+
+        (answer,) = self._links(
+            tmp_path, [struct], "Drop", "instantiates", "src/x.rs:1-9:function:x"
+        )
+
+        assert answer["chunk_id"] == struct
+
+    def test_a_cpp_enum_is_no_base_class(self, tmp_path):
+        (answer,) = self._links(
+            tmp_path, ["src/a.h:3-9:enum:Base"], child="src/x.cpp:1-9:class:X"
+        )
+
+        assert answer["chunk_id"] == ""
+
     def test_a_python_builtin_name_is_free_in_rust(self, tmp_path):
         rust, python = "src/map.rs:3-20:trait:map", "src/map.py:3-20:class:map"
 

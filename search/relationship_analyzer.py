@@ -88,6 +88,9 @@ _CALLABLE_KINDS = frozenset(
 _CLASS_NAME_LINKS = frozenset(
     {"inherits", "implements", "raises", "catches", "instantiates"}
 )
+#: What a class can extend or implement.
+_BASE_KINDS = _OWNER_DEFINITION_KINDS - {"enum"}
+_RUST_BASE_KINDS = frozenset({"trait"})
 
 
 class SharedNameError(Exception):
@@ -801,10 +804,15 @@ class RelationshipAnalyzer:
         result_obj, found_id = self.searcher.get_by_chunk_id(target), target
         same_name: list[str] | None = None
         if not result_obj and rel_type in _CLASS_NAME_LINKS:
-            # A class is never its own base: "class Foo(Foo)" extends another Foo.
-            itself = source_id if rel_type in ("inherits", "implements") else None
+            language, itself = _language_of(source_id or ""), None
+            kinds = _OWNER_DEFINITION_KINDS
+            if rel_type in ("inherits", "implements"):
+                # A class is never its own base: "class Foo(Foo)" extends another
+                # Foo. "impl Drop for X" never means a struct Drop.
+                itself = source_id
+                kinds = _RUST_BASE_KINDS if language == "rust" else _BASE_KINDS
             try:
-                found = self._class_named(target, _language_of(source_id or ""), itself)
+                found = self._class_named(target, language, kinds, itself)
             except SharedNameError as shared:
                 found, same_name = None, shared.chunk_ids
             if found is not None:
@@ -846,9 +854,13 @@ class RelationshipAnalyzer:
         return missing
 
     def _class_named(
-        self, name: str, language: str | None, itself: str | None = None
+        self,
+        name: str,
+        language: str | None,
+        kinds: frozenset[str],
+        itself: str | None = None,
     ) -> tuple[Any, str] | None:
-        """The one class with this *name* that code in *language* can use.
+        """The one class of *kinds* with this *name* that code in *language* can use.
 
         *name* is as the link holds it. ``lib.Base`` finds nothing, because the
         index does not say which file ``lib`` is. *itself* is no answer.
@@ -870,7 +882,7 @@ class RelationshipAnalyzer:
                 )
                 if c != itself
                 and can_call(language, _language_of(c))
-                and self._defines_class(c)
+                and self._defines_class(c, kinds)
             ]
             classes = only_definition(
                 classes, storage, None, self.searcher.get_by_chunk_id
@@ -880,11 +892,11 @@ class RelationshipAnalyzer:
                 return found
         return None
 
-    def _defines_class(self, chunk_id: str) -> bool:
-        """True when the chunk is a class or another type, and not a function."""
+    def _defines_class(self, chunk_id: str, kinds: frozenset[str]) -> bool:
+        """True when the chunk is a type of *kinds* or a decorated class."""
         parsed = ChunkId.parse(chunk_id)
         if parsed is None or parsed.kind != "decorated_definition":
-            return parsed is not None and parsed.kind in _OWNER_DEFINITION_KINDS
+            return parsed is not None and parsed.kind in kinds
         metadata = getattr(self.searcher.get_by_chunk_id(chunk_id), "metadata", None)
         text = metadata.get("content_preview") if isinstance(metadata, dict) else None
         first = re.search(r"^\s*(?:async\s+)?(def|class)\s", str(text or ""), re.M)
