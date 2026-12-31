@@ -62,6 +62,9 @@ EDGE_ATTR_IS_METHOD: str = "is_method"  # True when the call is a method call
 EDGE_ATTR_IS_RESOLVED: str = (
     "is_resolved"  # True when target was resolved to a chunk_id
 )
+EDGE_ATTR_REFUSED: str = (
+    "refused"  # True on a bare-name call edge: its calls mean no chunk of that name
+)
 EDGE_ATTR_WEIGHT: str = (
     "weight"  # edge weight used in the benchmark's collapsed call-graph analysis
 )

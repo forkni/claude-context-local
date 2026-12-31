@@ -8,10 +8,12 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+import pytest
+
 from chunking.relationships.relationship_types import RelationshipEdge, RelationshipType
 from graph.graph_storage import CodeGraphStorage
 from graph.schema import is_phantom_node
-from search.graph_integration import GraphIntegration
+from search.graph_integration import GraphIntegration, _rust_name_match
 
 
 class TestGraphIntegration(TestCase):
@@ -1763,8 +1765,10 @@ class TestWall2RustResolution(TestCase):
         downgrades it to "ambiguous"."""
         graph, storage = self._make_graph()
         project_unwrap = _make_result(
-            "f.rs:1-3:function:unwrap",
+            "f.rs:1-3:method:Maybe.unwrap",
+            chunk_type="method",
             name="unwrap",
+            parent_name="Maybe",
             file_path="f.rs",
             language="rust",
         )
@@ -1786,7 +1790,7 @@ class TestWall2RustResolution(TestCase):
         _resolve(graph, [project_unwrap, caller])
 
         kwargs = storage.add_call_edge.call_args_list[0].kwargs
-        self.assertEqual(kwargs["callee_name"], "f.rs:1-3:function:unwrap")
+        self.assertEqual(kwargs["callee_name"], "f.rs:1-3:method:Maybe.unwrap")
         self.assertTrue(kwargs["is_resolved"])
         self.assertEqual(kwargs.get("confidence"), "ambiguous")
 
@@ -1851,7 +1855,7 @@ class TestWall2RustResolution(TestCase):
         self.assertEqual(kwargs.get("confidence"), "ambiguous")
 
     def test_rust_free_function_call_stays_exact_even_when_unqualified(self):
-        """`downgrade_method_confidence` is gated on `is_method_call` for
+        """The downgrade to "ambiguous" is gated on `is_method_call` for
         both families. A free-function Rust call (`is_method_call=False`,
         no `callee_qualified`) is never downgraded; it keeps the ordinary
         "exact" tag once uniquely resolved by bare name."""
@@ -1890,7 +1894,7 @@ class TestWall2RustResolution(TestCase):
         self,
     ):
         """Byte-identical: a Python method-call edge is tagged "exact" as
-        before -- the Rust half of `downgrade_method_confidence` is gated
+        before -- the Rust half of the downgrade is gated
         to `language in _RUST_LANGUAGES`, so a Python caller never reaches
         `_rust_qualified_resolved` at all."""
         graph, storage = self._make_graph()
@@ -2658,3 +2662,67 @@ class TestRustUsePathsKnob(TestCase):
         self.assertEqual(
             self._edges(True, knob="rust_scip"), self._edges(False, knob="rust_scip")
         )
+
+
+_TYPE_METHOD = "src/group.rs:1-3:method:Group.leader"
+_FREE = "crates/audio-io/src/lib.rs:5-6:function:leader"
+_IN_MOD = "src/group.rs:9-9:function:leader"
+
+
+@pytest.mark.parametrize(
+    ("qualified", "is_method", "expected", "certain"),
+    [
+        (None, True, [_TYPE_METHOD], True),
+        (None, False, [_FREE, _IN_MOD], True),
+        ("Group::leader", False, [_TYPE_METHOD], True),
+        ("crate::group::Group::<u8>::leader", False, [_TYPE_METHOD], True),
+        ("group::leader", False, [_IN_MOD], True),
+        ("audio_io::leader", False, [_FREE], True),
+        ("super::leader", False, [_FREE, _IN_MOD], True),
+        # a type of another crate, and a type that only the compiler knows
+        ("ProcessGroup::leader", False, [_TYPE_METHOD, _FREE, _IN_MOD], False),
+        ("<T as Lead>::leader", False, [_TYPE_METHOD, _FREE, _IN_MOD], False),
+    ],
+    ids=[
+        "receiver",
+        "bare",
+        "type",
+        "long-path",
+        "module",
+        "crate",
+        "super",
+        "other-type",
+        "qualified-self",
+    ],
+)
+def test_rust_name_match(qualified, is_method, expected, certain):
+    match = _rust_name_match([_TYPE_METHOD, _FREE, _IN_MOD], qualified, is_method, {})
+    assert (match.candidates, match.certain) == (expected, certain)
+
+
+@pytest.mark.parametrize(
+    ("qualified", "confidence"),
+    [("Group::leader", "exact"), ("ProcessGroup::leader", "ambiguous")],
+    ids=["its-type", "other-type"],
+)
+def test_rust_path_call_is_exact_only_for_its_own_type(qualified, confidence):
+    """ "its-type" guards a case that was already right."""
+    storage = Mock(__len__=Mock(return_value=0))
+    method = _make_result(
+        _TYPE_METHOD, "method", "leader", "Group", file_path="src/group.rs"
+    )
+    method.metadata["language"] = "rust"
+    call = {"callee_name": "leader", "line_number": 2, "is_method_call": False}
+    caller = _make_result(
+        "src/watch.rs:1-3:function:monitor",
+        name="monitor",
+        calls=[{**call, "callee_qualified": qualified}],
+        file_path="src/watch.rs",
+        language="rust",
+    )
+
+    _resolve(GraphIntegration.from_storage(storage), [method, caller])
+
+    (written,) = storage.add_call_edge.call_args_list
+    assert written.kwargs["callee_name"] == _TYPE_METHOD
+    assert written.kwargs["confidence"] == confidence

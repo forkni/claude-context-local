@@ -183,6 +183,34 @@ class TestCodeGraphStorage:
         target_nodes = [n for n in graph_storage.graph.nodes() if n == "target_func"]
         assert len(target_nodes) == 1
 
+    def test_open_call_of_a_refused_name_opens_it(self, graph_storage):
+        caller = "a.rs:1-9:function:run"
+        graph_storage.add_call_edge(caller, "stop", is_resolved=False)
+        graph_storage.upgrade_call_edge(caller, "stop", refused=True)
+        graph_storage.add_call_edge(caller, "stop", is_resolved=False)
+        assert "refused" not in graph_storage.graph.edges[caller, "stop", "calls"]
+
+    @pytest.mark.parametrize(
+        "order",
+        [("exact", "ambiguous"), ("ambiguous", "exact"), ("ambiguous", "ambiguous")],
+        ids=["guess-last", "guess-first", "only-guesses"],
+    )
+    def test_guess_does_not_replace_a_certain_call(self, graph_storage, order):
+        """Two calls of one function share an edge: the certain one decides.
+        Only "guess-last" was wrong; the others guard the rule."""
+        for line, confidence in enumerate(order, start=1):
+            graph_storage.add_call_edge(
+                "a.rs:1-9:function:run",
+                "a.rs:20-30:function:stop",
+                line_number=line,
+                is_resolved=True,
+                confidence=confidence,
+            )
+        edge = graph_storage.get_edge_data(
+            "a.rs:1-9:function:run", "a.rs:20-30:function:stop"
+        )
+        assert edge["confidence"] == ("exact" if "exact" in order else "ambiguous")
+
     def test_get_callees(self, graph_storage):
         """Test getting callees of a function."""
         # Setup: foo calls bar and baz

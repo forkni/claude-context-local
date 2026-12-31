@@ -474,3 +474,82 @@ def test_ordinary_call_edge_serializes_without_the_macro_flag():
     assert flagged.to_dict()["in_macro"] is True
     assert CallEdge.from_dict(flagged.to_dict()).in_macro is True
     assert CallEdge.from_dict(plain.to_dict()).in_macro is False
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "let round = |v: f64| v; round(1.0);",
+        "let (a, mut round) = pair; round();",
+        "let Some(round) = o else { return }; round();",
+        "if let Some(round) = o { round(); }",
+        "if ready && let Holder { round } = h { round(); }",
+        "while let Some(round) = next { round(); }",
+        "match o { Some(round) if round() => 1, _ => 2 };",
+        "match h { Holder { round: other, .. } | Two(other) => other(), };",
+        "for round in all { round(); }",
+        "let each = |round, x: f64| round(x);",
+        "fn round() {} round();",
+        "round::<u8>(); fn round<T>() {}",
+    ],
+    ids=str,
+)
+def test_call_of_a_local_name_is_no_project_call(tmp_path, body):
+    assert _bare_calls(tmp_path, f"fn caller() {{ {body} }}") == []
+
+
+def test_local_name_called_in_a_macro_is_no_candidate(tmp_path):
+    """`x.round()` and `m::round()` are other functions, so they stay."""
+    source = (
+        "fn caller() { fn round() {} assert!(round()); }\n"
+        "fn other() { let round = 1; assert!(x.round() == m::round()); }\n"
+    )
+    assert _bare_calls(tmp_path, source) == ["round", "round"]
+
+
+def test_local_names_after_a_byte_order_mark_and_other_letters(tmp_path):
+    """The scopes are byte ranges: a letter of two bytes must not move them."""
+    source = (
+        "\ufeff// \u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\r\nfn caller() {\r\n"
+        '    { let round = |v| v; let s = "\u00e9\u00e9\u00e9"; round(1.0); }\r\n'
+        "    round(2.0);\r\n}\r\n"
+    )
+    assert _bare_calls(tmp_path, source) == ["round"]
+
+
+def test_call_of_a_parameter_is_no_project_call(tmp_path):
+    source = "fn caller(round: impl Fn(f64) -> f64) { round(1.0); }"
+    assert _bare_calls(tmp_path, source) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "let round = round(1.0);",
+        "for round in [round(1.0)] { }",
+        "{ let round = |v| v; } round(1.0);",
+        "if let Some(round) = o { } else { round(1.0); }",
+        "match o { Some(round) => 1, _ => round(2.0) };",
+        "let each = |round| 1; round(1.0);",
+        "let x = Holder { round: 1 }; round(1.0);",
+        "let round = 1; fn inner() { round(1.0); }",
+        "{ fn round() {} } round(1.0);",
+        "match r { round::MAX => round(1.0), };",
+    ],
+    ids=str,
+)
+def test_call_outside_the_scope_of_a_local_name_stays(tmp_path, body):
+    """Guards calls that were already right: a local name must not hide these."""
+    assert _bare_calls(tmp_path, f"fn caller() {{ {body} }}") == ["round"]
+
+
+def test_constructor_in_a_pattern_hides_no_function(tmp_path):
+    """Guards the rule, as does the test above."""
+    source = "fn caller() { match o { Limit => Limit(1), Some(_) => Some(2) }; }"
+    assert sorted(_bare_calls(tmp_path, source)) == ["Limit", "Some"]
+
+
+def _bare_calls(tmp_path: Path, source: str) -> list[str]:
+    (tmp_path / "a.rs").write_text(source, encoding="utf-8")
+    chunks = MultiLanguageChunker(str(tmp_path)).chunk_file(str(tmp_path / "a.rs"))
+    return [call.callee_name for chunk in chunks for call in chunk.calls or []]

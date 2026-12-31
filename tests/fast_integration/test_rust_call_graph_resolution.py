@@ -55,7 +55,9 @@ from pathlib import Path
 
 from chunking.multi_language_chunker import MultiLanguageChunker
 from embeddings.embedder import CodeEmbedder
+from graph.graph_queries import GraphQueryEngine
 from graph.graph_storage import CodeGraphStorage
+from graph.schema import EDGE_ATTR_REFUSED
 from search.graph_integration import GraphIntegration
 from search.metadata import MetadataStore
 
@@ -317,6 +319,28 @@ def _calls_of(h: _RustGraphHarness, caller_id: str) -> dict[str, dict]:
     }
 
 
+def test_self_in_a_trait_names_the_trait(tmp_path):
+    """`Self::label()` in a default method is the trait's own. `T::label()` can be
+    a method of any type, so it stays a guess."""
+    (tmp_path / "a.rs").write_text(
+        "trait Named {\n    fn label() -> u8 { 1 }\n"
+        "    fn show(&self) -> u8 { Self::label() }\n}\n\n"
+        "fn other<T>() -> u8 { T::label() }\n",
+        encoding="utf-8",
+    )
+    h = _RustGraphHarness(tmp_path)
+    try:
+        h.index_file("a.rs")
+        h.build_graph_from_persisted()
+        label = h.resolved_chunk_id("a.rs", "method", "label")
+        show = h.resolved_chunk_id("a.rs", "method", "show")
+        other = h.resolved_chunk_id("a.rs", "function", "other")
+        assert h.call_edge_confidence(show, label) == "exact"
+        assert h.call_edge_confidence(other, label) == "ambiguous"
+    finally:
+        h.teardown()
+
+
 class TestRustUsePathResolution:
     """ADR-0091 "D": `use` imports and the module tree pick or refuse targets."""
 
@@ -341,6 +365,21 @@ class TestRustUsePathResolution:
             run_id = h.resolved_chunk_id("app/src/main.rs", "function", "run")
             arc_new = h.resolved_chunk_id("lib/src/lib.rs", "method", "new")
             assert arc_new not in _calls_of(h, run_id)
+        finally:
+            h.teardown()
+
+    def test_only_a_path_out_of_the_project_refuses_the_name(
+        self, tmp_path, monkeypatch
+    ):
+        """`Arc::new` is of std. `NodeState::default` is of the project without a
+        chunk: a derive or a trait can give it, so the name stays open."""
+        h = _use_path_graph(tmp_path, monkeypatch, enabled=True)
+        try:
+            calls = _calls_of(
+                h, h.resolved_chunk_id("app/src/main.rs", "function", "run")
+            )
+            assert calls["new"][EDGE_ATTR_REFUSED] is True
+            assert EDGE_ATTR_REFUSED not in calls["default"]
         finally:
             h.teardown()
 
@@ -565,6 +604,61 @@ class TestRustScipResolution:
             run_id = h.resolved_chunk_id("src/main.rs", "function", "run")
             stack_push = h.resolved_chunk_id("src/d.rs", "method", "push")
             assert stack_push not in _calls_of(h, run_id)
+        finally:
+            h.teardown()
+
+    def test_known_target_without_a_chunk_is_not_guessed(self, tmp_path, monkeypatch):
+        """SCIP names Beta's tick at a line that has no such chunk (a macro wrote
+        it). The ticks of other types are wrong, so none may be linked."""
+        symbols = {**_SYMBOLS, _BETA_TICK: ("tick", [("src/b.rs", 1)])}
+        h = _scip_graph(tmp_path, monkeypatch, refs=_MAIN_REFS, symbols=symbols)
+        try:
+            run_id = h.resolved_chunk_id("src/main.rs", "function", "run")
+            calls = _calls_of(h, run_id)
+            assert not any(t.endswith(".tick") for t in calls), calls
+            assert calls["tick"][EDGE_ATTR_REFUSED] is True
+        finally:
+            h.teardown()
+
+    def test_refused_name_is_no_caller_of_a_project_method(self, tmp_path, monkeypatch):
+        """`v.push(1)` on a Vec is no caller of the only project `push`."""
+        h = _scip_graph(tmp_path, monkeypatch, refs=_MAIN_REFS)
+        try:
+            run_id = h.resolved_chunk_id("src/main.rs", "function", "run")
+            stack_push = h.resolved_chunk_id("src/d.rs", "method", "push")
+            entries = GraphQueryEngine(h.graph_storage).get_relationships(
+                stack_push, direction="inbound", relation_types=["calls"]
+            )
+            assert run_id not in [e.chunk_id for e in entries]
+        finally:
+            h.teardown()
+
+    def test_method_call_is_no_caller_of_a_free_function(self, tmp_path, monkeypatch):
+        """No table: `v.push(1)` cannot mean the only `push`, a free function."""
+        files = {"src/d.rs": "pub fn push(x: i32) {}\n"}
+        h = _scip_graph(tmp_path, monkeypatch, refs=None, files=files)
+        try:
+            run_id = h.resolved_chunk_id("src/main.rs", "function", "run")
+            free_push = h.resolved_chunk_id("src/d.rs", "function", "push")
+            entries = GraphQueryEngine(h.graph_storage).get_relationships(
+                free_push, direction="inbound", relation_types=["calls"]
+            )
+            assert run_id not in [e.chunk_id for e in entries]
+        finally:
+            h.teardown()
+
+    def test_name_with_an_open_call_is_not_refused(self, tmp_path, monkeypatch):
+        """Two pushes, one external and one that SCIP does not know: the name can
+        still mean a project method. Guards the rule of the two tests above."""
+        main = _SCIP_WS_FILES["src/main.rs"].replace(
+            "    v.push(1);\n", "    v.push(1);\n    w.push(2);\n"
+        )
+        d = _SCIP_WS_FILES["src/d.rs"]
+        files = {"src/main.rs": main, "src/a.rs": d, "src/c.rs": d}
+        h = _scip_graph(tmp_path, monkeypatch, refs=_MAIN_REFS, files=files)
+        try:
+            run_id = h.resolved_chunk_id("src/main.rs", "function", "run")
+            assert EDGE_ATTR_REFUSED not in _calls_of(h, run_id)["push"]
         finally:
             h.teardown()
 

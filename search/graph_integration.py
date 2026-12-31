@@ -27,6 +27,7 @@ from chunking.relationships.relationship_types import RelationshipEdge, Relation
 from graph.schema import (
     EDGE_ATTR_CONFIDENCE,
     EDGE_ATTR_LINE,
+    EDGE_ATTR_REFUSED,
     EDGE_ATTR_TYPE,
     NODE_ATTR_FILE,
     NODE_ATTR_HAS_BODY,
@@ -81,6 +82,11 @@ def _rust_call_segments(
             out.append(ch)
     segments = [s.strip() for s in "".join(out).split("::")]
     return [s for s in segments if s] or None
+
+
+# Resolution of a call that the use paths put in the project, but not at a chunk:
+# a trait's default method or a macro can still give it one.
+_RUST_USE_MISSING = "rust_use_missing"
 
 
 class _RustUsePass:
@@ -155,7 +161,7 @@ class _RustUsePass:
             self.counts["fallback"] += 1
             return "rust_use_fallback", in_crate
         self.counts["internal_missing"] += 1
-        return "rust_use", []
+        return _RUST_USE_MISSING, []
 
     def _type_member(self, resolution, name_to_chunk_ids, rust_chunks):
         key = f"{resolution.item}::{resolution.rest[0]}"
@@ -176,7 +182,7 @@ class _RustUsePass:
             if hits:
                 return self._pick("resolved", "rust_use", hits)
         self.counts["internal_missing"] += 1
-        return "rust_use", []
+        return _RUST_USE_MISSING, []
 
     def _pick(
         self, counter: str, resolution: str, ids: list[str]
@@ -234,7 +240,9 @@ class _RustScipPass:
     Reads ``<storage>/scip/refs.sqlite`` (``search.scip_refs``). :meth:`decide`
     returns None to hand a call to D and the name-only tier, or
     ``("scip", targets)``: one target is an exact edge, no target refuses the
-    call (only the bare-name phantom edge stays).
+    call (only the bare-name phantom edge stays). A call of a project item that
+    has no chunk (an enum variant, code that a macro writes) is refused too:
+    the item is known, so another one of that name is wrong.
     """
 
     def __init__(
@@ -330,7 +338,7 @@ class _RustScipPass:
         target = self._chunk_at(def_file, def_line, callee_name)
         if target is None:
             counts["unmapped"] += 1
-            return None
+            return "scip", []
         counts["resolved"] += 1
         return "scip", [target]
 
@@ -1022,6 +1030,62 @@ def _not_methods(
     return [c for c in candidates if not _is_method(c)]
 
 
+class _RustNameMatch(NamedTuple):
+    """What a Rust call can mean when only its text is known."""
+
+    candidates: list[str]
+    certain: bool  # False: the call's path does not name any of the candidates
+
+
+def _rust_name_match(
+    candidates: list[str],
+    callee_qualified: str | None,
+    is_method_call: bool,
+    definitions: "Mapping[str, _BuildSpec]",
+) -> _RustNameMatch:
+    """The *candidates* of one name that a Rust call's text can mean.
+
+    ``x.m()`` calls a method and ``f()`` never does. In ``Q::m()``, ``Q`` is the
+    type of the method, or the module or crate of the function. When no
+    candidate fits ``Q`` (a type of another crate, an alias, a generic
+    parameter), all of them stay as a guess: ``certain`` is False.
+    """
+
+    def _is_method(chunk_id: str) -> bool:
+        spec = definitions.get(chunk_id)
+        if spec is not None and spec.split_part:
+            return spec.split_part == "method"
+        return chunk_id.split(":")[2:3] == ["method"]
+
+    if not candidates:
+        return _RustNameMatch([], True)
+    if is_method_call:
+        return _RustNameMatch([c for c in candidates if _is_method(c)], True)
+    if not callee_qualified or "::" not in callee_qualified:
+        return _RustNameMatch([c for c in candidates if not _is_method(c)], True)
+    segments = _rust_call_segments("", callee_qualified)
+    if not segments or len(segments) < 2:
+        return _RustNameMatch(candidates, False)
+    qualifier = segments[-2]
+    if qualifier in ("self", "super", "crate"):
+        return _RustNameMatch([c for c in candidates if not _is_method(c)], True)
+
+    def _fits(chunk_id: str) -> bool:
+        parents = chunk_id.rsplit(":", 1)[-1].split(".")[:-1]
+        if parents:
+            return parents[-1] == qualifier
+        path = normalize_path(chunk_id.partition(":")[0]).split("/")
+        module = path.pop().removesuffix(".rs")
+        if module in ("mod", "lib", "main") and path:
+            module = path.pop()
+            if module == "src" and path:
+                module = path.pop().replace("-", "_")  # the crate
+        return module == qualifier
+
+    fitting = [c for c in candidates if _fits(c)]
+    return _RustNameMatch(fitting or candidates, bool(fitting))
+
+
 def _rust_locations(
     definitions: "Iterable[_BuildSpec]",
 ) -> dict[str, tuple[str, int, int, str]]:
@@ -1438,7 +1502,9 @@ class GraphIntegration:
         by_id = {
             d.chunk_id: d
             for d in definitions
-            if d.language in _C_FAMILY_LANGUAGES or d.language == "python"
+            if d.language in _C_FAMILY_LANGUAGES
+            or d.language in _RUST_LANGUAGES
+            or d.language == "python"
         }
         rust_chunks = _rust_locations(definitions) if use_paths_on or scip_on else None
 
@@ -1471,6 +1537,9 @@ class GraphIntegration:
             caller_includes = includes_by_file.get(
                 normalize_path(spec.chunk_id.partition(":")[0])
             )
+            # Names whose every unlinked call was refused, for EDGE_ATTR_REFUSED.
+            refused_names: set[str] = set()
+            open_names: set[str] = set()
             try:
                 for call in spec.calls:
                     callee_name = call["callee_name"]
@@ -1536,6 +1605,10 @@ class GraphIntegration:
                                 is_method_call=is_method_call,
                                 is_resolved=False,
                             )
+                            if resolution == _RUST_USE_MISSING:
+                                open_names.add(callee_name)
+                            else:
+                                refused_names.add(callee_name)
                             phantom_edges += 1
                         else:
                             confidence = "exact" if len(targets) == 1 else "ambiguous"
@@ -1585,17 +1658,35 @@ class GraphIntegration:
                     # spelling (`_rust_qualified_resolved` mirrors the
                     # qualified-first lookup in `_resolve_call_target`);
                     # free-function Rust edges (`is_method_call=False`, e.g.
-                    # `Type::m`/`Self::m`/`mod::fn`) are never downgraded by
-                    # this clause regardless of resolution path.
-                    downgrade_method_confidence = (
-                        is_method_call and spec.language in _C_FAMILY_LANGUAGES
-                    ) or (
-                        is_method_call
-                        and spec.language in _RUST_LANGUAGES
-                        and not _rust_qualified_resolved(
-                            callee_qualified, name_to_chunk_ids
+                    # `Type::m`/`Self::m`/`mod::fn`) are downgraded only when
+                    # the path does not name the candidate (`_rust_name_match`).
+                    if (
+                        is_rust
+                        and callee_qualified
+                        and callee_qualified.startswith("Self::")
+                        and spec.parent_name
+                    ):
+                        # In an impl the chunker has put the type there. In a
+                        # default method it is the trait's own method.
+                        callee_qualified = callee_qualified.replace(
+                            "Self", spec.parent_name, 1
                         )
-                    )
+                    if is_rust:
+                        is_guess = not _rust_qualified_resolved(
+                            callee_qualified, name_to_chunk_ids
+                        ) and (
+                            is_method_call
+                            or not _rust_name_match(
+                                name_to_chunk_ids.get(callee_name, []),
+                                callee_qualified,
+                                is_method_call,
+                                by_id,
+                            ).certain
+                        )
+                    else:
+                        is_guess = (
+                            is_method_call and spec.language in _C_FAMILY_LANGUAGES
+                        )
                     resolved = self._resolve_call_target(
                         callee_name,
                         name_to_chunk_ids,
@@ -1614,12 +1705,10 @@ class GraphIntegration:
                             line_number=line_number,
                             is_method_call=is_method_call,
                             is_resolved=True,
-                            confidence=(
-                                "ambiguous" if downgrade_method_confidence else "exact"
-                            ),
+                            confidence="ambiguous" if is_guess else "exact",
                         )
                         call_edges += 1
-                        if downgrade_method_confidence:
+                        if is_guess:
                             ambiguous_edges += 1
                         else:
                             resolved_edges += 1
@@ -1636,6 +1725,14 @@ class GraphIntegration:
                             includes=caller_includes,
                             definitions=by_id,
                         )
+                        # The project has the name, but `x.round()` calls no
+                        # free function and `f()` no method.
+                        ruled_out = (
+                            is_rust
+                            and not ambiguous
+                            and bool(name_to_chunk_ids.get(callee_name))
+                        )
+                        (refused_names if ruled_out else open_names).add(callee_name)
                         if ambiguous:
                             # Edges land between spec.chunk_id and real candidate
                             # chunk nodes only — no phantom node is created here.
@@ -1662,6 +1759,10 @@ class GraphIntegration:
                             )
                             call_edges += 1
                             phantom_edges += 1
+                for name in refused_names - open_names:
+                    self.storage.upgrade_call_edge(
+                        spec.chunk_id, name, **{EDGE_ATTR_REFUSED: True}
+                    )
 
             except Exception as e:  # noqa: BLE001 - resilience: per-spec edge failure, continue with remaining specs
                 self._logger.warning(f"Failed to add edges for {spec.chunk_id}: {e}")
@@ -2164,6 +2265,10 @@ class GraphIntegration:
         candidates = name_to_chunk_ids.get(callee_name, [])
         if language == "python" and not is_method_call:
             candidates = _not_methods(candidates, caller, definitions or {})
+        if language in _RUST_LANGUAGES:
+            candidates = _rust_name_match(
+                candidates, callee_qualified, is_method_call, definitions or {}
+            ).candidates
 
         # C-family: the symbol nearest to the call, then its definition
         # (Wall-2 item 4, prefer-definition). See _c_family_choice. Also for
@@ -2414,6 +2519,10 @@ class GraphIntegration:
         candidates = list(name_to_chunk_ids.get(callee_name, []))
         if language == "python" and not is_method_call:
             candidates = _not_methods(candidates, caller, definitions or {})
+        if language in _RUST_LANGUAGES:
+            candidates = _rust_name_match(
+                candidates, callee_qualified, is_method_call, definitions or {}
+            ).candidates
         if candidates and language in _C_FAMILY_LANGUAGES:
             _, candidates = self._c_family_choice(
                 callee_name,

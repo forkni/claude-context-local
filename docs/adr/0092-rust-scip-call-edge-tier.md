@@ -159,3 +159,14 @@ and D plus E (`evaluation/RUST_SCIP_GATE_20261124.md`, local only).
   among the old candidates, and every dropped candidate in another test or
   example target. One case is not fixed: a file that `#[path]` mounts twice in
   one target keeps one mount's definition, under both builds.
+- 2026-12-31: An `unmapped` call no longer goes to D. The table names its target
+  (an enum variant, a function that a macro writes, a trait method without a
+  body), so another item of that name is wrong. It now keeps only the bare-name
+  edge, like an external call. The bare-name edge of a call that E or D refuses
+  has `refused: true` when no other call of that name in the caller is open. So
+  does a call whose form fits no project item of that name (`x.round()` and only
+  a free `round`). Exception: a path that D follows into the project, but not to
+  a chunk, stays open, because a trait's default method or a macro can still give
+  the item.
+  `find_connections` does not take such an edge for a call of the project item
+  that has the name.

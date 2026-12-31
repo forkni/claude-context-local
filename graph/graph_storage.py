@@ -24,6 +24,7 @@ from graph.schema import (
     EDGE_ATTR_IS_METHOD,
     EDGE_ATTR_IS_RESOLVED,
     EDGE_ATTR_LINE,
+    EDGE_ATTR_REFUSED,
     EDGE_ATTR_TYPE,
     NODE_ATTR_FILE,
     NODE_ATTR_HAS_BODY,
@@ -428,10 +429,18 @@ class CodeGraphStorage:
                 },
             )
 
-        if not is_resolved and self.graph.has_edge(caller_id, callee_name, "calls"):
-            # One edge holds every call of this name, "close()" and "x.close()".
+        if self.graph.has_edge(caller_id, callee_name, "calls"):
             old = self.graph.edges[caller_id, callee_name, "calls"]
-            is_method_call = is_method_call or bool(old.get(EDGE_ATTR_IS_METHOD))
+            if not is_resolved:
+                # One edge holds every call of this name, "close()" and "x.close()".
+                is_method_call = is_method_call or bool(old.get(EDGE_ATTR_IS_METHOD))
+                # The mark was for the calls before this one.
+                old.pop(EDGE_ATTR_REFUSED, None)
+            elif (
+                old.get(EDGE_ATTR_CONFIDENCE) == "exact"
+                and kwargs.get(EDGE_ATTR_CONFIDENCE) == "ambiguous"
+            ):
+                return  # one certain call is enough, a guess adds nothing
 
         self.graph.add_edge(
             caller_id,

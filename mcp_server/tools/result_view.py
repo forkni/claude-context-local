@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 from chunking.language_registry import can_call
 from graph.graph_storage import function_node
-from graph.schema import get_reverse_relation
+from graph.schema import EDGE_ATTR_REFUSED, get_reverse_relation
 from search.filters import normalize_path
 from search.graph_view import EdgeRecord, GraphView
 from search.types import ResultSource
@@ -45,9 +45,12 @@ def _get_reverse_relation_name(rel_type: str) -> str:
 def _can_mean(graph: GraphView, edge: EdgeRecord, chunk_id: str) -> bool:
     """Whether an edge into the bare name of *chunk_id* can mean that chunk.
 
-    A call cannot when the caller's language cannot call the chunk's.
+    A call cannot when the index knows that it means something else, or when the
+    caller's language cannot call the chunk's.
     """
-    return edge.rel_type != "calls" or can_call(
+    if edge.rel_type != "calls":
+        return True
+    return not edge.attrs.get(EDGE_ATTR_REFUSED) and can_call(
         graph.node_attrs(edge.source).get("language"),
         graph.node_attrs(chunk_id).get("language"),
     )

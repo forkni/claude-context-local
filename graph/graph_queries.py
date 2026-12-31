@@ -19,6 +19,7 @@ from utils.path_utils import normalize_path
 from .graph_storage import CodeGraphStorage, function_node, is_ambiguous_call_edge
 from .schema import (
     EDGE_ATTR_IS_METHOD,
+    EDGE_ATTR_REFUSED,
     EDGE_ATTR_TYPE,
     NODE_ATTR_FILE,
     NODE_ATTR_NAME,
@@ -945,6 +946,15 @@ class GraphQueryEngine:
                     parallel_edges = self.storage.get_all_edge_data(
                         pred, query_node
                     ) or [edge_data]
+                    # A call that the index knows to mean something else. The
+                    # pair can have another relation, as `Point {..}` has.
+                    if edge_data.get(EDGE_ATTR_REFUSED):
+                        parallel_edges = [
+                            e for e in parallel_edges if not e.get(EDGE_ATTR_REFUSED)
+                        ]
+                        if not parallel_edges:
+                            continue
+                        edge_data = parallel_edges[0]
                     matches, chosen_type = self._resolve_entry_type(
                         edge_data, parallel_edges, relation_types
                     )

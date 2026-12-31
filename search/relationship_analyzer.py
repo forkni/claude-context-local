@@ -26,6 +26,7 @@ from graph.graph_queries import GraphQueryEngine, RelationshipEntry, TraversalBu
 from graph.graph_storage import function_node
 from graph.schema import (
     EDGE_ATTR_IS_METHOD,
+    EDGE_ATTR_REFUSED,
     NODE_ATTR_SPLIT_PART,
     is_phantom_node,
     is_python_method,
@@ -1123,7 +1124,13 @@ class RelationshipAnalyzer:
             else:
                 # Callee may be stored as a symbol name (in-house AST edges) or a
                 # stale/drifted chunk_id.  Derive the symbol and retry via the cascade.
-                recovered, shared = self._recover_edge_end(callee_id, exclude_dirs)
+                # A refused call means something outside the index, not a chunk
+                # that happens to have that name.
+                recovered, shared = (
+                    (None, False)
+                    if entry.edge_data.get(EDGE_ATTR_REFUSED)
+                    else self._recover_edge_end(callee_id, exclude_dirs)
+                )
                 unresolved += shared
                 if (
                     recovered is not None
