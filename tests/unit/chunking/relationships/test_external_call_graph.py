@@ -1930,6 +1930,27 @@ class Store:
         in_class()
         self._index.append(1)
 
+    def loop_hides_alias(self, makers):
+        for also_make in makers:
+            also_make()
+        self._index.append(1)
+
+    def except_hides_alias(self, make):
+        try:
+            make()
+        except OSError as also_make:
+            also_make()
+        self._index.append(1)
+
+    def match_hides_alias(self, makers):
+        match makers:
+            case [also_make]:
+                also_make()
+        self._index.append(1)
+
+    def uses_later_alias(self):
+        return later()
+
     def list_in_list(self, groups):
         return [[self._run() for _ in g] for g in groups]
 
@@ -1945,6 +1966,9 @@ class Store:
 
         self._run()
         return later
+
+
+later = make_index
 """
 
     def _edges(self, tmp_path: Path) -> dict[tuple[str, str], bool]:
@@ -2068,16 +2092,27 @@ class Store:
         assert edges["Store.uses_local_alias", "Store._run"] is True
         assert edges["Store.alias_in_lambda", "Store._run"] is True
         assert edges["Store.makes_alias", "make_index"] is True
+        assert edges["Store.uses_later_alias", "make_index"] is True
 
     @pytest.mark.parametrize(
         "caller",
-        ["alias_of_other_method", "parameter_hides_alias", "alias_in_class_body"],
-        ids=["other-method", "parameter", "class-body"],
+        [
+            "alias_of_other_method",
+            "parameter_hides_alias",
+            "alias_in_class_body",
+            "loop_hides_alias",
+            "except_hides_alias",
+            "match_hides_alias",
+        ],
+        ids=["other-method", "parameter", "class-body", "loop", "except", "match"],
     )
     def test_an_alias_counts_in_its_own_scope_only(
         self, tmp_path: Path, caller: str
     ) -> None:
-        """pyan links each to make_index, which made ``self._index``."""
+        """Guards the rule: these held before it too.
+
+        pyan links each to make_index, which made ``self._index``.
+        """
         assert (f"Store.{caller}", "make_index") not in self._edges(tmp_path)
 
     def test_a_property_in_the_middle_of_a_chain_is_read(self, tmp_path: Path) -> None:

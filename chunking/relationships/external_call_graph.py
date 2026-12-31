@@ -207,7 +207,8 @@ try:
                     continue  # its methods do not see the names of a class body
                 if real := self._aliases.get((scope, name)):
                     return real
-                if scope.defs.get(name) is not None:
+                # pyan has no value for the name of ``except`` or ``match``.
+                if name in scope.locals or scope.defs.get(name) is not None:
                     break  # a parameter or another variable hides the alias
             return set()
 
