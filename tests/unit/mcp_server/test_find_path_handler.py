@@ -76,8 +76,9 @@ async def test_graph_not_available_returns_error(dec_state, passthrough_metadata
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("guesses", [0, 1], ids=["certain", "ambiguous"])
 async def test_path_found_attaches_endpoints_and_system_message(
-    dec_state, passthrough_metadata
+    dec_state, passthrough_metadata, guesses
 ):
     """When find_path returns a result, handler attaches source/target and system_message."""
     source_node = {"name": "source_fn", "file": "file.py"}
@@ -87,6 +88,7 @@ async def test_path_found_attaches_endpoints_and_system_message(
         "path_length": 2,
         "path": [{"node": source_node}, {"node": target_node}],
         "edge_types_traversed": ["calls"],
+        **({"ambiguous_calls": guesses} if guesses else {}),
     }
 
     mock_gs = Mock()
@@ -119,6 +121,7 @@ async def test_path_found_attaches_endpoints_and_system_message(
     assert result["target"] == target_node
     assert "Found path of length 2" in result["system_message"]
     assert "calls" in result["system_message"]
+    assert ("within max_hops" in result["system_message"]) == bool(guesses)
 
 
 @pytest.mark.asyncio

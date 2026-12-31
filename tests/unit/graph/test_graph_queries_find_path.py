@@ -432,3 +432,134 @@ def test_call_by_name_takes_a_caller_of_the_same_language(query_engine, graph_st
 
     ids = [step["node"]["chunk_id"] for step in result["path"]]
     assert ids == [start, "middle", helper, target]
+
+
+# ---------------------------------------------------------------------------
+# Ambiguous calls: a call that can mean several functions proves no path
+# ---------------------------------------------------------------------------
+
+
+def _function(storage, name):
+    chunk_id = f"lib.rs:1-9:function:{name}"
+    storage.add_node(chunk_id, name, "function", "lib.rs", language="rust")
+    return chunk_id
+
+
+def _call(storage, caller, callee, confidence):
+    storage.add_call_edge(caller, callee, is_resolved=True, confidence=confidence)
+
+
+def test_longer_certain_path_wins_over_ambiguous_shortcut(query_engine, graph_storage):
+    start, guess, one, two, end = (
+        _function(graph_storage, n) for n in ("start", "guess", "one", "two", "end")
+    )
+    _call(graph_storage, start, guess, "ambiguous")
+    _call(graph_storage, guess, end, "exact")
+    for caller, callee in ((start, one), (one, two), (two, end)):
+        _call(graph_storage, caller, callee, "exact")
+
+    result = query_engine.find_path(start, end)
+
+    assert [p["node"]["name"] for p in result["path"]] == ["start", "one", "two", "end"]
+    assert "ambiguous_calls" not in result
+    assert "confidence" not in result["path"][0]["edge_to_next"]
+
+
+@pytest.mark.parametrize("edge_types", [None, ["calls"]], ids=["all", "calls"])
+def test_path_that_needs_an_ambiguous_call_says_so(
+    query_engine, graph_storage, edge_types
+):
+    start, guess, end = (_function(graph_storage, n) for n in ("start", "guess", "end"))
+    _call(graph_storage, start, guess, "ambiguous")
+    _call(graph_storage, guess, end, "exact")
+
+    result = query_engine.find_path(start, end, edge_types=edge_types)
+
+    assert result["ambiguous_calls"] == 1
+    assert result["path"][0]["edge_to_next"]["confidence"] == "ambiguous"
+    assert "confidence" not in result["path"][1]["edge_to_next"]
+
+
+def test_certain_path_over_max_hops_leaves_the_ambiguous_one(
+    query_engine, graph_storage
+):
+    start, mid, end = (_function(graph_storage, n) for n in ("start", "mid", "end"))
+    _call(graph_storage, start, end, "ambiguous")
+    _call(graph_storage, start, mid, "exact")
+    _call(graph_storage, mid, end, "exact")
+
+    assert query_engine.find_path(start, end)["path_length"] == 2
+    short = query_engine.find_path(start, end, max_hops=1)
+    assert (short["path_length"], short["ambiguous_calls"]) == (1, 1)
+
+
+def test_other_relation_of_an_ambiguously_called_pair_is_shown(
+    query_engine, graph_storage
+):
+    """The pair's certain edge carries the path, so the guessed call is not shown."""
+    start, end = (_function(graph_storage, n) for n in ("start", "end"))
+    _call(graph_storage, start, end, "ambiguous")
+    graph_storage.graph.add_edge(start, end, key="uses_type", type="uses_type", line=3)
+
+    result = query_engine.find_path(start, end)
+
+    assert result["path"][0]["edge_to_next"] == {
+        "relationship_type": "uses_type",
+        "line": 3,
+    }
+    assert "ambiguous_calls" not in result
+
+
+def test_path_that_ends_on_an_unbound_name_is_ambiguous(query_engine, graph_storage):
+    """The call has no confidence tag, only ``is_resolved=False``.
+    ``find_connections`` calls it ambiguous, so the path does too."""
+    start, end = (_function(graph_storage, n) for n in ("start", "end"))
+    graph_storage.add_call_edge(start, "end", is_resolved=False)
+
+    result = query_engine.find_path(start, end)
+
+    assert result["via_symbol_name"] == "end"
+    assert result["ambiguous_calls"] == 1
+    assert result["path"][0]["edge_to_next"]["confidence"] == "ambiguous"
+
+
+def test_guess_that_a_resolver_confirmed_is_certain(query_engine, graph_storage):
+    """Guards: right before too, when no path was marked."""
+    start, end = (_function(graph_storage, n) for n in ("start", "end"))
+    _call(graph_storage, start, end, "ambiguous")
+    graph_storage.upgrade_call_edge(start, end, resolver_confidence=0.9)
+
+    result = query_engine.find_path(start, end)
+
+    assert "ambiguous_calls" not in result
+
+
+@pytest.mark.parametrize("name", ["grab", "next"], ids=["plain", "python-builtin"])
+def test_guess_is_not_hidden_by_the_bare_name_of_the_same_call(
+    query_engine, graph_storage, name
+):
+    """`x.next()` leaves a guess and an unbound name. Neither is certain, also
+    when Python has a function of that name."""
+    above, direct, method = (
+        _function(graph_storage, n) for n in ("above", "direct", name)
+    )
+    _call(graph_storage, above, direct, "exact")
+    _call(graph_storage, direct, method, "ambiguous")
+    graph_storage.add_call_edge(direct, name, is_resolved=False)
+
+    assert query_engine.find_path(above, method)["ambiguous_calls"] == 1
+    entries = query_engine.get_relationships(method, "inbound", ["calls"], max_depth=2)
+    assert [e.uncertain for e in entries] == [True, True]
+
+
+def test_certain_edge_of_a_pair_is_not_counted_as_a_guess(query_engine, graph_storage):
+    """The pair has a guess and a certain edge; the next pair has only a guess."""
+    start, mid, end = (_function(graph_storage, n) for n in ("start", "mid", "end"))
+    _call(graph_storage, start, mid, "ambiguous")
+    graph_storage.graph.add_edge(start, mid, key="uses_type", type="uses_type", line=3)
+    _call(graph_storage, mid, end, "ambiguous")
+
+    result = query_engine.find_path(start, end)
+
+    assert result["ambiguous_calls"] == 1
+    assert result["path"][0]["edge_to_next"]["relationship_type"] == "uses_type"

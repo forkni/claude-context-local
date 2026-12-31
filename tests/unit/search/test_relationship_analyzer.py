@@ -50,6 +50,7 @@ def _make_entry(chunk_id: str, confidence: str | None = None, depth: int = 1) ->
     entry.depth = depth
     entry.relationship_type = "calls"
     entry.edge_data = {}
+    entry.uncertain = False
     if confidence:
         entry.edge_data["confidence"] = confidence
     return entry
@@ -947,6 +948,16 @@ class TestFilterAmbiguousEdges(TestCase):
         self.assertEqual(
             [e["chunk_id"] for e in out["direct_callees"]], ["e.py:1-2:function:e"]
         )
+        self.assertEqual(out["hidden_indirect_callers"], 1)
+
+    def test_no_hidden_count_when_all_indirect_callers_are_shown(self):
+        from search.relationship_analyzer import filter_ambiguous_edges
+
+        d = self._make_report_dict(
+            direct_callers=[_edge("a.py:1-2:function:a", "ambiguous")],
+            indirect_callers=[_edge("d.py:1-2:function:d", "exact")],
+        )
+        self.assertNotIn("hidden_indirect_callers", filter_ambiguous_edges(d))
 
     def test_indirect_callers_emptied_list_key_is_removed(self):
         """indirect_callers is NOT a NEVER_DROP_EMPTY_KEYS key -- to_dict()
@@ -960,6 +971,7 @@ class TestFilterAmbiguousEdges(TestCase):
         )
         out = filter_ambiguous_edges(d)
         self.assertNotIn("indirect_callers", out)
+        self.assertEqual(out["hidden_indirect_callers"], 1)
 
     def test_direct_callees_emptied_list_key_stays_present_as_empty(self):
         """direct_callers/direct_callees are NEVER_DROP_EMPTY_KEYS keys --
@@ -987,6 +999,37 @@ class TestFilterAmbiguousEdges(TestCase):
         out = filter_ambiguous_edges(d)
         self.assertIn("direct_callers", out)
         self.assertEqual(out["direct_callers"], [])
+
+    def test_hidden_callers_leave_the_dependency_graph(self):
+        """A hidden caller, and what is linked only through it, is not drawn. A
+        caller hidden as a direct one stays as the indirect one that it also is."""
+        from search.relationship_analyzer import filter_ambiguous_edges
+
+        target, sure, guess, both, above = (
+            f"{n}.rs:1-2:function:{n}" for n in ("t", "sure", "guess", "both", "above")
+        )
+        alone = "alone.rs:1-2:function:alone"
+        d = self._make_report_dict(
+            chunk_id=target,
+            direct_callers=[
+                _edge(sure, "exact"),
+                _edge(guess, "ambiguous"),
+                _edge(both, "ambiguous"),
+                _edge(alone, "exact"),
+            ],
+            indirect_callers=[_edge(both, "exact"), _edge(above, "ambiguous")],
+            dependency_graph={
+                target: [sure, guess, both, alone],
+                sure: [both],
+                guess: [above],
+                alone: [above],
+            },
+        )
+
+        out = filter_ambiguous_edges(d)
+
+        self.assertEqual(out["dependency_graph"], {target: [sure, alone], sure: [both]})
+        self.assertEqual(d["dependency_graph"][target], [sure, guess, both, alone])
 
     def test_totals_and_confidence_counters_untouched(self):
         """total_impacted / file_count / caller+callee confidence breakdowns
@@ -1302,6 +1345,15 @@ class TestAnalyzeImpactCallsOnly(TestCase):
             report.unique_files,
             {"src/target.py", "src/caller.py", "src/far.py"},
         )
+
+    def test_caller_in_both_lists_counts_once(self):
+        analyzer, _ = self._analyzer(
+            [_entry(self.CALLER, "calls", depth=d) for d in (1, 2)]
+        )
+        report = analyzer.analyze_impact(chunk_id=self.TARGET, max_depth=3)
+
+        self.assertEqual(len(report.direct_callers + report.indirect_callers), 2)
+        self.assertEqual(report.total_impacted, 1)
 
     def test_symmetric_relationship_lists_each_peer_once(self):
         """shares_tag is stored as one edge per direction (TD chunker emits both),
@@ -1656,3 +1708,54 @@ class TestResultProjectionCharacterization(TestCase):
         )
         out = analyzer._extract_result_info(result, "cid")
         self.assertIsNone(out["file"])
+
+
+def test_caller_above_an_ambiguous_call_is_reported_ambiguous(tmp_path):
+    """The caller's own call is exact; the next call on the way is a guess."""
+    from graph.graph_queries import GraphQueryEngine
+    from search.relationship_analyzer import RelationshipAnalyzer
+
+    storage = CodeGraphStorage("chains", storage_dir=tmp_path)
+    names = ("target", "guess", "above_guess", "sure", "above_sure")
+    ids = {name: f"lib.rs:1-9:function:{name}" for name in names}
+    for name, cid in ids.items():
+        storage.add_node(cid, name, "function", "lib.rs", language="rust")
+    for caller, callee, confidence in (
+        ("guess", "target", "ambiguous"),
+        ("above_guess", "guess", "exact"),
+        ("sure", "target", "exact"),
+        ("above_sure", "sure", "exact"),
+    ):
+        storage.add_call_edge(
+            ids[caller], ids[callee], is_resolved=True, confidence=confidence
+        )
+    searcher = MagicMock()
+    searcher.get_by_chunk_id.side_effect = lambda cid, **_: _FakeResult(cid)
+    analyzer = RelationshipAnalyzer(searcher, GraphQueryEngine(storage))
+    entries = analyzer.graph_engine.get_relationships(
+        ids["target"], "inbound", relation_types=["calls"], max_depth=2
+    )
+
+    callers, *_ = analyzer._enrich_callers(entries, None)
+
+    assert {c["chunk_id"].split(":")[-1]: c["confidence"] for c in callers} == {
+        "guess": "ambiguous",
+        "above_guess": "ambiguous",
+        "sure": "exact",
+        "above_sure": "exact",
+    }
+
+
+def test_recovered_caller_by_an_ambiguous_call_counts_as_ambiguous():
+    analyzer = _bare_analyzer()
+    analyzer.searcher = MagicMock()
+    analyzer.searcher.get_by_chunk_id.return_value = None
+    found = "a.rs:2-3:function:f"
+    analyzer._recover_edge_end = lambda *_: ((_FakeResult(found), found), False)
+    entry = _entry("a.rs:1-2:function:f", "calls")
+    entry.uncertain = True
+
+    callers, _, exact, recovered, ambiguous, _ = analyzer._enrich_callers([entry], None)
+
+    assert [c["confidence"] for c in callers] == ["ambiguous"]
+    assert (exact, recovered, ambiguous) == (0, 0, 1)

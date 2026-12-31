@@ -164,6 +164,10 @@ symbol with that name is answered. `Type::method` is also tried as `Type.method`
 - `find_path` prefers a definition to a placeholder (a called name that the index could not bind). When the
   path can only end on such a call, the reply has `via_symbol_name`, and `target_resolved` has
   `unresolved: true`, also for a `target_chunk_id`.
+- `find_path` takes an ambiguous call (one that can mean several functions) only when there is no path
+  without one within `max_hops`, also when the path without one is longer. A final call that the index
+  could not bind (`via_symbol_name`) counts as ambiguous too. Such an edge has `confidence: "ambiguous"`,
+  and `ambiguous_calls` in the reply gives their number. Check these calls in the source.
 - A call that holds only a bare name ends a path only when the caller's language can call the
   target's and no other symbol in that language group has the name. Limits: a C++ definition outside its class (`Foo::bar`) is
   not counted under `bar`; the one symbol can still be a call that the index refused to bind; and a
@@ -424,7 +428,8 @@ search_code("rerank candidates", include_top_callees=True)
 
 - Display-layer filter scoped to the three call-edge lists only. `"exact"` and `"recovered"` entries are always kept; non-call relationship buckets (which carry float confidences) are untouched.
 - **`caller_confidence`/`callee_confidence` breakdowns and `total_impacted` intentionally remain pre-filter totals** — the counters tell you how many entries existed before filtering (e.g. `ambiguous: 5` with an empty list means 5 were hidden).
-- `dependency_graph` output is not filtered — hidden entries can still appear there.
+- `hidden_indirect_callers` counts the indirect callers that were left out. It is absent when there are none.
+- `dependency_graph` leaves the hidden callers out too.
 
 ---
 
@@ -747,6 +752,12 @@ server and do not start `index_directory`.
   `Type.method` form are always followed. A real call that only an unresolved bare-name edge
   records (for example `self.helper.method()` with no resolver result) is no longer reported
   when `method` is not unique.
+- An indirect caller is `ambiguous` when any call between it and the symbol is, not only its own. By
+  default `hide_ambiguous` therefore also hides callers that are linked only through a guessed call, and
+  leaves them out of `dependency_graph`. `total_impacted` still counts them. A function that is a
+  direct caller by an ambiguous call and an indirect one by a certain chain is in both lists, and counts once.
+- A call by name alone, which no resolver bound, is `ambiguous`. Only a Python call of a Python builtin
+  (`len`, `print`) is not. A Rust `a.zip(b)` is no certain caller of a project function `zip`.
 - A call that holds only a name never links two languages that cannot call each other (a Rust `run()`
   and a Python `run`). This holds for callers, callees, the `called_by` list of a `chunk_id` lookup and
   `include_top_callers`. C and C++ can call each other, and so can JavaScript and TypeScript.

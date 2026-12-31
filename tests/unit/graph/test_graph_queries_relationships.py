@@ -766,3 +766,117 @@ def test_td_operator_of_same_name_does_not_make_a_python_name_ambiguous(
     competing definition for the Python class's bare-name edges."""
     _, _, py_cls, _ = name_collision_graph
     assert query_engine._node_variants(py_cls) == [py_cls, "Logger"]
+
+
+# ---------------------------------------------------------------------------
+# Callers behind an ambiguous call are uncertain
+# ---------------------------------------------------------------------------
+
+
+def _rust_calls(storage, *calls):
+    """Add ``(caller, callee, confidence)`` calls between Rust functions."""
+    ids = {n: f"lib.rs:1-9:function:{n}" for call in calls for n in call[:2]}
+    for name, cid in ids.items():
+        storage.add_node(cid, name, "function", "lib.rs", language="rust")
+    for caller, callee, confidence in calls:
+        storage.add_call_edge(
+            ids[caller], ids[callee], is_resolved=True, confidence=confidence
+        )
+    return ids
+
+
+def _inbound(engine, chunk_id, max_depth=4):
+    entries = engine.get_relationships(
+        chunk_id, "inbound", relation_types=["calls"], max_depth=max_depth
+    )
+    return [(e.chunk_id.split(":")[-1], e.depth, e.uncertain) for e in entries]
+
+
+def test_callers_above_an_ambiguous_call_are_uncertain(graph_storage, query_engine):
+    ids = _rust_calls(
+        graph_storage,
+        ("sure", "target", "exact"),
+        ("above_sure", "sure", "exact"),
+        ("guess", "target", "ambiguous"),
+        ("above_guess", "guess", "exact"),
+    )
+
+    assert sorted(_inbound(query_engine, ids["target"])) == [
+        ("above_guess", 2, True),
+        ("above_sure", 2, False),
+        ("guess", 1, True),
+        ("sure", 1, False),
+    ]
+
+
+def test_longer_certain_chain_replaces_an_uncertain_one(graph_storage, query_engine):
+    """`top` is reached first through the guess, then through three exact calls,
+    and what calls `top` is certain too."""
+    ids = _rust_calls(
+        graph_storage,
+        ("guess", "target", "ambiguous"),
+        ("top", "guess", "exact"),
+        ("a", "target", "exact"),
+        ("b", "a", "exact"),
+        ("top", "b", "exact"),
+        ("main", "top", "exact"),
+    )
+
+    found = _inbound(query_engine, ids["target"])
+
+    assert [depth for _, depth, _ in found] == sorted(depth for _, depth, _ in found)
+    assert ("top", 3, False) in found
+    assert ("main", 4, False) in found
+    assert len(found) == len({name for name, *_ in found})
+
+
+def test_ambiguous_direct_caller_keeps_its_entry_beside_a_certain_chain(
+    graph_storage, query_engine
+):
+    ids = _rust_calls(
+        graph_storage,
+        ("top", "target", "ambiguous"),
+        ("a", "target", "exact"),
+        ("top", "a", "exact"),
+    )
+
+    found = _inbound(query_engine, ids["target"])
+
+    assert ("top", 1, True) in found
+    assert ("top", 2, False) in found
+
+
+def test_ambiguous_calls_in_a_cycle_end(graph_storage, query_engine):
+    """Guards: the traversal ended before too."""
+    ids = _rust_calls(
+        graph_storage, ("a", "b", "ambiguous"), ("b", "a", "exact"), ("b", "b", "exact")
+    )
+
+    assert {name for name, *_ in _inbound(query_engine, ids["a"], 5)} == {"a", "b"}
+
+
+def test_callers_above_an_unbound_name_are_uncertain(graph_storage, query_engine):
+    """The nearest thing to an ambiguous tag: a call that no resolver bound."""
+    ids = _rust_calls(graph_storage, ("above", "guess", "exact"))
+    target = "lib.rs:1-9:function:target"
+    graph_storage.add_node(target, "target", "function", "lib.rs", language="rust")
+    graph_storage.add_call_edge(ids["guess"], "target", is_resolved=False)
+
+    assert sorted(_inbound(query_engine, target)) == [
+        ("above", 2, True),
+        ("guess", 1, True),
+    ]
+
+
+def test_callers_above_a_confirmed_guess_are_certain(graph_storage, query_engine):
+    ids = _rust_calls(
+        graph_storage, ("guess", "target", "ambiguous"), ("above", "guess", "exact")
+    )
+    graph_storage.upgrade_call_edge(
+        ids["guess"], ids["target"], resolver_confidence=0.9
+    )
+
+    assert sorted(_inbound(query_engine, ids["target"])) == [
+        ("above", 2, False),
+        ("guess", 1, False),
+    ]

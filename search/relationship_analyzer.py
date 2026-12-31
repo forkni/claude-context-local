@@ -572,7 +572,9 @@ class RelationshipAnalyzer:
             if path:
                 unique_files.add(path)
 
-        total_impacted = len(direct_callers) + len(indirect_callers) + len(similar_code)
+        # A direct caller by an ambiguous call can be an indirect one too.
+        caller_ids = {c["chunk_id"] for c in direct_callers + indirect_callers}
+        total_impacted = len(caller_ids) + len(similar_code)
 
         return ImpactReport(
             symbol=symbol_info,
@@ -971,7 +973,9 @@ class RelationshipAnalyzer:
           - ``"exact"``     — found directly by chunk_id; edge was unambiguous
           - ``"recovered"`` — exact lookup missed (line-range drift / split_block
                               divergence), but re-resolution by symbol succeeded
-          - ``"ambiguous"`` — stored as ambiguous at indexing time (Phase 2 edges)
+          - ``"ambiguous"`` — stored as ambiguous at indexing time (Phase 2 edges),
+                              or a call between this caller and the target is
+                              (``RelationshipEntry.uncertain``)
 
         Returns:
             (callers, stale_count, exact_count, recovered_count, ambiguous_count,
@@ -1000,6 +1004,8 @@ class RelationshipAnalyzer:
             result = self.searcher.get_by_chunk_id(caller_id)
             if result:
                 assigned_confidence = edge_confidence if edge_confidence else "exact"
+                if entry.uncertain:
+                    assigned_confidence = "ambiguous"
                 d = self._result_to_dict(result, caller_id)
                 d["confidence"] = assigned_confidence
                 d["resolver_source"] = resolver_source
@@ -1022,14 +1028,17 @@ class RelationshipAnalyzer:
                 if recovered is not None:
                     result2, cid2 = recovered
                     d = self._result_to_dict(result2, cid2)
-                    d["confidence"] = "recovered"
+                    d["confidence"] = "ambiguous" if entry.uncertain else "recovered"
                     d["original_chunk_id"] = caller_id
                     d["resolver_source"] = resolver_source
                     d["resolver_confidence"] = resolver_confidence
                     file_path = cid2.split(":")[0] if ":" in cid2 else d.get("file", "")
                     if matches_directory_filter(file_path, None, exclude_dirs):
                         callers.append(d)
-                        recovered_count += 1
+                        if entry.uncertain:
+                            ambiguous_count += 1
+                        else:
+                            recovered_count += 1
                         logger.debug(
                             f"[ENRICH_CALLERS] Recovered stale '{caller_id}' → '{cid2}'"
                         )
@@ -1815,14 +1824,15 @@ def filter_ambiguous_edges(report_dict: dict[str, Any]) -> dict[str, Any]:
     Display-layer filter for ``find_connections``' ``hide_ambiguous`` option.
     Operates on the output of :meth:`ImpactReport.to_dict` and touches ONLY the
     three call-edge lists (``direct_callers``, ``direct_callees``,
-    ``indirect_callers``) — the ``confidence`` key is polymorphic and holds a
-    *float* on the non-call relationship buckets, which must pass through
-    untouched.
+    ``indirect_callers``) and the hidden callers in ``dependency_graph`` — the
+    ``confidence`` key is polymorphic and holds a *float* on the non-call
+    relationship buckets, which must pass through untouched.
 
     Aggregate fields (``total_impacted``, ``file_count``/``affected_files``,
     ``caller_confidence``/``callee_confidence``) are deliberately left as
     pre-filter totals: the confidence breakdowns are the "N ambiguous edges
-    existed but were hidden" signal.
+    existed but were hidden" signal for the direct lists. Indirect callers have
+    no breakdown, so ``hidden_indirect_callers`` counts those left out here.
 
     A list emptied by the filter is removed entirely, matching ``to_dict()``'s
     omit-empty contract for ``indirect_callers``. ``direct_callers`` and
@@ -1832,6 +1842,12 @@ def filter_ambiguous_edges(report_dict: dict[str, Any]) -> dict[str, Any]:
     defect D13 fixed, one layer downstream of the producer.
     """
     filtered = dict(report_dict)
+    hidden_indirect = sum(
+        e.get("confidence") == "ambiguous"
+        for e in filtered.get("indirect_callers") or ()
+    )
+    if hidden_indirect:
+        filtered["hidden_indirect_callers"] = hidden_indirect
     for key in _AMBIGUOUS_FILTERED_KEYS:
         entries = filtered.get(key)
         if not entries:
@@ -1841,4 +1857,17 @@ def filter_ambiguous_edges(report_dict: dict[str, Any]) -> dict[str, Any]:
             filtered[key] = kept
         else:
             del filtered[key]
+    graph = filtered.get("dependency_graph")
+    if graph:
+        direct = {e["chunk_id"] for e in filtered.get("direct_callers") or ()}
+        shown = direct | {e["chunk_id"] for e in filtered.get("indirect_callers") or ()}
+        target = filtered.get("chunk_id")
+        kept = {
+            node: [c for c in callers if c in (direct if node == target else shown)]
+            for node, callers in graph.items()
+            if node == target or node in direct
+        }
+        filtered["dependency_graph"] = {
+            node: callers for node, callers in kept.items() if callers or node == target
+        }
     return filtered
