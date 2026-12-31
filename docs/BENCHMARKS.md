@@ -465,7 +465,7 @@ The Mixed approach demonstrates that **MCP semantic search is production-ready**
 
 ## SSCG Retrieval Benchmark
 
-**Added**: v0.9.0 | **Last run**: 2026-12-30 (see provenance below)
+**Added**: v0.9.0 | **Last run**: 2026-12-31 (see provenance below)
 
 Measures end-to-end retrieval quality for `search_code` queries: how well the ranked results cover the labeled relevant chunks for each query.
 
@@ -490,7 +490,35 @@ Relevance grades: 3 = primary target, 2 = expected, 1 = acceptable/hard-negative
 
 **Runner**: `scripts/benchmark/run_sscg_benchmark.py` (shell wrapper: `scripts/benchmark/run_benchmark.sh`)
 
-### Results (2026-12-30, corrected labels and large functions in pieces — current canon-of-record)
+### Results (2026-12-31, corrected call links — current canon-of-record)
+
+Provenance: HEAD `09eef5b5` (PR #159), full reindex, 270 files / 3,973 chunks, 4,316 LSP edges. Same
+runner and flags as below. 63q r1 == r2 bit-identical.
+
+| Dataset | Queries | MRR | Recall@5 | Recall@10 | Recall@20 | NDCG@5 | pool_hit_rate |
+|---|---|---|---|---|---|---|---|
+| Canonical (`golden_dataset.json`, A–F excl. D) | 63 | **0.8668** | 0.6635 | 0.7738 | 0.8265 | 0.7111 | 1.0000 |
+| Expanded (`golden_dataset_expanded.json`, non-D, 193 queries) | 193 | **0.7149** | 0.6306 | 0.7825 | 0.8272 | 0.6357 | 0.9689 |
+| F-via-similar (anchor-chunk view, whole-63q aggregate) | 63 | **0.9069** | 0.6521 | 0.7826 | 0.8070 | 0.7100 | 1.0000 |
+
+Drift against the 12-30 pin is inside the ±0.02 band on every view. Queries and labels are the same.
+The brackets are the 95% bootstrap CI of the paired difference per query:
+
+| View | MRR | Recall@20 |
+|---|---|---|
+| 63q | +0.0045 [+0.0005, +0.0098] | +0.0022 [-0.0304, +0.0419] |
+| 193q | +0.0062 [-0.0066, +0.0196] | +0.0014 [-0.0155, +0.0190] |
+| F-via-similar | +0.0013 [+0.0000, +0.0040] | -0.0159 [-0.0370, +0.0026] |
+
+Read this as "no loss found", not as a gain:
+
+- On 63q, 4 queries rose in MRR and none fell. On 193q, 15 rose and 11 fell.
+- The lower recall@20 of F-via-similar comes from 5 queries: 4 fell and 1 rose.
+- PRs #150 to #159 changed the call links, the chunks and the files of this project, and these were not
+  measured apart. The call-link fixes (#157 to #159) are for `find_connections`, which this benchmark does
+  not score.
+
+### Results (2026-12-30, corrected labels and large functions in pieces — superseded 2026-12-31)
 
 Provenance: HEAD `d75b9f2a` (PR #148), full reindex, 269 files / 3,930 chunks, 4,259 LSP edges. Same
 runner and flags as below. 63q r1 == r2 bit-identical.
