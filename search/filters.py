@@ -903,6 +903,10 @@ class FilterCriteria:
     folder_structure: set[str] | None = None
     extra_filters: dict[str, Any] | None = None
 
+    def __post_init__(self) -> None:
+        if self.file_pattern is not None:
+            self.file_pattern = [unescape_mcp_path(p) for p in self.file_pattern]
+
     @classmethod
     def from_dict(cls, filters: dict[str, Any]) -> "FilterCriteria":
         """Create FilterCriteria from a filter dictionary.
@@ -920,7 +924,6 @@ class FilterCriteria:
                 file_pattern = [file_pattern]
             elif not isinstance(file_pattern, list):
                 file_pattern = list(file_pattern)
-            file_pattern = [normalize_path(pattern) for pattern in file_pattern]
 
         # Normalize tags to set
         tags = filters.get("tags")
