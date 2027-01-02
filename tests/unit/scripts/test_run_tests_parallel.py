@@ -10,17 +10,20 @@ ubuntu runner, so a fixed ``-n 4`` is the CI-parity value.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from tests.helpers.bash import find_bash
+
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "scripts" / "test" / "run_tests.sh"
 
-pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+BASH = find_bash()
+
+pytestmark = pytest.mark.skipif(BASH is None, reason="needs bash")
 
 
 def _run(tmp_path: Path, *args: str, workers: str | None = None) -> str:
@@ -35,7 +38,7 @@ def _run(tmp_path: Path, *args: str, workers: str | None = None) -> str:
         if value:
             env[key] = value
     result = subprocess.run(
-        ["bash", SCRIPT.as_posix(), *args],
+        [BASH, SCRIPT.as_posix(), *args],
         capture_output=True,
         text=True,
         env=env,
