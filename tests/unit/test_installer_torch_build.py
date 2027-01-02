@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers.bash import find_bash
+
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / "scripts" / "batch" / "sync_dependencies.bat"
@@ -22,6 +24,8 @@ INSTALLER = ROOT / "install-windows.cmd"
 REPAIR = ROOT / "scripts" / "batch" / "repair_installation.bat"
 CUDA_SCRIPT = ROOT / "scripts" / "batch" / "install_pytorch_cuda.bat"
 RUNNER = ROOT / "scripts" / "test" / "run_tests.sh"
+
+BASH = find_bash()
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="runs a .bat file")
 
@@ -390,7 +394,7 @@ def test_cuda_script_asks_the_helper_for_cuda_and_stops_when_it_fails(tmp_path):
     assert "Step 4" not in result.stdout, "the script went on after a failed sync"
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.skipif(BASH is None, reason="needs bash")
 @pytest.mark.parametrize(
     ("installed", "left_out", "remedy"),
     [
@@ -419,7 +423,7 @@ def test_test_runner_accepts_the_cpu_build(tmp_path, installed, left_out, remedy
         (tools / name).chmod(0o755)
 
     result = subprocess.run(
-        ["bash", script.as_posix()],
+        [BASH, script.as_posix()],
         env={
             **os.environ,
             "PATH": os.pathsep.join([str(tools), os.environ["PATH"]]),

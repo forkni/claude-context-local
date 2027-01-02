@@ -9,10 +9,14 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers.bash import find_bash
+
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "test" / "run_tests.sh"
 
-pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+BASH = find_bash()
+
+pytestmark = pytest.mark.skipif(BASH is None, reason="needs bash")
 
 FILES = {
     "search/__init__.py": "",
@@ -68,7 +72,7 @@ def _run(
     fake.chmod(0o755)
     return subprocess.run(
         [
-            "bash",
+            BASH,
             (repo / "scripts/test/run_tests.sh").as_posix(),
             "--changed",
             "--no-sync-check",
