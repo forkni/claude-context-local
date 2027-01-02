@@ -10,7 +10,8 @@ name: Monthly deep CI
 # ref: development so a default-branch change cannot silently retarget them.
 #
 # Minutes budget: one scheduled run per month (file name kept as nightly.yml for
-# history and doc links). Use workflow_dispatch for an on-demand run.
+# history and doc links). Use workflow_dispatch for an on-demand run: it tests the branch
+# that it is started on.
 
 on:
   schedule:
@@ -38,7 +39,7 @@ jobs:
       - name: Checkout development
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
         with:
-          ref: development
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref || 'development' }}
           persist-credentials: false
 
       - name: Set up uv
@@ -72,7 +73,7 @@ jobs:
       - name: Checkout development
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
         with:
-          ref: development
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref || 'development' }}
           persist-credentials: false
 
       - name: Set up uv
@@ -99,7 +100,7 @@ jobs:
       - name: Checkout development
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
         with:
-          ref: development
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref || 'development' }}
           persist-credentials: false
 
       - name: Set up uv
