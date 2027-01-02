@@ -17,9 +17,8 @@ def find_bash() -> str | None:
     git = shutil.which("git")
     if git is None:
         return None
-    # cmd/, bin/ or mingw64/bin/ in the Git folder. Higher up, a bin/bash.exe is not Git's.
-    for folder in Path(git).parents[:3]:
-        bash = folder / "bin" / "bash.exe"
-        if bash.is_file():
-            return str(bash)
-    return None
+    root = Path(git).parent.parent  # from cmd/, bin/ or mingw64/bin/
+    if root.name.lower() in {"mingw64", "mingw32", "clangarm64"}:
+        root = root.parent
+    bash = root / "bin" / "bash.exe"
+    return str(bash) if bash.is_file() else None

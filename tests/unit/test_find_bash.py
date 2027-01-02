@@ -41,9 +41,12 @@ def test_windows_without_git_has_no_bash(monkeypatch):
     assert find_bash() is None
 
 
-def test_windows_git_without_its_own_bash_has_no_bash(tmp_path, monkeypatch):
-    """MinGit has no bash. The one of another program higher up does not count."""
-    git = tmp_path / "apps/MinGit/mingw64/bin/git.exe"
+@pytest.mark.parametrize(
+    "git", ["cmd/git.exe", "mingw64/bin/git.exe"], ids=["cmd", "mingw64"]
+)
+def test_windows_git_without_its_own_bash_has_no_bash(tmp_path, monkeypatch, git):
+    """MinGit has no bash. The one of another program beside it does not count."""
+    git = tmp_path / "apps/MinGit" / git
     other = tmp_path / "apps/bin/bash.exe"
     for path in (git, other):
         path.parent.mkdir(parents=True)
