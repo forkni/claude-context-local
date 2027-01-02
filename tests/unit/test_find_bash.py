@@ -37,7 +37,7 @@ def test_windows_takes_the_bash_of_git(tmp_path, monkeypatch, git):
     assert find_bash() == str(tmp_path / "Git/bin/bash.exe")
 
 
-@pytest.mark.skipif(not os.environ.get("CI"), reason="a PC can have no bash")
+@pytest.mark.skipif(os.environ.get("CI") != "true", reason="a PC can have no bash")
 def test_ci_has_a_bash_that_runs():
     """Without one, the shell-script tests skip, and the job is green with no check."""
     bash = find_bash()
@@ -54,12 +54,18 @@ def test_windows_without_git_has_no_bash(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "git", ["cmd/git.exe", "ucrt64/bin/git.exe"], ids=["cmd", "ucrt64"]
+    ("git", "other"),
+    [
+        ("MinGit/cmd/git.exe", "bin/bash.exe"),
+        ("Other/ucrt64/bin/git.exe", "Other/bin/bash.exe"),
+    ],
+    ids=["mingit", "no-cmd-folder"],
 )
-def test_windows_git_without_its_own_bash_has_no_bash(tmp_path, monkeypatch, git):
-    """MinGit has no bash. The one of another program beside it does not count."""
-    git = tmp_path / "apps/MinGit" / git
-    other = tmp_path / "apps/bin/bash.exe"
+def test_windows_git_without_its_own_bash_has_no_bash(
+    tmp_path, monkeypatch, git, other
+):
+    """A bash in reach does not count when its folder is not Git for Windows."""
+    git, other = tmp_path / "apps" / git, tmp_path / "apps" / other
     for path in (git, other):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()

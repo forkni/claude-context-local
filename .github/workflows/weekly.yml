@@ -7,8 +7,8 @@ name: Monthly slow integration
 # leaving it permanently unexecuted means those 93 tests offer zero actual
 # regression protection (see tests/TESTING_GUIDE.md, Phase 11).
 #
-# schedule: only fires from the default branch (development); the job still pins
-# ref: development (same as nightly.yml).
+# schedule: only fires from the default branch (development); the job pins
+# ref: development, on a manual run too (unlike nightly.yml).
 #
 # Minutes budget: one scheduled run per month (file name kept as weekly.yml for
 # history and doc links). Use workflow_dispatch for an on-demand run.

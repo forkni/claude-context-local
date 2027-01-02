@@ -11,6 +11,7 @@ def find_bash() -> str | None:
     On Windows, ``subprocess`` looks for a bare ``"bash"`` in System32 before PATH. The
     ``bash.exe`` there starts WSL, which has no Linux on the CI runner and does not know
     ``D:/...`` paths. So take the bash of Git for Windows, next to the ``git`` on PATH.
+    The ``git`` of MSYS2 or Cygwin gives None, and the tests skip.
     """
     if sys.platform != "win32":
         return shutil.which("bash")
