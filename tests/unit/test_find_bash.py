@@ -18,8 +18,14 @@ BARE_BASH = re.compile(r"""\[\s*["']bash["']\s*,""")
 
 @pytest.mark.parametrize(
     "git",
-    ["cmd/git.exe", "bin/git.exe", "mingw64/bin/git.exe", "ucrt64/bin/git.exe"],
-    ids=["cmd", "bin", "mingw64", "ucrt64"],
+    [
+        "cmd/git.exe",
+        "bin/git.exe",
+        "mingw64/bin/git.exe",
+        "ucrt64/bin/git.exe",
+        "mingw64/libexec/git-core/git.exe",
+    ],
+    ids=["cmd", "bin", "mingw64", "ucrt64", "git-core"],
 )
 def test_windows_takes_the_bash_of_git(tmp_path, monkeypatch, git):
     names = ["System32/bash.exe", "Git/bin/bash.exe", "Git/cmd/git.exe", f"Git/{git}"]

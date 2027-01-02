@@ -18,9 +18,10 @@ def find_bash() -> str | None:
     git = shutil.which("git")
     if git is None:
         return None
-    # git is in cmd/, bin/ or <architecture>/bin/ of the Git folder. The last one was mingw64
-    # up to Git 2.55 and is ucrt64 now, so do not go by its name. cmd/git.exe marks the folder.
-    for folder in Path(git).parents[1:3]:
+    # git is in cmd/, bin/, <architecture>/bin/ or, in a git hook or alias,
+    # <architecture>/libexec/git-core/ of the Git folder. The architecture was mingw64 up to
+    # Git 2.55 and is ucrt64 now, so do not go by its name. cmd/git.exe marks the folder.
+    for folder in Path(git).parents[1:4]:
         bash = folder / "bin" / "bash.exe"
         if bash.is_file() and (folder / "cmd" / "git.exe").is_file():
             return str(bash)
